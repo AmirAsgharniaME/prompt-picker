@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -199,27 +200,60 @@ def menu_row_value(items, row_index, by_index=False, multi=False):
 def decode_prompt_edit_record(record):
     """Decode one shell-provided prompt descriptor for the Edit dialog."""
     fields = record.split('\t')
-    if len(fields) != 18:
+    if len(fields) not in (18, 19):
         return None
 
     def decoded(value):
         return base64.b64decode(value.encode('ascii')).decode('utf-8')
 
     try:
+        name = clean_legacy_prompt_name(decoded(fields[4]))
         return {
             'row': int(fields[0]), 'kind': fields[1], 'id': fields[2],
-            'category': decoded(fields[3]), 'name': decoded(fields[4]),
+            'category': decoded(fields[3]), 'name': name,
             'targets': fields[5], 'target_source': fields[6],
             'references': fields[7], 'reference_source': fields[8],
             'body': '' if fields[9] == '-' else decoded(fields[9]),
             'overridden': fields[10] == 'Yes',
-            'default_category': decoded(fields[11]), 'default_name': decoded(fields[12]),
+            'default_category': decoded(fields[11]),
+            'default_name': clean_legacy_prompt_name(decoded(fields[12])),
             'default_targets': fields[13], 'default_target_source': fields[14],
             'default_references': fields[15], 'default_reference_source': fields[16],
             'default_body': decoded(fields[17]),
+            'position': int(fields[18]) if len(fields) == 19 else 1,
         }
     except (ValueError, UnicodeDecodeError):
         return None
+
+
+def clean_legacy_prompt_name(name):
+    """Remove only the old list-number prefix from a prompt name."""
+    return re.sub(r'^[0-9]+\.\s*', '', name, count=1)
+
+
+def attach_prompt_order_controls(grid, Gtk, position):
+    """Add the order selector to the prompt editor and return its controls."""
+    order_combo = Gtk.ComboBoxText()
+    for option in ('First', 'Last', 'Position'):
+        order_combo.append_text(option)
+    order_combo.set_active(2)
+    order_position = Gtk.SpinButton.new_with_range(1, 10000, 1)
+    order_position.set_value(max(1, position))
+    order_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    order_row.pack_start(order_combo, False, False, 0)
+    order_row.pack_start(order_position, False, False, 0)
+    grid.attach(Gtk.Label(label='Order in Category:', xalign=0), 0, 2, 1, 1)
+    grid.attach(order_row, 1, 2, 1, 1)
+    order_row.show_all()
+    order_combo.connect(
+        'changed',
+        lambda combo: order_position.set_sensitive(combo.get_active_text() == 'Position'))
+    return order_combo, order_position
+
+
+def prompt_display_label(position, record):
+    """Show the current list position separately from the saved prompt name."""
+    return f'{position}. {clean_legacy_prompt_name(record["name"])}'
 
 
 def prompt_delete_confirmation(record):
@@ -658,10 +692,12 @@ def run_window(script):
             for index, item in enumerate(self.request['items']):
                 if not matches_filter(item, text, self.fuzzy):
                     continue
-                display = (self.multi_selection.display(index)
-                           if self.multi and index >= self.multi_start else item)
                 has_prompt_actions = index in self.prompt_action_rows
                 record = self.prompt_edit_records_by_row.get(index)
+                display = (self.multi_selection.display(index)
+                           if self.multi and index >= self.multi_start else item)
+                if not self.multi and has_prompt_actions and record:
+                    display = prompt_display_label(index + 1, record)
                 row = self.model.append([
                     display, index,
                     '[Edit]' if has_prompt_actions else '',
@@ -807,7 +843,8 @@ def run_window(script):
             self.reply(conn, value)
 
         def edit_prompt_dialog(self, record):
-            dialog = Gtk.Dialog(title=f"Edit Prompt: {record['name']}",
+            prompt_name = clean_legacy_prompt_name(record['name'])
+            dialog = Gtk.Dialog(title=f"Edit Prompt: {prompt_name}",
                                 transient_for=self, flags=Gtk.DialogFlags.MODAL)
             dialog.set_default_size(900, 760)
             dialog.set_resizable(True)
@@ -825,7 +862,7 @@ def run_window(script):
             content.pack_start(grid, True, True, 0)
 
             name_entry = Gtk.Entry()
-            name_entry.set_text(record['name'])
+            name_entry.set_text(prompt_name)
             grid.attach(Gtk.Label(label='Prompt Name:', xalign=0), 0, 0, 1, 1)
             grid.attach(name_entry, 1, 0, 1, 1)
 
@@ -836,6 +873,9 @@ def run_window(script):
             category_entry.set_text(record['category'])
             grid.attach(Gtk.Label(label='Category:', xalign=0), 0, 1, 1, 1)
             grid.attach(category_combo, 1, 1, 1, 1)
+
+            order_combo, order_position = attach_prompt_order_controls(
+                grid, Gtk, record.get('position', 1))
 
             source_options = ('FILEPATH.md', 'Theory_Guide_Sections.md', 'Both')
             targets_check = Gtk.CheckButton(label='Has Targets?')
@@ -848,8 +888,8 @@ def run_window(script):
             target_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
             target_row.pack_start(targets_check, False, False, 0)
             target_row.pack_start(target_source, True, True, 0)
-            grid.attach(Gtk.Label(label='Targets:', xalign=0), 0, 2, 1, 1)
-            grid.attach(target_row, 1, 2, 1, 1)
+            grid.attach(Gtk.Label(label='Targets:', xalign=0), 0, 3, 1, 1)
+            grid.attach(target_row, 1, 3, 1, 1)
             target_source.set_sensitive(targets_check.get_active())
             targets_check.connect('toggled',
                                   lambda check: target_source.set_sensitive(check.get_active()))
@@ -864,14 +904,14 @@ def run_window(script):
             reference_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
             reference_row.pack_start(references_check, False, False, 0)
             reference_row.pack_start(reference_source, True, True, 0)
-            grid.attach(Gtk.Label(label='References:', xalign=0), 0, 3, 1, 1)
-            grid.attach(reference_row, 1, 3, 1, 1)
+            grid.attach(Gtk.Label(label='References:', xalign=0), 0, 4, 1, 1)
+            grid.attach(reference_row, 1, 4, 1, 1)
             reference_source.set_sensitive(references_check.get_active())
             references_check.connect('toggled',
                                      lambda check: reference_source.set_sensitive(check.get_active()))
 
             grid.attach(Gtk.Label(label='Prompt Body:', xalign=0, valign=Gtk.Align.START),
-                        0, 4, 1, 1)
+                        0, 5, 1, 1)
             body_view = Gtk.TextView()
             body_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
             body_view.get_buffer().set_text(record['body'])
@@ -881,13 +921,14 @@ def run_window(script):
             body_scroller.set_hexpand(True)
             body_scroller.set_vexpand(True)
             body_scroller.add(body_view)
-            grid.attach(body_scroller, 1, 4, 1, 1)
+            grid.attach(body_scroller, 1, 5, 1, 1)
 
             error_label = Gtk.Label(xalign=0)
             error_label.set_line_wrap(True)
             content.pack_start(error_label, False, False, 0)
             reset_selected = False
             dialog.show_all()
+            order_position.set_sensitive(order_combo.get_active_text() == 'Position')
             target_source.set_sensitive(targets_check.get_active())
             reference_source.set_sensitive(references_check.get_active())
             while True:
@@ -909,7 +950,7 @@ def run_window(script):
                     dialog.destroy()
                     return
 
-                name_value = name_entry.get_text().strip()
+                name_value = clean_legacy_prompt_name(name_entry.get_text().strip())
                 category_value = category_entry.get_text().strip()
                 if not name_value or '\n' in name_value:
                     error_label.set_text('Prompt Name must be non-empty and fit on one line.')
@@ -935,7 +976,8 @@ def run_window(script):
                           'Yes' if references_check.get_active() else 'No',
                           reference_source.get_active_text() if references_check.get_active() else '-',
                           base64.b64encode(body_value.encode()).decode('ascii') or '-',
-                          'Reset' if reset_to_default else 'Save']
+                          'Reset' if reset_to_default else 'Save',
+                          order_combo.get_active_text(), str(order_position.get_value_as_int())]
                 value = '\x1cEDIT\x1c' + '\t'.join(fields)
                 self.repeat_rewind = 2 if category_value != record['category'] else 1
                 dialog.destroy()

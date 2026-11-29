@@ -68,13 +68,15 @@ Prompt-row Edit persistently changes a saved definition. A custom prompt edit re
 
 Prompt-row controls must resolve the clicked prompt by its captured `(kind, stable ID)` identity. Do not use a filtered display position or a row index from an earlier menu as the identity: filtering, menu rebuilds, and project-root switches can change row positions. Rebuild the row-to-identity mapping from each menu request, and expose controls only for records with a valid kind and non-empty ID whose row and identity mappings are unambiguous.
 
+Prompt category menus display each prompt with its current one-based position. The Edit dialog's **Order in Category** control can place the prompt first, last, or at a one-based position in its category. Custom prompts and visible built-ins share the category order. Save ordering by `(kind, stable ID)` in the user-local `prompt-order.tsv`; when an edit moves a prompt to another category, place it at the chosen position there while preserving the other prompts' relative order. Displayed position numbers are labels only and must never be used to identify a prompt.
+
 Editing a built-in prompt writes a user-local override keyed by the built-in prompt ID. The override's name, category, target and reference settings, and body take precedence when building the menu and running that prompt. The base prompt definition in prompt_picker.sh remains unchanged. Reset to Default fills the editor with the base definition and removes the override only when the user saves; canceling the dialog leaves it stored. The inline prompt-row **[Edit]** control is the only workflow for changing prompt definitions and bodies.
 
 ## Prompt Delete and Restore Behavior
 
 The inline **[Delete]** control acts on the clicked row's captured stable ID, regardless of current row selection. Its confirmation names the current prompt. Cancel leaves storage unchanged. Confirming a custom prompt removes exactly its persisted record while preserving other records; the menu is rebuilt immediately and an empty custom category is dropped. Confirming a built-in stores its ID in `builtin-hidden.txt`; it does not edit the base definition or remove an active override. The built-in disappears from category menus and cannot be resolved for execution while hidden. **Prompts → Restore Hidden Prompts** removes the hidden marker and restores the built-in with its active override, if any. Stale IDs, duplicate records, and storage failures are reported and leave the affected record in place.
 
-Custom definitions, built-in overrides, and hidden built-in IDs are stored outside the repository in custom-prompts.tsv, builtin-overrides.tsv, and builtin-hidden.txt under XDG_CONFIG_HOME, or under ~/.config/prompt-picker when XDG_CONFIG_HOME is unset.
+Custom definitions, built-in overrides, hidden built-in IDs, and prompt ordering are stored outside the repository in custom-prompts.tsv, builtin-overrides.tsv, builtin-hidden.txt, and prompt-order.tsv under XDG_CONFIG_HOME, or under ~/.config/prompt-picker when XDG_CONFIG_HOME is unset.
 
 ## Keeping This Guide Current
 

@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from unittest.mock import Mock, call
 
 import source_catalog
 
@@ -64,6 +65,95 @@ class PromptDeletePayloadTests(unittest.TestCase):
         self.assertIn('base definition', message)
         self.assertIn('Restore Hidden Prompts', message)
         self.assertEqual(button, 'Hide')
+
+
+class PromptNameAndOrderUITests(unittest.TestCase):
+    @staticmethod
+    def encoded(value):
+        return base64.b64encode(value.encode()).decode()
+
+    def edit_record(self, name, default_name=None, position=2):
+        category = 'Prompt Tests'
+        body = 'Keep this body'
+        fields = [
+            '0', 'custom', 'prompt-1', self.encoded(category), self.encoded(name),
+            'No', '-', 'No', '-', self.encoded(body), 'No', self.encoded(category),
+            self.encoded(default_name or name), 'No', '-', 'No', '-', self.encoded(body),
+            str(position),
+        ]
+        return picker.decode_prompt_edit_record('\t'.join(fields))
+
+    def test_editor_cleans_legacy_number_dot_whitespace_prefix(self):
+        for legacy_name in ('2. Commit Changes', '2.\tCommit Changes', '2.Commit Changes'):
+            with self.subTest(name=legacy_name):
+                legacy = self.edit_record(legacy_name)
+                self.assertEqual(legacy['name'], 'Commit Changes')
+                self.assertEqual(picker.prompt_display_label(2, legacy), '2. Commit Changes')
+                self.assertEqual(legacy['position'], 2)
+
+        numeric = self.edit_record('2024 Roadmap', default_name='2024 Roadmap')
+        self.assertEqual(numeric['name'], '2024 Roadmap')
+        self.assertEqual(picker.clean_legacy_prompt_name('2factor roadmap'), '2factor roadmap')
+
+    def test_order_controls_are_attached_between_category_and_targets_and_shown(self):
+        grid = Mock()
+        gtk = Mock()
+        combo = Mock()
+        spin = Mock()
+        row = Mock()
+        label = Mock()
+        gtk.ComboBoxText.return_value = combo
+        gtk.SpinButton.new_with_range.return_value = spin
+        gtk.Box.return_value = row
+        gtk.Label.return_value = label
+        gtk.Orientation.HORIZONTAL = 'horizontal'
+        combo.get_active_text.return_value = 'Position'
+
+        result_combo, result_spin = picker.attach_prompt_order_controls(grid, gtk, 4)
+
+        self.assertIs(result_combo, combo)
+        self.assertIs(result_spin, spin)
+        self.assertEqual(combo.append_text.call_args_list, [
+            call('First'), call('Last'), call('Position'),
+        ])
+        spin.set_value.assert_called_once_with(4)
+        self.assertEqual(grid.attach.call_args_list, [
+            call(label, 0, 2, 1, 1),
+            call(row, 1, 2, 1, 1),
+        ])
+        row.show_all.assert_called_once_with()
+
+
+class PromptLauncherPathTests(unittest.TestCase):
+    def test_symlink_launcher_uses_its_repository_ui_and_shell_paths(self):
+        repository = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory(prefix='picker-launcher-path-') as directory:
+            root = Path(directory)
+            launch_dir = root / 'launch'
+            bin_dir = root / 'bin'
+            launch_dir.mkdir()
+            bin_dir.mkdir()
+            symlink = launch_dir / 'prompt-picker'
+            symlink.symlink_to(repository / 'prompt_picker.sh')
+            record_path = root / 'launcher-args'
+            python = bin_dir / 'python3'
+            python.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$PICKER_LAUNCH_RECORD"\n')
+            python.chmod(0o755)
+            xdotool = bin_dir / 'xdotool'
+            xdotool.write_text('#!/bin/sh\necho 1\n')
+            xdotool.chmod(0o755)
+            environment = os.environ.copy()
+            environment.update({
+                'PATH': str(bin_dir) + os.pathsep + environment.get('PATH', ''),
+                'PICKER_LAUNCH_RECORD': str(record_path),
+            })
+            process = subprocess.run([str(symlink)], env=environment, check=False)
+
+            self.assertEqual(process.returncode, 0)
+            self.assertEqual(record_path.read_text().splitlines(), [
+                str(repository / 'picker_ui.py'),
+                str(repository / 'prompt_picker.sh'),
+            ])
 
 
 class SourceManagementUITests(unittest.TestCase):
@@ -145,6 +235,40 @@ class PromptDeleteFlowTests(unittest.TestCase):
     def builtin_override(self, prompt_id, category, name, body):
         return self.custom_record(prompt_id, category, name, body)
 
+    def prompt_edit_payload(self, prompt_id, category, name, body,
+                            order_mode='Position', order_position=1):
+        fields = (
+            'custom', prompt_id, self.encoded(category), self.encoded(name),
+            'No', '-', 'No', '-', self.encoded(body), 'Save',
+            order_mode, str(order_position),
+        )
+        return '\x1cEDIT\x1c' + '\t'.join(fields)
+
+    def run_prompt_order_flow(self, config_home, edit_category, payload,
+                              inspect_categories=()):
+        category_queue = [edit_category, *inspect_categories]
+        visible = {}
+        edited = False
+
+        def choose(request_data, _index):
+            nonlocal edited
+            title = self.menu_title(request_data)
+            if title == 'No file list found:':
+                return '1. Prompts'
+            if title == 'Prompts:':
+                return category_queue.pop(0) if category_queue else None
+            category = title[:-1] if title.endswith(':') else ''
+            if category == edit_category and payload is not None and not edited:
+                edited = True
+                return payload
+            if category in (edit_category, *inspect_categories):
+                visible[category] = request_data['items']
+            return None
+
+        requests, process = self.run_picker(config_home, choose)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        return requests, visible
+
     def run_picker(self, config_home, choose):
         with tempfile.TemporaryDirectory(prefix='picker-delete-test-') as directory:
             root = Path(directory)
@@ -212,6 +336,139 @@ class PromptDeleteFlowTests(unittest.TestCase):
 
     def make_no_list_config(self):
         return tempfile.TemporaryDirectory(prefix='picker-delete-config-')
+
+    def test_prompt_ordering_moves_first_last_and_position_without_touching_other_categories(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        store = Path(config.name) / 'prompt-picker'
+        store.mkdir()
+        records = [
+            self.custom_record('order-a', 'Ordering', 'A', 'body A'),
+            self.custom_record('order-b', 'Ordering', 'B', 'body B'),
+            self.custom_record('order-c', 'Ordering', 'C', 'body C'),
+            self.custom_record('other-x', 'Other', 'X', 'body X'),
+            self.custom_record('other-y', 'Other', 'Y', 'body Y'),
+        ]
+        (store / 'custom-prompts.tsv').write_text('\n'.join(records) + '\n')
+
+        changes = [
+            ('order-c', 'C', 'First', 1, ['1. C', '2. A', '3. B']),
+            ('order-c', 'C', 'Position', 1, ['1. C', '2. A', '3. B']),
+            ('order-c', 'C', 'Last', 1, ['1. A', '2. B', '3. C']),
+            ('order-c', 'C', 'Position', 3, ['1. A', '2. B', '3. C']),
+            ('order-c', 'C', 'Position', 2, ['1. A', '2. C', '3. B']),
+            ('order-b', 'B', 'Position', 1, ['1. B', '2. A', '3. C']),
+            ('order-b', 'B', 'Last', 1, ['1. A', '2. C', '3. B']),
+            ('order-b', 'B', 'Position', 3, ['1. A', '2. C', '3. B']),
+        ]
+        for prompt_id, name, mode, position, expected in changes:
+            payload = self.prompt_edit_payload(
+                prompt_id, 'Ordering', name, f'body {name}', mode, position)
+            _requests, visible = self.run_prompt_order_flow(
+                config.name, 'Ordering', payload, ('Other',))
+            self.assertEqual(visible['Ordering'], expected)
+            self.assertEqual(visible['Other'], ['1. X', '2. Y'])
+
+        ordering_rows = (store / 'prompt-order.tsv').read_text().splitlines()
+        decoded_order = [
+            (base64.b64decode(row.split('\t')[0]).decode(), row.split('\t')[2])
+            for row in ordering_rows
+        ]
+        self.assertEqual(decoded_order, [
+            ('Ordering', 'order-a'), ('Ordering', 'order-c'),
+            ('Ordering', 'order-b'),
+        ])
+
+    def test_saving_legacy_prefixed_name_cleans_it_and_keeps_other_numeric_names(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        store = Path(config.name) / 'prompt-picker'
+        store.mkdir()
+        records = [
+            self.custom_record('legacy-name', 'Legacy Names', '2. Commit Changes', 'legacy body'),
+            self.custom_record('numeric-name', 'Legacy Names', '2024 Roadmap', 'numeric body'),
+        ]
+        database = store / 'custom-prompts.tsv'
+        database.write_text('\n'.join(records) + '\n')
+        payload = self.prompt_edit_payload(
+            'legacy-name', 'Legacy Names', 'Commit Changes', 'legacy body')
+
+        _requests, visible = self.run_prompt_order_flow(
+            config.name, 'Legacy Names', payload)
+        self.assertEqual(visible['Legacy Names'], [
+            '1. Commit Changes', '2. 2024 Roadmap',
+        ])
+        stored_names = {
+            row.split('\t')[0]: base64.b64decode(row.split('\t')[2]).decode()
+            for row in database.read_text().splitlines()
+        }
+        self.assertEqual(stored_names['legacy-name'], 'Commit Changes')
+        self.assertEqual(stored_names['numeric-name'], '2024 Roadmap')
+
+    def test_category_move_inserts_at_destination_position_and_preserves_source_siblings(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        store = Path(config.name) / 'prompt-picker'
+        store.mkdir()
+        records = [
+            self.custom_record('source-a', 'Ordering', 'A', 'body A'),
+            self.custom_record('source-b', 'Ordering', 'B', 'body B'),
+            self.custom_record('destination-x', 'Destination', 'X', 'body X'),
+            self.custom_record('destination-y', 'Destination', 'Y', 'body Y'),
+        ]
+        (store / 'custom-prompts.tsv').write_text('\n'.join(records) + '\n')
+        payload = self.prompt_edit_payload(
+            'source-b', 'Destination', 'B', 'body B', 'Position', 2)
+
+        _requests, visible = self.run_prompt_order_flow(
+            config.name, 'Ordering', payload, ('Destination', 'Ordering'))
+        self.assertEqual(visible['Destination'], ['1. X', '2. B', '3. Y'])
+        self.assertEqual(visible['Ordering'], ['1. A'])
+
+    def test_builtin_prompt_order_is_saved_by_stable_id_with_an_unprefixed_name(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        store = Path(config.name) / 'prompt-picker'
+        store.mkdir()
+        state = {'edited': False, 'opened': False, 'items': None}
+
+        def choose(request_data, _index):
+            title = self.menu_title(request_data)
+            if title == 'No file list found:':
+                return '1. Prompts'
+            if title == 'Prompts:':
+                if not state['opened']:
+                    state['opened'] = True
+                    return '1. Git'
+                return None
+            if title == '1. Git:' and not state['edited']:
+                arguments = request_data['arguments']
+                descriptors = arguments[arguments.index('-prompt-edit-records') + 1].splitlines()
+                record = next(
+                    picker.decode_prompt_edit_record(line) for line in descriptors
+                    if picker.decode_prompt_edit_record(line)['id'] == 'git.push_commits')
+                fields = (
+                    'builtin', record['id'], self.encoded(record['category']),
+                    self.encoded(record['name']), record['targets'], record['target_source'],
+                    record['references'], record['reference_source'], self.encoded(record['body']),
+                    'Save', 'First', '1',
+                )
+                state['edited'] = True
+                return '\x1cEDIT\x1c' + '\t'.join(fields)
+            if title == '1. Git:':
+                state['items'] = request_data['items']
+            return None
+
+        _requests, _process = self.run_picker(config.name, choose)
+        self.assertEqual(state['items'], [
+            '1. Push Commits', '2. Commit Changes (CFD)', '3. Commit Changes',
+            '4. Remove', '5. Rename', '6. Move', '7. Create New Branch',
+            '8. Switch Branch', '9. Delete Current Branch', '10. Delete Branch',
+        ])
+        override = (store / 'builtin-overrides.tsv').read_text().splitlines()
+        self.assertEqual(base64.b64decode(override[0].split('\t')[2]).decode(), 'Push Commits')
+        order = (store / 'prompt-order.tsv').read_text().splitlines()
+        self.assertEqual(order[0].split('\t')[1:], ['builtin', 'git.push_commits'])
 
     def test_git_is_first_prompt_category_and_generates_original_commit_prompt(self):
         config = self.make_no_list_config()
@@ -286,7 +543,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                 opened_filepath = True
                 return '3. FILEPATH.md'
             if title == 'FILEPATH.md:':
-                self.assertEqual(request_data['items'], ['Create/Update'])
+                self.assertEqual(request_data['items'], ['1. Create/Update'])
                 return None
             return None
 
@@ -325,10 +582,10 @@ class PromptDeleteFlowTests(unittest.TestCase):
                     return 'Custom — 2. AGENTS.md'
                 return None
             if title == 'AGENTS.md:':
-                self.assertIn('Edited AGENTS', items)
+                self.assertIn('1. Edited AGENTS', items)
                 return None
             if title == 'Custom — 2. AGENTS.md:':
-                self.assertEqual(items, ['Legacy Category Prompt'])
+                self.assertEqual(items, ['1. Legacy Category Prompt'])
                 return None
             return None
 
@@ -361,7 +618,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         submenu = next(item for item in requests
                        if self.menu_title(item) == 'Test Category:')
         self.assertIn('-prompt-actions', submenu['arguments'])
-        self.assertIn('Named Prompt', submenu['items'])
+        self.assertEqual(submenu['items'], ['1. Named Prompt'])
 
     def test_custom_edit_replaces_only_the_record_with_its_stable_id(self):
         config = self.make_no_list_config()
@@ -377,7 +634,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         edited = '\x1cEDIT\x1c' + '\t'.join((
             'custom', 'custom-1', self.encoded('Test Category'),
             self.encoded('Renamed Prompt'), 'No', '-', 'No', '-',
-            self.encoded('updated body'), 'Save'))
+            self.encoded('updated body'), 'Save', 'Position', '1'))
 
         def choose(request_data, _index):
             title = self.menu_title(request_data)
@@ -395,7 +652,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         requests, _process = self.run_picker(config.name, choose)
         menus = [item for item in requests if self.menu_title(item) == 'Test Category:']
         self.assertEqual(len(menus), 2)
-        self.assertCountEqual(menus[-1]['items'], ['Renamed Prompt', 'Sibling Prompt'])
+        self.assertEqual(menus[-1]['items'], ['1. Renamed Prompt', '2. Sibling Prompt'])
         self.assertCountEqual(db.read_text().splitlines(), [self.custom_record(
             'custom-1', 'Test Category', 'Renamed Prompt', 'updated body'), sibling])
 
@@ -416,14 +673,15 @@ class PromptDeleteFlowTests(unittest.TestCase):
             if title == 'Prompts:' and not state['opened']:
                 state['opened'] = True
                 return 'Test Category'
-            if title == 'Test Category:' and 'First Prompt' in request_data['items']:
+            if (title == 'Test Category:' and
+                    any('First Prompt' in item for item in request_data['items'])):
                 return '\x1cDELETE\x1ccustom\tcustom-1'
             return None
 
         requests, process = self.run_picker(config.name, choose)
         refreshed = [item for item in requests if self.menu_title(item) == 'Test Category:']
         self.assertEqual(len(refreshed), 2)
-        self.assertEqual(refreshed[-1]['items'], ['Second Prompt'])
+        self.assertEqual(refreshed[-1]['items'], ['1. Second Prompt'])
         self.assertEqual(db.read_text(), second + '\n')
         self.assertNotIn('first body', db.read_text())
         self.assertEqual(process.stdout, '')
@@ -457,7 +715,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         submenu_requests = [item for item in requests
                             if self.menu_title(item) == 'Test Category:']
         self.assertEqual(len(submenu_requests), 2)
-        self.assertEqual(submenu_requests[-1]['items'], ['First Prompt', 'Second Prompt'])
+        self.assertEqual(submenu_requests[-1]['items'], ['1. First Prompt', '2. Second Prompt'])
         self.assertEqual(db.read_text(), original)
         self.assertIn('missing or has duplicate', process.stderr)
 
@@ -487,7 +745,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         submenu_requests = [item for item in requests
                             if self.menu_title(item) == 'Test Category:']
         self.assertEqual(len(submenu_requests), 3)
-        self.assertEqual(submenu_requests[-1]['items'], ['Second Prompt'])
+        self.assertEqual(submenu_requests[-1]['items'], ['1. Second Prompt'])
         self.assertEqual(db.read_text(), second + '\n')
         self.assertIn('missing or has duplicate', process.stderr)
 
@@ -565,7 +823,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
             if title == 'Prompts:' and 'Edited Category' in items:
                 state['category_choices'] += 1
                 return 'Edited Category' if state['category_choices'] <= 2 else None
-            if (title == 'Edited Category:' and 'Edited AGENTS' in items and
+            if (title == 'Edited Category:' and
+                    any('Edited AGENTS' in item for item in items) and
                     not state['deleted']):
                 state['deleted'] = True
                 return '\x1cDELETE\x1cbuiltin\tagents.update'
@@ -576,7 +835,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                 return '0'
             if title == 'Prompts:' and 'Edited Category' in items:
                 return 'Edited Category'
-            if title == 'Edited Category:' and 'Edited AGENTS' in items:
+            if title == 'Edited Category:' and any('Edited AGENTS' in item for item in items):
                 return None
             return None
 
@@ -585,7 +844,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                             if self.menu_title(item) == 'Restore hidden prompt:')
         restored_menu = [item for item in requests
                          if self.menu_title(item) == 'Edited Category:' and
-                         'Edited AGENTS' in item['items']]
+                         any('Edited AGENTS' in row for row in item['items'])]
         self.assertEqual(len(restored_menu), 2)
         self.assertEqual(restore_menu['items'], ['Edited AGENTS — Edited Category'])
         self.assertEqual(overrides.read_bytes(), original)
