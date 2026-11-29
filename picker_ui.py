@@ -1,0 +1,1353 @@
+#!/usr/bin/env python3
+"""Persistent GTK front end for the Bash picker's menu requests."""
+import base64
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import source_catalog
+
+
+def menu_client(arguments):
+    request = {'arguments': arguments, 'items': sys.stdin.read().splitlines(),
+               'generation': os.environ['PICKER_GENERATION']}
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.connect(os.environ['PICKER_SOCKET'])
+        stream = client.makefile('rwb')
+        stream.write((json.dumps(request) + '\n').encode())
+        stream.flush()
+        response = stream.readline()
+        if not response:
+            return 1
+        reply = json.loads(response)
+    if reply.get('cancel'):
+        return 1
+    print(reply['value'])
+    return 0
+
+
+class History:
+    """Menu stages and committed choices; later stages depend on earlier choices."""
+    def __init__(self):
+        self.steps = []
+
+    def prepare(self, index, request):
+        signature = (request['arguments'], request['items'])
+        if index < len(self.steps) and self.steps[index]['signature'] != signature:
+            del self.steps[index:]
+        if index == len(self.steps):
+            self.steps.append({'signature': signature, 'value': None})
+        return self.steps[index]
+
+    def choose(self, index, request, value):
+        step = self.prepare(index, request)
+        if step['value'] != value:
+            del self.steps[index + 1:]
+            step['value'] = value
+
+
+def menu_reply_value(request, value):
+    """Turn stored multi-row indices back into the shell menu's line format."""
+    if isinstance(value, list):
+        if choice_ids(request):
+            return '\n'.join(value)
+        return '\n'.join(request['items'][row] for row in value)
+    return value
+
+
+def choice_ids(request):
+    """Read a validated stable identity for each menu row, when supplied."""
+    arguments = request.get('arguments', [])
+    if '-choice-ids' not in arguments:
+        return None
+    index = arguments.index('-choice-ids') + 1
+    if index >= len(arguments):
+        return None
+    try:
+        identities = json.loads(base64.b64decode(arguments[index]).decode('utf-8'))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    items = request.get('items', [])
+    if (not isinstance(identities, list) or len(identities) != len(items)
+            or any(not isinstance(identity, str) or not identity for identity in identities)
+            or len(set(identities)) != len(identities)):
+        return None
+    return identities
+
+
+def matches_filter(item, text, fuzzy=False):
+    item, text = item.casefold(), text.casefold()
+    if not fuzzy:
+        return text in item
+    for word in text.split():
+        remaining = iter(item)
+        if not all(any(char == candidate for candidate in remaining) for char in word):
+            return False
+    return True
+
+
+def wrapped_index(index, count, direction):
+    """Return the next visible-row index, wrapping within ``count`` rows."""
+    if count <= 0:
+        return None
+    if count == 1:
+        return 0
+    return (index + direction) % count
+
+
+class MultiSelection:
+    """A stable selection of original menu rows, independent of filtering."""
+    def __init__(self, items, selected=None, minimum=1, maximum=None, item_ids=None):
+        self.items = list(items)
+        self.stable_ids = item_ids is not None
+        self.item_ids = list(item_ids) if item_ids is not None else list(range(len(self.items)))
+        if len(self.item_ids) != len(self.items) or len(set(self.item_ids)) != len(self.item_ids):
+            self.stable_ids = False
+            self.item_ids = list(range(len(self.items)))
+        selected = [identity for identity in (selected or []) if identity in self.item_ids]
+        self.selected = set(selected)
+        self.last_selected = selected[-1] if selected else None
+        self.minimum = minimum
+        self.maximum = maximum
+
+    def toggle(self, index):
+        if 0 <= index < len(self.item_ids):
+            self.toggle_identity(self.item_ids[index])
+
+    def toggle_identity(self, identity):
+        if identity not in self.item_ids:
+            return
+        if identity in self.selected:
+            self.selected.remove(identity)
+            if identity == self.last_selected:
+                self.last_selected = next(
+                    (candidate for candidate in reversed(self.item_ids)
+                     if candidate in self.selected), None)
+        else:
+            self.selected.add(identity)
+            self.last_selected = identity
+
+    def visible(self, text='', fuzzy=False):
+        return [(index, item) for index, item in enumerate(self.items)
+                if matches_filter(item, text, fuzzy)]
+
+    def values(self):
+        if not self.stable_ids:
+            return [item for index, item in enumerate(self.items) if index in self.selected]
+        return [identity for identity in self.item_ids if identity in self.selected]
+
+    def panel_items(self):
+        return [self.items[index] for index, identity in enumerate(self.item_ids)
+                if identity in self.selected]
+
+    def panel_empty_message(self):
+        return 'No files selected' if not self.selected else ''
+
+    def display(self, index):
+        marker = '✓  ' if self.item_ids[index] in self.selected else '□  '
+        return marker + self.items[index]
+
+    def identity(self, index):
+        return self.item_ids[index] if 0 <= index < len(self.item_ids) else None
+
+    def validation_error(self):
+        count = len(self.selected)
+        if count < self.minimum:
+            return f"Select at least {self.minimum} file{'s' if self.minimum != 1 else ''}."
+        if self.maximum is not None and count > self.maximum:
+            return f"Select no more than {self.maximum} file{'s' if self.maximum != 1 else ''}."
+        return None
+
+
+def multi_key_action(key, list_focused, done_focused):
+    """Return the multi-select action for a key and its current focus target."""
+    if list_focused and key in ('Ctrl+Return', 'Ctrl+KP_Enter'):
+        return 'confirm'
+    if done_focused and key in ('Return', 'KP_Enter', 'space'):
+        return 'confirm'
+    if list_focused and key in ('Return', 'KP_Enter'):
+        return 'toggle'
+    return None
+
+
+def multi_right_moves_to_done(highlighted_item, last_selected):
+    """Whether Right is on the row for the most recently selected file."""
+    return highlighted_item is not None and highlighted_item == last_selected
+
+
+def preferred_multi_index(selected):
+    """Choose a selected row as the initial highlight when restoring a group."""
+    return selected[-1] if selected else None
+
+
+def menu_row_value(items, row_index, by_index=False, multi=False):
+    """Resolve a highlighted row safely when a menu's item list has changed."""
+    if row_index < 0 or row_index >= len(items):
+        return None
+    if multi:
+        return row_index
+    return str(row_index) if by_index else items[row_index]
+
+
+def decode_prompt_edit_record(record):
+    """Decode one shell-provided prompt descriptor for the Edit dialog."""
+    fields = record.split('\t')
+    if len(fields) != 18:
+        return None
+
+    def decoded(value):
+        return base64.b64decode(value.encode('ascii')).decode('utf-8')
+
+    try:
+        return {
+            'row': int(fields[0]), 'kind': fields[1], 'id': fields[2],
+            'category': decoded(fields[3]), 'name': decoded(fields[4]),
+            'targets': fields[5], 'target_source': fields[6],
+            'references': fields[7], 'reference_source': fields[8],
+            'body': '' if fields[9] == '-' else decoded(fields[9]),
+            'overridden': fields[10] == 'Yes',
+            'default_category': decoded(fields[11]), 'default_name': decoded(fields[12]),
+            'default_targets': fields[13], 'default_target_source': fields[14],
+            'default_references': fields[15], 'default_reference_source': fields[16],
+            'default_body': decoded(fields[17]),
+        }
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def prompt_delete_confirmation(record):
+    """Return the named confirmation text and button for a prompt row."""
+    if record['kind'] == 'custom':
+        return (f'Delete custom prompt “{record["name"]}” permanently?', 'Delete')
+    return (f'Hide built-in prompt “{record["name"]}”? Its base definition and any saved '
+            'edit will be kept. Restore it from Prompts → Restore Hidden Prompts.', 'Hide')
+
+
+def delete_prompt_action_payload(record, response, affirmative_response):
+    """Create a stable-ID delete action only after explicit confirmation."""
+    if response != affirmative_response:
+        return None
+    if record.get('kind') not in ('custom', 'builtin') or not record.get('id'):
+        return None
+    return '\x1cDELETE\x1c' + record['kind'] + '\t' + record['id']
+
+
+def source_management_root(arguments):
+    """Decode the selected inventory root attached to the root action menu."""
+    if '-source-management-root' not in arguments:
+        return None
+    index = arguments.index('-source-management-root') + 1
+    if index >= len(arguments):
+        return None
+    try:
+        root = base64.b64decode(arguments[index], validate=True).decode('utf-8')
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return root if root else None
+
+
+def source_form_entry(display_name, path, parser_type, content_path,
+                      allowed_roles, source_id=None):
+    """Build the v1 manifest object represented by the source form."""
+    parser_options = ({'contentPath': content_path.strip()}
+                      if parser_type == 'markdown_section_table' else {})
+    return {
+        'id': source_id or 'source-' + uuid.uuid4().hex,
+        'path': path.strip(),
+        'displayName': display_name.strip(),
+        'parser': {'type': parser_type, 'options': parser_options},
+        'allowedRoles': [role for role in ('target', 'reference')
+                         if role in allowed_roles],
+    }
+
+
+def source_management_row(record):
+    """Format one management row without using its label as its identity."""
+    roles = record.get('allowedRoles', [])
+    if not isinstance(roles, list) or any(not isinstance(role, str) for role in roles):
+        roles = []
+    role_text = ', '.join(roles) or 'none'
+    name = str(record.get('displayName') or 'Unnamed source')
+    if record.get('kind') == 'builtin':
+        name = '[Built-in] ' + name
+    return (record.get('identity', ''), name, str(record.get('path', '')),
+            str(record.get('parserType', '')), role_text,
+            str(record.get('status', '')),
+            bool(record.get('editable')))
+
+
+def run_window(script):
+    import gi
+    gi.require_version('Gtk', '3.0')
+    gi.require_version('Gdk', '3.0')
+    from gi.repository import Gdk, GLib, Gtk
+
+    class PickerWindow(Gtk.Window):
+        def __init__(self):
+            super().__init__(title='Prompt Picker')
+            self.set_default_size(760, 500)
+            self.set_position(Gtk.WindowPosition.CENTER)
+            self.set_type_hint(Gdk.WindowTypeHint.NORMAL)
+            self.connect('delete-event', self.close_window)
+            self.connect('key-press-event', self.key_pressed)
+            self.history = History()
+            self.current = -1
+            self.target = 0
+            self.generation = 0
+            self.pending = None
+            self.repeat_rewind = 0
+            self.prompt_action_rows = set()
+            self.prompt_action_press = None
+            self.multi_done_revealed = False
+            self.process = None
+            self.closing = False
+            self.tempdir = tempfile.TemporaryDirectory(prefix='prompt-picker-')
+            self.socket_path = os.path.join(self.tempdir.name, 'menu.sock')
+            self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.server.bind(self.socket_path)
+            self.server.listen(4)
+            self.server.settimeout(0.2)
+            self.requests = 0
+
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            box.set_border_width(12)
+            self.add(box)
+            self.label = Gtk.Label(xalign=0)
+            box.pack_start(self.label, False, False, 0)
+            self.selection_label = Gtk.Label(xalign=0)
+            self.selection_label.set_line_wrap(True)
+            box.pack_start(self.selection_label, False, False, 0)
+            self.entry = Gtk.Entry()
+            self.entry.set_placeholder_text('Type to filter; Ctrl+B / Ctrl+F move the text cursor')
+            self.entry.connect('key-press-event', self.key_pressed)
+            self.entry.connect('changed', self.filter_changed)
+            box.pack_start(self.entry, False, False, 0)
+            # Gtk's default GROW_ONLY sizing keeps the width of the longest
+            # row from an earlier menu.  A large project inventory can then
+            # push prompt actions beyond the visible viewport after a root
+            # switch, so size the prompt column from the current model.
+            self.model = Gtk.ListStore(str, int, str, str, str, str, str)
+            self.view = Gtk.TreeView(model=self.model)
+            self.view.set_headers_visible(False)
+            self.prompt_column = Gtk.TreeViewColumn('', Gtk.CellRendererText(), text=0)
+            self.prompt_column.set_sizing(Gtk.TreeViewColumnSizing.AUTOSIZE)
+            self.prompt_column.set_expand(True)
+            self.view.append_column(self.prompt_column)
+            edit_renderer = Gtk.CellRendererText()
+            edit_renderer.set_property('foreground', '#3465a4')
+            edit_renderer.set_padding(5, 2)
+            self.edit_column = Gtk.TreeViewColumn('', edit_renderer, text=2)
+            self.edit_column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+            self.edit_column.set_fixed_width(68)
+            self.view.append_column(self.edit_column)
+            delete_renderer = Gtk.CellRendererText()
+            delete_renderer.set_property('foreground', '#a40000')
+            delete_renderer.set_padding(5, 2)
+            self.delete_column = Gtk.TreeViewColumn('', delete_renderer, text=3)
+            self.delete_column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+            self.delete_column.set_fixed_width(82)
+            self.view.append_column(self.delete_column)
+            self.view.connect('key-press-event', self.key_pressed)
+            self.view.connect('button-press-event', self.prompt_action_button_press)
+            self.view.connect('button-release-event', self.prompt_action_button_release)
+            self.view.connect('row-activated', self.row_activated)
+            scroller = Gtk.ScrolledWindow()
+            scroller.add(self.view)
+            self.selection_panel = Gtk.Frame(label='Selected files')
+            self.selection_panel.set_size_request(200, -1)
+            self.selection_list = Gtk.ListBox()
+            self.selection_list.set_selection_mode(Gtk.SelectionMode.NONE)
+            self.selection_list.set_can_focus(False)
+            selection_scroller = Gtk.ScrolledWindow()
+            selection_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            selection_scroller.add(self.selection_list)
+            self.selection_empty = Gtk.Label(label='No files selected', xalign=0)
+            self.selection_empty.set_line_wrap(True)
+            selection_content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            self.done_action = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            self.done_action.set_halign(Gtk.Align.END)
+            selection_content.pack_start(self.done_action, False, False, 0)
+            selection_content.pack_start(self.selection_empty, False, False, 6)
+            selection_content.pack_start(selection_scroller, True, True, 0)
+            self.selection_panel.add(selection_content)
+            self.selection_empty.hide()
+            self.main_pane = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+            self.main_pane.pack1(scroller, True, True)
+            self.main_pane.pack2(self.selection_panel, False, False)
+            self.main_pane.set_position(560)
+            box.pack_start(self.main_pane, True, True, 0)
+            buttons = Gtk.ButtonBox()
+            buttons.set_layout(Gtk.ButtonBoxStyle.END)
+            self.back_button = Gtk.Button(label='Back')
+            self.back_button.connect('clicked', lambda *_: self.back())
+            self.forward_button = Gtk.Button(label='Forward')
+            self.forward_button.connect('clicked', lambda *_: self.forward())
+            self.sources_button = Gtk.Button(label='Manage Sources…')
+            self.sources_button.connect('clicked', self.manage_project_sources)
+            self.sources_button.hide()
+            cancel = Gtk.Button(label='Cancel')
+            cancel.connect('clicked', self.close_window)
+            self.toggle_button = Gtk.Button(label='Toggle file')
+            self.toggle_button.connect('clicked', lambda *_: self.toggle_current())
+            self.done_button = Gtk.Button(label='Select')
+            self.done_button.set_can_focus(True)
+            self.done_button.set_can_default(True)
+            self.done_button.connect('clicked', lambda *_: self.accept())
+            self.done_action.pack_start(self.done_button, False, False, 0)
+            for button in (self.back_button, self.forward_button,
+                           self.sources_button, cancel, self.toggle_button):
+                buttons.add(button)
+            box.pack_start(buttons, False, False, 0)
+            threading.Thread(target=self.serve, daemon=True).start()
+            self.show_all()
+            self.selection_panel.hide()
+            self.done_button.hide()
+            self.entry.grab_focus()
+            self.start_worker(0)
+
+        def start_worker(self, target):
+            self.stop_worker()
+            self.generation += 1
+            self.target = target
+            self.requests = 0
+            self.pending = None
+            environment = os.environ.copy()
+            environment.update(PICKER_WORKER='1', PICKER_SOCKET=self.socket_path,
+                               PICKER_GENERATION=str(self.generation))
+            self.process = subprocess.Popen(['bash', script], env=environment,
+                                            start_new_session=True)
+            generation, process = self.generation, self.process
+            threading.Thread(target=self.watch_worker, args=(generation, process), daemon=True).start()
+
+        def watch_worker(self, generation, process):
+            process.wait()
+            GLib.idle_add(self.worker_finished, generation)
+
+        def worker_finished(self, generation):
+            if generation == self.generation and not self.closing:
+                self.close_window()
+            return False
+
+        def stop_worker(self):
+            if self.pending:
+                try:
+                    self.pending.close()
+                except OSError:
+                    pass
+                self.pending = None
+            if self.process and self.process.poll() is None:
+                try:
+                    os.killpg(self.process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+
+        def serve(self):
+            while not self.closing:
+                try:
+                    conn, _ = self.server.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                threading.Thread(target=self.receive, args=(conn,), daemon=True).start()
+
+        def receive(self, conn):
+            try:
+                with conn.makefile('rb') as stream:
+                    line = stream.readline()
+                request = json.loads(line)
+                GLib.idle_add(self.receive_menu, conn, request)
+            except (OSError, ValueError):
+                conn.close()
+
+        def reply(self, conn, value):
+            try:
+                conn.sendall((json.dumps({'value': value}) + '\n').encode())
+            except OSError:
+                pass
+            conn.close()
+
+        def receive_prompt_body(self, conn):
+            dialog = Gtk.Dialog(title='Prompt Body',
+                                transient_for=self, flags=Gtk.DialogFlags.MODAL)
+            dialog.set_default_size(1000, 700)
+            dialog.set_resizable(True)
+            dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
+            dialog.add_button('OK', Gtk.ResponseType.OK)
+            content = dialog.get_content_area()
+            content.set_border_width(12)
+            view = Gtk.TextView()
+            view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+            view.set_vexpand(True)
+            view.set_hexpand(True)
+            scroller = Gtk.ScrolledWindow()
+            scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+            scroller.add(view)
+            content.add(scroller)
+            dialog.show_all()
+            response = dialog.run()
+            value = None
+            if response == Gtk.ResponseType.OK:
+                buffer = view.get_buffer()
+                value = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+            dialog.destroy()
+            if value is None:
+                conn.close()
+            else:
+                self.reply(conn, value)
+            return False
+
+        def receive_menu(self, conn, request):
+            if self.closing or request['generation'] != str(self.generation):
+                conn.close()
+                return False
+            if self.repeat_rewind:
+                index = max(0, self.requests - self.repeat_rewind)
+                self.requests = index + 1
+                self.repeat_rewind = 0
+            else:
+                index = self.requests
+                self.requests += 1
+            previous = self.history.prepare(index, request)
+            if index < self.target:
+                if previous['value'] is None:
+                    conn.close()
+                    self.close_window()
+                else:
+                    self.reply(conn, menu_reply_value(request, previous['value']))
+                return False
+            self.current = index
+            self.pending = conn
+            self.request = request
+            args = request['arguments']
+            if '-multiline' in args:
+                prompt_index = args.index('-p') + 1 if '-p' in args else len(args)
+                if prompt_index >= len(args) or args[prompt_index] != 'Prompt Body:':
+                    conn.close()
+                    return False
+                return self.receive_prompt_body(conn)
+            self.title = args[args.index('-p') + 1] if '-p' in args else 'Select:'
+            self.source_management_root = source_management_root(args)
+            if self.source_management_root and self.title == 'Select File or Action:':
+                self.sources_button.show()
+            else:
+                self.sources_button.hide()
+            if os.environ.get('PICKER_DEBUG'):
+                print('MENU', index, self.title, request['items'], file=sys.stderr, flush=True)
+            self.by_index = '-format' in args and args[args.index('-format') + 1] == 'i'
+            self.choice_item_ids = choice_ids(request)
+            self.choice_rows_by_id = ({identity: row for row, identity in
+                                       enumerate(self.choice_item_ids)}
+                                      if self.choice_item_ids is not None else {})
+            self.multi = '-multi-select' in args
+            self.multi_start = (int(args[args.index('-multi-start') + 1])
+                                if '-multi-start' in args else 0)
+            self.group_info = args[args.index('-group') + 1] if '-group' in args else ''
+            self.final_summary = args[args.index('-summary') + 1] if '-summary' in args else ''
+            self.custom = '-no-custom' not in args
+            self.fuzzy = '-matching' in args and args[args.index('-matching') + 1] == 'fuzzy'
+            self.prompt_edit_records_by_row = {}
+            self.prompt_edit_records = {}
+            if '-prompt-edit-records' in args:
+                parsed_records = []
+                for record_line in args[args.index('-prompt-edit-records') + 1].splitlines():
+                    record = decode_prompt_edit_record(record_line)
+                    if (record and record['kind'] in ('custom', 'builtin') and record['id'] and
+                            0 <= record['row'] < len(request['items'])):
+                        parsed_records.append(record)
+                row_counts = {}
+                identity_counts = {}
+                for record in parsed_records:
+                    key = (record['kind'], record['id'])
+                    row_counts[record['row']] = row_counts.get(record['row'], 0) + 1
+                    identity_counts[key] = identity_counts.get(key, 0) + 1
+                for record in parsed_records:
+                    key = (record['kind'], record['id'])
+                    if row_counts[record['row']] == 1 and identity_counts[key] == 1:
+                        self.prompt_edit_records_by_row[record['row']] = record
+                        self.prompt_edit_records[key] = record
+            self.prompt_edit_categories = []
+            if '-prompt-edit-categories' in args:
+                try:
+                    category_text = base64.b64decode(
+                        args[args.index('-prompt-edit-categories') + 1].encode('ascii')
+                    ).decode('utf-8')
+                    self.prompt_edit_categories = [item for item in category_text.splitlines() if item]
+                except (ValueError, UnicodeDecodeError):
+                    self.prompt_edit_categories = []
+            self.prompt_action_rows = set()
+            if '-prompt-actions' in args:
+                action_rows = args[args.index('-prompt-actions') + 1].split(',')
+                self.prompt_action_rows = {
+                    int(row) for row in action_rows
+                    if row.isdigit() and int(row) < len(request['items'])
+                } & set(self.prompt_edit_records_by_row)
+            show_prompt_actions = bool(self.prompt_action_rows)
+            self.edit_column.set_visible(show_prompt_actions)
+            self.delete_column.set_visible(show_prompt_actions)
+            self.prompt_action_press = None
+            self.label.set_text(self.title)
+            if self.multi:
+                self.resize(900, max(500, self.get_size()[1]))
+            if self.final_summary:
+                self.selection_label.set_text('Selections: ' + self.final_summary)
+            prior_value = previous['value']
+            prior_selection = prior_value if isinstance(prior_value, list) else []
+            self.multi_selection = (MultiSelection(
+                request['items'], prior_selection, item_ids=self.choice_item_ids)
+                if self.multi else None)
+            if self.multi:
+                self.selection_panel.show_all()
+            else:
+                self.selection_panel.hide()
+            # The previous stage's TreeView rows belong to a different request.
+            # Clear them before any filter-change callback can inspect their row
+            # indices against this request's (possibly much shorter) item list.
+            self.model.clear()
+            custom_value = prior_value if self.custom and prior_value not in request['items'] else ''
+            self.entry.set_text('' if self.multi else (custom_value or ''))
+            self.populate(prior_value)
+            self.update_selection_summary()
+            self.update_buttons()
+            if self.multi:
+                self.view.grab_focus()
+                self.multi_done_revealed = False
+                self.done_button.hide()
+                self.done_action.hide()
+            else:
+                self.entry.grab_focus()
+            return False
+
+        def populate(self, preferred=None):
+            if self.multi:
+                if isinstance(preferred, list):
+                    preferred = preferred[-1] if preferred else None
+                elif isinstance(preferred, int) and 0 <= preferred < len(self.request['items']):
+                    preferred = (self.choice_item_ids[preferred]
+                                 if self.choice_item_ids is not None else preferred)
+                elif preferred in self.request['items']:
+                    preferred = (self.choice_item_ids[self.request['items'].index(preferred)]
+                                 if self.choice_item_ids is not None else
+                                 self.request['items'].index(preferred))
+            if preferred is None:
+                model, row = self.view.get_selection().get_selected()
+                if row is not None:
+                    preferred = (str(model[row][6]) if self.choice_item_ids is not None else
+                                 menu_row_value(
+                                     self.request['items'], int(model[row][1]),
+                                     by_index=self.by_index, multi=self.multi))
+            text = self.entry.get_text().casefold()
+            self.model.clear()
+            match_row = None
+            for index, item in enumerate(self.request['items']):
+                if not matches_filter(item, text, self.fuzzy):
+                    continue
+                display = (self.multi_selection.display(index)
+                           if self.multi and index >= self.multi_start else item)
+                has_prompt_actions = index in self.prompt_action_rows
+                record = self.prompt_edit_records_by_row.get(index)
+                row = self.model.append([
+                    display, index,
+                    '[Edit]' if has_prompt_actions else '',
+                    '[Delete]' if has_prompt_actions else '',
+                    record['kind'] if has_prompt_actions else '',
+                    record['id'] if has_prompt_actions else '',
+                    (self.choice_item_ids[index] if self.choice_item_ids is not None
+                     else str(index)),
+                ])
+                value = str(index) if self.by_index else item
+                identity = (self.choice_item_ids[index] if self.choice_item_ids is not None
+                            else index if self.multi else value)
+                if preferred == identity:
+                    match_row = row
+            self.view.columns_autosize()
+            selection = self.view.get_selection()
+            if match_row is not None:
+                selection.select_iter(match_row)
+            elif len(self.model):
+                selection.select_path(Gtk.TreePath.new_from_indices([0]))
+
+        def filter_changed(self, _entry):
+            if hasattr(self, 'request') and self.pending:
+                self.populate()
+
+        def selected_value(self):
+            model, row = self.view.get_selection().get_selected()
+            if row is not None:
+                if self.choice_item_ids is not None:
+                    return str(model[row][6])
+                return str(model[row][1]) if self.by_index else model[row][0]
+            if self.custom and self.entry.get_text().strip():
+                return self.entry.get_text()
+            return None
+
+        def toggle_current(self):
+            if not self.pending or not self.multi:
+                return
+            model, row = self.view.get_selection().get_selected()
+            if row is None:
+                return
+            index = int(model[row][1])
+            if index < self.multi_start:
+                self.accept_single()
+                return
+            identity = str(model[row][6]) if self.choice_item_ids is not None else index
+            self.multi_selection.toggle_identity(identity)
+            self.populate(index)
+            self.update_selection_summary()
+
+        def row_activated(self, _view, path, _column):
+            model_iter = self.model.get_iter(path)
+            if self.multi and int(self.model[model_iter][1]) >= self.multi_start:
+                self.toggle_current()
+            else:
+                self.accept_single() if self.multi else self.accept()
+
+        def prompt_action_at(self, x, y):
+            hit = self.view.get_path_at_pos(int(x), int(y))
+            if not hit:
+                return None
+            path, column, _cell_x, _cell_y = hit
+            if column == self.edit_column:
+                action = 'Edit'
+            elif column == self.delete_column:
+                action = 'Delete'
+            else:
+                return None
+            model_iter = self.model.get_iter(path)
+            kind, prompt_id = self.model[model_iter][4], self.model[model_iter][5]
+            identity = (kind, prompt_id)
+            if not kind or not prompt_id or identity not in self.prompt_edit_records:
+                return None
+            return identity, action
+
+        def prompt_action_button_press(self, _view, event):
+            if event.button != 1:
+                return False
+            action = self.prompt_action_at(event.x, event.y)
+            if action is None:
+                self.prompt_action_press = None
+                return False
+            self.prompt_action_press = action
+            return True
+
+        def prompt_action_button_release(self, _view, event):
+            if self.prompt_action_press is None:
+                return False
+            pressed = self.prompt_action_press
+            self.prompt_action_press = None
+            if event.button != 1:
+                return True
+            released = self.prompt_action_at(event.x, event.y)
+            if released == pressed:
+                identity, action = pressed
+                self.show_prompt_action(action, identity)
+            return True
+
+        def show_prompt_action(self, action, identity):
+            record = self.prompt_edit_records.get(identity)
+            if action == 'Edit' and record:
+                self.edit_prompt_dialog(record)
+                return
+            if action == 'Delete':
+                if record and record.get('kind') in ('custom', 'builtin') and record.get('id'):
+                    self.delete_prompt_dialog(record)
+                    return
+                dialog = Gtk.MessageDialog(
+                    transient_for=self, flags=Gtk.DialogFlags.MODAL,
+                    message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.OK,
+                    text='This prompt row is out of date. The prompt menu will refresh.')
+                dialog.run()
+                dialog.destroy()
+                self.reply_prompt_menu_action('\x1cREFRESH\x1c')
+                return
+            dialog = Gtk.MessageDialog(
+                transient_for=self, flags=Gtk.DialogFlags.MODAL,
+                message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.OK,
+                text=f'{action} clicked for: {record["name"] if record else "unknown prompt"}')
+            dialog.run()
+            dialog.destroy()
+
+        def delete_prompt_dialog(self, record):
+            title, button_label = prompt_delete_confirmation(record)
+            dialog = Gtk.MessageDialog(
+                transient_for=self, flags=Gtk.DialogFlags.MODAL,
+                message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.NONE,
+                text=title)
+            dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
+            dialog.add_button(button_label, Gtk.ResponseType.YES)
+            dialog.set_default_response(Gtk.ResponseType.CANCEL)
+            response = dialog.run()
+            dialog.destroy()
+            payload = delete_prompt_action_payload(record, response, Gtk.ResponseType.YES)
+            if payload is not None:
+                self.reply_prompt_menu_action(payload)
+
+        def reply_prompt_menu_action(self, value):
+            if not self.pending:
+                return
+            self.repeat_rewind = 1
+            conn, self.pending = self.pending, None
+            self.reply(conn, value)
+
+        def edit_prompt_dialog(self, record):
+            dialog = Gtk.Dialog(title=f"Edit Prompt: {record['name']}",
+                                transient_for=self, flags=Gtk.DialogFlags.MODAL)
+            dialog.set_default_size(900, 760)
+            dialog.set_resizable(True)
+            dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
+            if record['kind'] == 'builtin' and record['overridden']:
+                dialog.add_button('Reset to Default', Gtk.ResponseType.APPLY)
+            dialog.add_button('Save', Gtk.ResponseType.OK)
+
+            content = dialog.get_content_area()
+            content.set_border_width(12)
+            content.set_spacing(8)
+            grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+            grid.set_hexpand(True)
+            grid.set_vexpand(True)
+            content.pack_start(grid, True, True, 0)
+
+            name_entry = Gtk.Entry()
+            name_entry.set_text(record['name'])
+            grid.attach(Gtk.Label(label='Prompt Name:', xalign=0), 0, 0, 1, 1)
+            grid.attach(name_entry, 1, 0, 1, 1)
+
+            category_combo = Gtk.ComboBoxText.new_with_entry()
+            for category in self.prompt_edit_categories:
+                category_combo.append_text(category)
+            category_entry = category_combo.get_child()
+            category_entry.set_text(record['category'])
+            grid.attach(Gtk.Label(label='Category:', xalign=0), 0, 1, 1, 1)
+            grid.attach(category_combo, 1, 1, 1, 1)
+
+            source_options = ('FILEPATH.md', 'Theory_Guide_Sections.md', 'Both')
+            targets_check = Gtk.CheckButton(label='Has Targets?')
+            targets_check.set_active(record['targets'] == 'Yes')
+            target_source = Gtk.ComboBoxText()
+            for option in source_options:
+                target_source.append_text(option)
+            target_source.set_active(source_options.index(record['target_source'])
+                                     if record['target_source'] in source_options else 0)
+            target_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            target_row.pack_start(targets_check, False, False, 0)
+            target_row.pack_start(target_source, True, True, 0)
+            grid.attach(Gtk.Label(label='Targets:', xalign=0), 0, 2, 1, 1)
+            grid.attach(target_row, 1, 2, 1, 1)
+            target_source.set_sensitive(targets_check.get_active())
+            targets_check.connect('toggled',
+                                  lambda check: target_source.set_sensitive(check.get_active()))
+
+            references_check = Gtk.CheckButton(label='Has References?')
+            references_check.set_active(record['references'] == 'Yes')
+            reference_source = Gtk.ComboBoxText()
+            for option in source_options:
+                reference_source.append_text(option)
+            reference_source.set_active(source_options.index(record['reference_source'])
+                                        if record['reference_source'] in source_options else 0)
+            reference_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            reference_row.pack_start(references_check, False, False, 0)
+            reference_row.pack_start(reference_source, True, True, 0)
+            grid.attach(Gtk.Label(label='References:', xalign=0), 0, 3, 1, 1)
+            grid.attach(reference_row, 1, 3, 1, 1)
+            reference_source.set_sensitive(references_check.get_active())
+            references_check.connect('toggled',
+                                     lambda check: reference_source.set_sensitive(check.get_active()))
+
+            grid.attach(Gtk.Label(label='Prompt Body:', xalign=0, valign=Gtk.Align.START),
+                        0, 4, 1, 1)
+            body_view = Gtk.TextView()
+            body_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+            body_view.get_buffer().set_text(record['body'])
+            body_scroller = Gtk.ScrolledWindow()
+            body_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+            body_scroller.set_size_request(-1, 340)
+            body_scroller.set_hexpand(True)
+            body_scroller.set_vexpand(True)
+            body_scroller.add(body_view)
+            grid.attach(body_scroller, 1, 4, 1, 1)
+
+            error_label = Gtk.Label(xalign=0)
+            error_label.set_line_wrap(True)
+            content.pack_start(error_label, False, False, 0)
+            reset_selected = False
+            dialog.show_all()
+            target_source.set_sensitive(targets_check.get_active())
+            reference_source.set_sensitive(references_check.get_active())
+            while True:
+                response = dialog.run()
+                if response == Gtk.ResponseType.APPLY:
+                    name_entry.set_text(record['default_name'])
+                    category_entry.set_text(record['default_category'])
+                    targets_check.set_active(record['default_targets'] == 'Yes')
+                    target_source.set_active(source_options.index(record['default_target_source'])
+                                             if record['default_target_source'] in source_options else 0)
+                    references_check.set_active(record['default_references'] == 'Yes')
+                    reference_source.set_active(source_options.index(record['default_reference_source'])
+                                                if record['default_reference_source'] in source_options else 0)
+                    body_view.get_buffer().set_text(record['default_body'])
+                    reset_selected = True
+                    error_label.set_text('Defaults shown. Save to remove the stored override.')
+                    continue
+                if response != Gtk.ResponseType.OK:
+                    dialog.destroy()
+                    return
+
+                name_value = name_entry.get_text().strip()
+                category_value = category_entry.get_text().strip()
+                if not name_value or '\n' in name_value:
+                    error_label.set_text('Prompt Name must be non-empty and fit on one line.')
+                    continue
+                if not category_value or '\n' in category_value:
+                    error_label.set_text('Category must be non-empty and fit on one line.')
+                    continue
+                buffer = body_view.get_buffer()
+                body_value = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+                reset_to_default = (reset_selected and
+                                    name_value == record['default_name'] and
+                                    category_value == record['default_category'] and
+                                    targets_check.get_active() == (record['default_targets'] == 'Yes') and
+                                    (target_source.get_active_text() if targets_check.get_active() else '-') == record['default_target_source'] and
+                                    references_check.get_active() == (record['default_references'] == 'Yes') and
+                                    (reference_source.get_active_text() if references_check.get_active() else '-') == record['default_reference_source'] and
+                                    body_value == record['default_body'])
+                fields = [record['kind'], record['id'],
+                          base64.b64encode(category_value.encode()).decode('ascii'),
+                          base64.b64encode(name_value.encode()).decode('ascii'),
+                          'Yes' if targets_check.get_active() else 'No',
+                          target_source.get_active_text() if targets_check.get_active() else '-',
+                          'Yes' if references_check.get_active() else 'No',
+                          reference_source.get_active_text() if references_check.get_active() else '-',
+                          base64.b64encode(body_value.encode()).decode('ascii') or '-',
+                          'Reset' if reset_to_default else 'Save']
+                value = '\x1cEDIT\x1c' + '\t'.join(fields)
+                self.repeat_rewind = 2 if category_value != record['category'] else 1
+                dialog.destroy()
+                if self.pending:
+                    conn, self.pending = self.pending, None
+                    self.reply(conn, value)
+                return
+
+        def source_management_message(self, message, warning=True):
+            dialog = Gtk.MessageDialog(
+                transient_for=self, flags=Gtk.DialogFlags.MODAL,
+                message_type=(Gtk.MessageType.WARNING if warning else Gtk.MessageType.INFO),
+                buttons=Gtk.ButtonsType.OK, text=message)
+            dialog.run()
+            dialog.destroy()
+
+        def source_form_dialog(self, root, record=None):
+            is_edit = record is not None
+            original = record.get('entry') if is_edit else None
+            original = original if isinstance(original, dict) else {}
+            parser = original.get('parser', {})
+            parser = parser if isinstance(parser, dict) else {}
+            options = parser.get('options', {})
+            options = options if isinstance(options, dict) else {}
+            roles = original.get('allowedRoles', [])
+            roles = roles if isinstance(roles, list) else []
+
+            dialog = Gtk.Dialog(
+                title=('Edit Project Source' if is_edit else 'Add Project Source'),
+                transient_for=self, flags=Gtk.DialogFlags.MODAL)
+            dialog.set_default_size(680, 330)
+            dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
+            dialog.add_button('Save', Gtk.ResponseType.OK)
+            content = dialog.get_content_area()
+            content.set_border_width(12)
+            content.set_spacing(8)
+            grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+            grid.set_hexpand(True)
+            content.pack_start(grid, True, True, 0)
+
+            name_entry = Gtk.Entry()
+            name_entry.set_text(str(original.get('displayName', '')))
+            path_entry = Gtk.Entry()
+            path_entry.set_text(str(original.get('path', '')))
+            parser_combo = Gtk.ComboBoxText()
+            parser_combo.append('filepath_inventory', 'filepath_inventory')
+            parser_combo.append('markdown_section_table', 'markdown_section_table')
+            parser_type = parser.get('type')
+            parser_combo.set_active_id(parser_type if parser_type in (
+                'filepath_inventory', 'markdown_section_table') else 'filepath_inventory')
+            content_entry = Gtk.Entry()
+            content_entry.set_text(str(options.get('contentPath', '')))
+            target_check = Gtk.CheckButton(label='Target')
+            reference_check = Gtk.CheckButton(label='Reference')
+            target_check.set_active('target' in roles)
+            reference_check.set_active('reference' in roles)
+            error_label = Gtk.Label(xalign=0)
+            error_label.set_line_wrap(True)
+
+            grid.attach(Gtk.Label(label='Display Name:', xalign=0), 0, 0, 1, 1)
+            grid.attach(name_entry, 1, 0, 1, 1)
+            grid.attach(Gtk.Label(label='Root-relative Path:', xalign=0), 0, 1, 1, 1)
+            grid.attach(path_entry, 1, 1, 1, 1)
+            grid.attach(Gtk.Label(label='Parser Type:', xalign=0), 0, 2, 1, 1)
+            grid.attach(parser_combo, 1, 2, 1, 1)
+            grid.attach(Gtk.Label(label='Content Path:', xalign=0), 0, 3, 1, 1)
+            grid.attach(content_entry, 1, 3, 1, 1)
+            role_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            role_box.pack_start(target_check, False, False, 0)
+            role_box.pack_start(reference_check, False, False, 0)
+            grid.attach(Gtk.Label(label='Allowed Roles:', xalign=0), 0, 4, 1, 1)
+            grid.attach(role_box, 1, 4, 1, 1)
+            content.pack_start(error_label, False, False, 0)
+
+            def update_content_path(*_args):
+                section_parser = parser_combo.get_active_id() == 'markdown_section_table'
+                content_entry.set_sensitive(section_parser)
+                content_entry.set_placeholder_text(
+                    'Required root-relative content file' if section_parser else
+                    'Only used by markdown_section_table')
+
+            parser_combo.connect('changed', update_content_path)
+            dialog.show_all()
+            update_content_path()
+            while True:
+                response = dialog.run()
+                if response != Gtk.ResponseType.OK:
+                    dialog.destroy()
+                    return False
+                selected_roles = []
+                if target_check.get_active():
+                    selected_roles.append('target')
+                if reference_check.get_active():
+                    selected_roles.append('reference')
+                source_id = (record.get('id') if is_edit else None)
+                entry = source_form_entry(
+                    name_entry.get_text(), path_entry.get_text(),
+                    parser_combo.get_active_id() or '', content_entry.get_text(),
+                    selected_roles, source_id)
+                try:
+                    source_catalog.save_manifest_source(
+                        root, entry, replacing_id=source_id if is_edit else None)
+                except (OSError, ValueError) as error:
+                    error_label.set_text(str(error))
+                    continue
+                dialog.destroy()
+                return True
+
+        def manage_project_sources(self, *_args):
+            root = getattr(self, 'source_management_root', None)
+            if not root:
+                return
+            try:
+                records = source_catalog.source_management_records(root)
+            except (OSError, ValueError) as error:
+                self.source_management_message(str(error))
+                return
+
+            dialog = Gtk.Dialog(title='Manage Project Sources',
+                                transient_for=self, flags=Gtk.DialogFlags.MODAL)
+            dialog.set_default_size(1050, 520)
+            dialog.add_button('Close', Gtk.ResponseType.CLOSE)
+            add_button = dialog.add_button('Add Source', Gtk.ResponseType.APPLY)
+            edit_button = dialog.add_button('Edit', Gtk.ResponseType.ACCEPT)
+            remove_button = dialog.add_button('Remove', Gtk.ResponseType.REJECT)
+            content = dialog.get_content_area()
+            content.set_border_width(12)
+            content.set_spacing(8)
+            model = Gtk.ListStore(str, str, str, str, str, str, bool)
+            view = Gtk.TreeView(model=model)
+            view.set_headers_visible(True)
+            for column_index, title in enumerate((
+                    'Display Name', 'Root-relative Path', 'Parser Type',
+                    'Allowed Roles', 'Status')):
+                column = Gtk.TreeViewColumn(title, Gtk.CellRendererText(),
+                                            text=column_index + 1)
+                column.set_resizable(True)
+                column.set_expand(column_index in (0, 1, 4))
+                view.append_column(column)
+            view.get_selection().set_mode(Gtk.SelectionMode.SINGLE)
+            scroller = Gtk.ScrolledWindow()
+            scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+            scroller.add(view)
+            content.pack_start(scroller, True, True, 0)
+            hint = Gtk.Label(
+                label='Built-in sources are protected. Add a source to make another '
+                      'root-local inventory or section table available.', xalign=0)
+            hint.set_line_wrap(True)
+            content.pack_start(hint, False, False, 0)
+            records_by_identity = {}
+
+            def populate(preferred=None):
+                model.clear()
+                records_by_identity.clear()
+                for record in records:
+                    row = source_management_row(record)
+                    # Show a section content path alongside its index path.
+                    path_text = row[2]
+                    if record.get('contentPath'):
+                        path_text += ' → ' + str(record['contentPath'])
+                    model.append([row[0], row[1], path_text, row[3], row[4],
+                                  row[5], row[6]])
+                    records_by_identity[row[0]] = record
+                if preferred in records_by_identity:
+                    iterator = next((row for row in model
+                                     if model[row][0] == preferred), None)
+                    if iterator is not None:
+                        view.get_selection().select_iter(iterator)
+
+            def selected_record():
+                _model, iterator = view.get_selection().get_selected()
+                if iterator is None:
+                    return None
+                return records_by_identity.get(str(model[iterator][0]))
+
+            def selection_changed(_selection):
+                record = selected_record()
+                editable = bool(record and record.get('editable'))
+                edit_button.set_sensitive(editable)
+                remove_button.set_sensitive(editable)
+
+            view.get_selection().connect('changed', selection_changed)
+
+            def refresh(preferred=None):
+                nonlocal records
+                records = source_catalog.source_management_records(root)
+                populate(preferred)
+                selection_changed(view.get_selection())
+
+            populate()
+            selection_changed(view.get_selection())
+            dialog.show_all()
+            selection_changed(view.get_selection())
+            while True:
+                response = dialog.run()
+                if response == Gtk.ResponseType.APPLY:
+                    if self.source_form_dialog(root):
+                        try:
+                            refresh()
+                        except (OSError, ValueError) as error:
+                            self.source_management_message(str(error))
+                            break
+                    continue
+                if response == Gtk.ResponseType.ACCEPT:
+                    record = selected_record()
+                    if record and record.get('editable'):
+                        if self.source_form_dialog(root, record):
+                            try:
+                                refresh(record.get('identity'))
+                            except (OSError, ValueError) as error:
+                                self.source_management_message(str(error))
+                                break
+                    continue
+                if response == Gtk.ResponseType.REJECT:
+                    record = selected_record()
+                    if not record or not record.get('editable'):
+                        continue
+                    confirmation = Gtk.MessageDialog(
+                        transient_for=dialog, flags=Gtk.DialogFlags.MODAL,
+                        message_type=Gtk.MessageType.QUESTION,
+                        buttons=Gtk.ButtonsType.NONE,
+                        text=f'Remove source “{record["displayName"]}” '
+                             f'({record["id"]}) from {source_catalog.MANIFEST_NAME}?')
+                    confirmation.add_button('Cancel', Gtk.ResponseType.CANCEL)
+                    confirmation.add_button('Remove', Gtk.ResponseType.YES)
+                    confirmation.set_default_response(Gtk.ResponseType.CANCEL)
+                    confirmed = confirmation.run() == Gtk.ResponseType.YES
+                    confirmation.destroy()
+                    if confirmed:
+                        try:
+                            source_catalog.remove_manifest_source(root, record['id'])
+                            refresh()
+                        except (OSError, ValueError) as error:
+                            self.source_management_message(str(error))
+                    continue
+                break
+            dialog.destroy()
+
+        def update_selection_summary(self):
+            if not getattr(self, 'multi', False):
+                self.selection_label.set_text(('Selections: ' + self.final_summary)
+                                               if self.final_summary else '')
+                self.done_button.set_label('Select')
+                self.done_button.set_sensitive(True)
+                return
+            values = self.multi_selection.values()
+            prefix = (self.group_info + ' — ') if self.group_info else ''
+            error = self.multi_selection.validation_error()
+            self.selection_label.set_text(
+                f'{prefix}Selected: {len(values)} file' + ('s' if len(values) != 1 else '') +
+                (f' — {error}' if error else ''))
+            self.update_selection_panel()
+            self.done_button.set_label('Done')
+            # Keep Done focusable even when the count is invalid so Enter can
+            # produce the validation message without leaving this stage.
+            self.done_button.set_sensitive(True)
+
+        def update_selection_panel(self):
+            for child in self.selection_list.get_children():
+                self.selection_list.remove(child)
+            values = self.multi_selection.panel_items()
+            self.selection_empty.set_visible(not values)
+            for item in values:
+                label = Gtk.Label(label=item, xalign=0)
+                label.set_line_wrap(True)
+                label.set_max_width_chars(28)
+                row = Gtk.ListBoxRow()
+                row.add(label)
+                self.selection_list.add(row)
+                row.show_all()
+
+        def accept(self):
+            if not self.pending:
+                return
+            if self.multi:
+                error = self.multi_selection.validation_error()
+                if error:
+                    self.selection_label.set_text(self.selection_label.get_text() + ' — ' + error)
+                    return
+                value = self.multi_selection.values()
+                self.history.choose(self.current, self.request,
+                                    (value if self.choice_item_ids is not None else
+                                     sorted(self.multi_selection.selected)))
+                conn, self.pending = self.pending, None
+                self.reply(conn, '\n'.join(value))
+                return
+            value = self.selected_value()
+            if value is None:
+                return
+            self.history.choose(self.current, self.request, value)
+            conn, self.pending = self.pending, None
+            self.reply(conn, value)
+
+        def accept_single(self):
+            """Commit a non-file action row in a mixed multi-select menu."""
+            if not self.pending:
+                return
+            value = self.selected_value()
+            if value is None:
+                return
+            self.history.choose(self.current, self.request, value)
+            conn, self.pending = self.pending, None
+            self.reply(conn, value)
+
+        def back(self):
+            if self.pending and self.current > 0:
+                self.start_worker(self.current - 1)
+
+        def forward(self):
+            if not self.pending or self.title == 'Generate prompt:':
+                return
+            # Moving forward can choose the highlighted item, but final output
+            # always requires a separate explicit confirmation.
+            if not self.multi:
+                self.accept()
+
+        def update_buttons(self):
+            self.back_button.set_sensitive(self.current > 0)
+            self.forward_button.set_sensitive(self.current + 1 < len(self.history.steps))
+
+        def key_pressed(self, _widget, event):
+            if (self.multi and self.view.has_focus() and
+                    event.state & Gdk.ModifierType.CONTROL_MASK and
+                    event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter)):
+                key = 'Ctrl+Return' if event.keyval == Gdk.KEY_Return else 'Ctrl+KP_Enter'
+                action = multi_key_action(
+                    key, self.view.has_focus(), self.done_button.has_focus())
+                if action == 'confirm':
+                    self.accept()
+                    return True
+            if event.state & Gdk.ModifierType.CONTROL_MASK and self.entry.has_focus():
+                if event.keyval in (Gdk.KEY_b, Gdk.KEY_f):
+                    offset = -1 if event.keyval == Gdk.KEY_b else 1
+                    position = max(0, self.entry.get_position() + offset)
+                    self.entry.set_position(position)
+                    return True
+            if event.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK):
+                return False
+            if self.multi and self.done_button.has_focus():
+                if event.keyval == Gdk.KEY_Left:
+                    self.view.grab_focus()
+                    return True
+                if event.keyval == Gdk.KEY_Right:
+                    return True
+            if event.keyval == Gdk.KEY_Left:
+                self.back(); return True
+            if event.keyval == Gdk.KEY_Right:
+                if self.multi and self.view.has_focus():
+                    model, row = self.view.get_selection().get_selected()
+                    source_index = int(model[row][1]) if row else None
+                    if row:
+                        highlighted_item = (str(model[row][6])
+                                            if self.choice_item_ids is not None else
+                                            int(model[row][1]))
+                    else:
+                        highlighted_item = None
+                    if (source_index is not None and source_index >= self.multi_start and
+                            multi_right_moves_to_done(
+                                highlighted_item, self.multi_selection.last_selected)):
+                        self.multi_done_revealed = True
+                        self.done_button.show()
+                        self.done_action.show()
+                        self.main_pane.queue_resize()
+                        self.queue_resize()
+                        self.present()
+                        while Gtk.events_pending():
+                            Gtk.main_iteration_do(False)
+                        self.done_button.grab_focus()
+                        return True
+                self.forward(); return True
+            if event.keyval == Gdk.KEY_Escape:
+                self.close_window(); return True
+            if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+                if self.multi:
+                    model, row = self.view.get_selection().get_selected()
+                    if row is not None and int(model[row][1]) < self.multi_start:
+                        self.accept_single()
+                        return True
+                    action = multi_key_action(
+                        'Return' if event.keyval == Gdk.KEY_Return else 'KP_Enter',
+                        self.view.has_focus(), self.done_button.has_focus())
+                    if action == 'confirm':
+                        self.accept()
+                        return True
+                    if action == 'toggle':
+                        self.toggle_current()
+                        return True
+                    return False
+                else:
+                    self.accept()
+                return True
+            if event.keyval == Gdk.KEY_space and self.multi and self.done_button.has_focus():
+                self.accept()
+                return True
+            if event.keyval in (Gdk.KEY_Up, Gdk.KEY_Down):
+                model, row = self.view.get_selection().get_selected()
+                if len(model):
+                    index = model.get_path(row).get_indices()[0] if row else 0
+                    direction = 1 if event.keyval == Gdk.KEY_Down else -1
+                    index = wrapped_index(index, len(model), direction)
+                    path = Gtk.TreePath.new_from_indices([index])
+                    self.view.get_selection().select_path(path)
+                    self.view.scroll_to_cell(path, None, False, 0, 0)
+                return True
+            return False
+
+        def close_window(self, *_args):
+            if not self.closing:
+                self.closing = True
+                self.stop_worker()
+                self.server.close()
+                self.tempdir.cleanup()
+                self.destroy()
+                Gtk.main_quit()
+            return False
+
+    PickerWindow()
+    Gtk.main()
+
+
+if __name__ == '__main__':
+    if sys.argv[1] == '--menu':
+        sys.exit(menu_client(sys.argv[2:]))
+    run_window(sys.argv[1])

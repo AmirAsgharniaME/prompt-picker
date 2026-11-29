@@ -1,0 +1,22 @@
+# SYNTAX: TYPE | LABEL | PATH
+# LABEL: Mechanical conversion of filename snake_case to Title Case + type suffix. NEVER add subjective words like "placeholder", "temporary", or status notes.
+# TYPES: MD (docs), H (headers), CPP (sources), EXE (tests/mains), CFG (configs),  SH (Shell Script), PY (Python Script)
+# Keep exact section headers below. Append new verified project files in-place.
+
+# docs
+MD | Readme | README.md
+MD | Agents | AGENTS.md
+MD | Filepath | FILEPATH.md
+
+# Config
+
+# Shell Script
+SH | Prompt Picker | prompt_picker.sh
+
+# Python Script
+PY | Picker Ui | picker_ui.py
+PY | Source Catalog | source_catalog.py
+PY | Test Git Remove | tests/test_git_remove.py
+PY | Test Picker Gui | tests/test_picker_gui.py
+PY | Test Picker Ui | tests/test_picker_ui.py
+PY | Test Source Catalog | tests/test_source_catalog.py
