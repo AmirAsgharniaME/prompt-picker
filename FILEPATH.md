@@ -9,6 +9,7 @@ MD | Agents | AGENTS.md
 MD | Filepath | FILEPATH.md
 
 # Config
+CFG | Gitignore | .gitignore
 
 # Shell Script
 SH | Prompt Picker | prompt_picker.sh

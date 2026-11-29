@@ -257,7 +257,7 @@ def source_form_entry(display_name, path, parser_type, content_path,
                       allowed_roles, source_id=None):
     """Build the v1 manifest object represented by the source form."""
     parser_options = ({'contentPath': content_path.strip()}
-                      if parser_type == 'markdown_section_table' else {})
+                      if parser_type == source_catalog.PARSER_MARKDOWN_SECTION_TABLE else {})
     return {
         'id': source_id or 'source-' + uuid.uuid4().hex,
         'path': path.strip(),
@@ -266,6 +266,15 @@ def source_form_entry(display_name, path, parser_type, content_path,
         'allowedRoles': [role for role in ('target', 'reference')
                          if role in allowed_roles],
     }
+
+
+def source_parser_choices(current_type):
+    """Return editor choices and a supported active parser type."""
+    choices = tuple((parser_type, parser_type)
+                    for parser_type in source_catalog.SUPPORTED_PARSER_TYPES)
+    active_type = (current_type if current_type in source_catalog.SUPPORTED_PARSER_TYPES
+                   else source_catalog.PARSER_FILEPATH_INVENTORY)
+    return choices, active_type
 
 
 def source_management_row(record):
@@ -972,11 +981,10 @@ def run_window(script):
             path_entry = Gtk.Entry()
             path_entry.set_text(str(original.get('path', '')))
             parser_combo = Gtk.ComboBoxText()
-            parser_combo.append('filepath_inventory', 'filepath_inventory')
-            parser_combo.append('markdown_section_table', 'markdown_section_table')
-            parser_type = parser.get('type')
-            parser_combo.set_active_id(parser_type if parser_type in (
-                'filepath_inventory', 'markdown_section_table') else 'filepath_inventory')
+            parser_choices, active_parser_type = source_parser_choices(parser.get('type'))
+            for parser_id, parser_label in parser_choices:
+                parser_combo.append(parser_id, parser_label)
+            parser_combo.set_active_id(active_parser_type)
             content_entry = Gtk.Entry()
             content_entry.set_text(str(options.get('contentPath', '')))
             target_check = Gtk.CheckButton(label='Target')
@@ -1002,11 +1010,12 @@ def run_window(script):
             content.pack_start(error_label, False, False, 0)
 
             def update_content_path(*_args):
-                section_parser = parser_combo.get_active_id() == 'markdown_section_table'
+                section_parser = (parser_combo.get_active_id()
+                                  == source_catalog.PARSER_MARKDOWN_SECTION_TABLE)
                 content_entry.set_sensitive(section_parser)
                 content_entry.set_placeholder_text(
                     'Required root-relative content file' if section_parser else
-                    'Only used by markdown_section_table')
+                    f'Only used by {source_catalog.PARSER_MARKDOWN_SECTION_TABLE}')
 
             parser_combo.connect('changed', update_content_path)
             dialog.show_all()

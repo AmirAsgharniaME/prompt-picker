@@ -79,3 +79,10 @@ Custom definitions, built-in overrides, and hidden built-in IDs are stored outsi
 ## Keeping This Guide Current
 
 For every project change, check this `AGENTS.md` and `FILEPATH.md` as part of the same work. Update this guide whenever the change adds or alters project structure, build or test commands, dependencies, coding conventions, or contribution workflows. Update `FILEPATH.md` for every project file addition, deletion, rename, move, or type change, following the rules above. Keep both accurate for the repository after the change; do not finish a change while either file contains stale guidance or paths.
+
+## Engineering & Maintenance Principles
+- **Minimal Change Principle:** When fulfilling a request, strive to minimize the number of files and lines changed. Prioritize localized changes within existing, well-defined modules.
+- **Change Isolation:** If a small change or addition requires touching multiple files, analyze the coupling. Refactor only if doing so significantly improves maintainability and reduces future cross-file edits, keeping changes simple and focused.
+- **Responsibility Mapping:** Each module (picker_ui.py, source_catalog.py, etc.) has distinct responsibilities. Respect these boundaries. Do not introduce broad abstractions, generic configuration frameworks, or over-engineered class hierarchies unless a concrete maintenance problem necessitates them. Prefer simple, functional, and explicit logic.
+- **Verification:** Every change, no matter how small, must be verified using the existing headless test suite. Do not break existing functionality or introduce side effects in unrelated modules.
+- **Git Hygiene & Artifact Isolation:** Never commit temporary, build, cache, test artifact, or environment-specific files. If an operation or tool creates temporary/unneeded files, immediately update `.gitignore` to ensure they remain untracked and prevent repository pollution.

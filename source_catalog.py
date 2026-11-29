@@ -18,6 +18,12 @@ from typing import Any
 
 MANIFEST_NAME = ".prompt_sources.json"
 BUILTIN_FILEPATH_ID = "builtin.filepath"
+PARSER_FILEPATH_INVENTORY = "filepath_inventory"
+PARSER_MARKDOWN_SECTION_TABLE = "markdown_section_table"
+SUPPORTED_PARSER_TYPES = (
+    PARSER_FILEPATH_INVENTORY,
+    PARSER_MARKDOWN_SECTION_TABLE,
+)
 # Retained as the stable identity for saved selections and prompts created
 # before the Theory Guide source became project-managed.
 BUILTIN_THEORY_ID = "builtin.theory-guide-sections"
@@ -112,7 +118,7 @@ def _legacy_theory_entry() -> dict[str, Any]:
         "path": "Theory_Guide_Sections.md",
         "displayName": "Theory Guide Sections",
         "parser": {
-            "type": "markdown_section_table",
+            "type": PARSER_MARKDOWN_SECTION_TABLE,
             "options": {"contentPath": "Theory_Guide.md"},
         },
         "allowedRoles": ["target", "reference"],
@@ -190,7 +196,7 @@ def _migrate_legacy_theory_source(root: Path, diagnostics: list[str]) -> None:
                     f"{MANIFEST_NAME} contains duplicate source ID {source.id!r}.")
             entry_ids.add(source.id)
             validated_sources.append(source)
-        expected = ("Theory_Guide_Sections.md", "markdown_section_table",
+        expected = ("Theory_Guide_Sections.md", PARSER_MARKDOWN_SECTION_TABLE,
                     (("contentPath", "Theory_Guide.md"),),
                     frozenset(("target", "reference")))
         equivalent = any(
@@ -385,7 +391,7 @@ def parse_markdown_section_table(
 def _make_source(source_id: str, display_name: str, origin_kind: str, origin_path: str,
                  parser_type: str, parser_options: dict[str, str], roles: tuple[str, ...],
                  source_file: Path, content_file: Path | None = None) -> tuple[Source, list[str]]:
-    if parser_type == "filepath_inventory":
+    if parser_type == PARSER_FILEPATH_INVENTORY:
         items, diagnostics = parse_filepath_inventory(source_file, source_id, roles, origin_path)
     else:
         assert content_file is not None
@@ -441,16 +447,16 @@ def _validate_manifest_entry(entry: Any, index: int, root: Path,
         return None
     parser_type = parser["type"]
     options = parser["options"]
-    if parser_type not in ("filepath_inventory", "markdown_section_table"):
+    if parser_type not in SUPPORTED_PARSER_TYPES:
         diagnostics.append(f"Manifest source {source_id!r}: unsupported parser type {parser_type!r}.")
         return None
     if not isinstance(options, dict):
         diagnostics.append(f"Manifest source {source_id!r}: parser options must be an object.")
         return None
-    if parser_type == "filepath_inventory" and options:
+    if parser_type == PARSER_FILEPATH_INVENTORY and options:
         diagnostics.append(f"Manifest source {source_id!r}: filepath_inventory accepts no options.")
         return None
-    if parser_type == "markdown_section_table":
+    if parser_type == PARSER_MARKDOWN_SECTION_TABLE:
         if set(options) != {"contentPath"}:
             diagnostics.append(
                 f"Manifest source {source_id!r}: markdown_section_table options must contain only 'contentPath'."
@@ -466,7 +472,7 @@ def _validate_manifest_entry(entry: Any, index: int, root: Path,
     origin_path = _manifest_relative_spelling(entry["path"])
     parser_options: dict[str, str] = {}
     content_file = None
-    if parser_type == "markdown_section_table":
+    if parser_type == PARSER_MARKDOWN_SECTION_TABLE:
         configured_content = options["contentPath"]
         content_file = _inside_root(
             root, configured_content, f"Manifest source {source_id!r} contentPath", diagnostics)
@@ -561,7 +567,7 @@ def load_source_catalog(selected_root: str | os.PathLike[str]) -> SourceCatalog:
     if filepath is not None:
         source, source_diagnostics = _make_source(
             BUILTIN_FILEPATH_ID, "FILEPATH.md", "builtin", "FILEPATH.md",
-            "filepath_inventory", {}, ("target", "reference"), filepath)
+            PARSER_FILEPATH_INVENTORY, {}, ("target", "reference"), filepath)
         sources.append(source)
         diagnostics.extend(source_diagnostics)
         _migrate_legacy_theory_source(root, diagnostics)

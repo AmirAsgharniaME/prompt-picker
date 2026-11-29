@@ -67,6 +67,18 @@ class PromptDeletePayloadTests(unittest.TestCase):
 
 
 class SourceManagementUITests(unittest.TestCase):
+    def test_source_parser_editor_choices_follow_catalog_support(self):
+        choices, active = picker.source_parser_choices(
+            source_catalog.PARSER_MARKDOWN_SECTION_TABLE)
+        self.assertEqual(tuple(parser_id for parser_id, _label in choices),
+                         source_catalog.SUPPORTED_PARSER_TYPES)
+        self.assertEqual(active, source_catalog.PARSER_MARKDOWN_SECTION_TABLE)
+
+        choices, active = picker.source_parser_choices('unsupported-parser')
+        self.assertEqual(tuple(parser_id for parser_id, _label in choices),
+                         source_catalog.SUPPORTED_PARSER_TYPES)
+        self.assertEqual(active, source_catalog.PARSER_FILEPATH_INVENTORY)
+
     def test_manager_button_receives_only_the_selected_root(self):
         root = '/tmp/selected-project'
         encoded_root = base64.b64encode(root.encode()).decode()

@@ -26,6 +26,7 @@ The repository is a flattened, standalone utility with its launcher and Python m
 ├── prompt_picker.sh       # Entry launcher and prompt workflow
 ├── picker_ui.py           # Persistent GTK 3 UI and menu orchestrator
 ├── source_catalog.py      # Project manifest loading, validation, and parsers
+├── AGENTS.md              # Repository-specific development and maintenance guide
 ├── FILEPATH.md            # Built-in inventory and project-root marker
 ├── README.md
 └── tests/                 # Headless unit and integration tests; opt-in X11 UI tests
