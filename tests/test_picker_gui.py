@@ -354,6 +354,38 @@ class PickerGuiTests(unittest.TestCase):
         output, _ = self.app.communicate(timeout=5)
         self.assertEqual(output, '')
 
+    def test_category_edit_and_delete_controls_cancel_without_changing_records(self):
+        store = self.root / 'config' / 'prompt-picker'
+        store.mkdir(parents=True)
+        database = store / 'custom-prompts.tsv'
+        original = self.custom_prompt_record(
+            'gui-category-prompt', 'GUI Category', 'Category Prompt', 'category body')
+        database.write_text(original + '\n')
+
+        self.type_text('alpha')
+        self.keys('Return')
+        self.wait_menu('MENU 1 Select File or Action:', 1)
+        self.type_text('1. Prompts')
+        self.keys('Return')
+        self.wait_menu('MENU 2 Prompts:', 1)
+        self.type_text('GUI Category')
+
+        self.click_prompt_action('Edit')
+        self.wait_dialog('Edit Category: GUI Category')
+        self.keys('Escape')
+        self.assertEqual(database.read_text(), original + '\n')
+
+        self.click_prompt_action('Delete')
+        self.wait_dialog()
+        self.keys('Escape')
+        self.assertEqual(database.read_text(), original + '\n')
+        self.keys('Return')
+        self.wait_menu('MENU 3 GUI Category:', 1)
+        self.keys('Escape')
+        self.keys('Escape')
+        output, _ = self.app.communicate(timeout=5)
+        self.assertEqual(output, '')
+
     def test_prompt_controls_survive_root_switches_and_use_current_prompt_ids(self):
         store = self.root / 'config' / 'prompt-picker'
         store.mkdir(parents=True)

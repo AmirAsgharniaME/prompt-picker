@@ -1481,6 +1481,7 @@ custom_prompt_storage() {
     BUILTIN_PROMPT_DB="$CUSTOM_PROMPT_DIR/builtin-overrides.tsv"
     BUILTIN_HIDDEN_DB="$CUSTOM_PROMPT_DIR/builtin-hidden.txt"
     PROMPT_ORDER_DB="$CUSTOM_PROMPT_DIR/prompt-order.tsv"
+    CATEGORY_ORDER_DB="$CUSTOM_PROMPT_DIR/category-order.tsv"
     local utility
     for utility in base64 flock mktemp mv; do
         if ! command -v "$utility" >/dev/null 2>&1; then
@@ -2004,6 +2005,115 @@ save_prompt_order() {
     return 1
 }
 
+load_category_order() {
+    local category64 category index
+    CATEGORY_ORDER_NAMES=()
+    custom_prompt_storage || return 1
+    [[ -f "$CATEGORY_ORDER_DB" ]] || return 0
+    while IFS= read -r category64 || [[ -n "$category64" ]]; do
+        [[ -n "$category64" ]] || {
+            report_prompt_error "Invalid saved category ordering record."
+            return 1
+        }
+        category=$(printf '%s' "$category64" | base64 -d 2>/dev/null) || {
+            report_prompt_error "Invalid saved category ordering name."
+            return 1
+        }
+        [[ -n "$(trim_input "$category")" && "$category" != *[[:cntrl:]]* ]] || {
+            report_prompt_error "Invalid saved category ordering name."
+            return 1
+        }
+        for index in "${!CATEGORY_ORDER_NAMES[@]}"; do
+            [[ "${CATEGORY_ORDER_NAMES[index]}" == "$category" ]] || continue
+            report_prompt_error "Duplicate saved category ordering name."
+            return 1
+        done
+        CATEGORY_ORDER_NAMES+=("$category")
+    done < "$CATEGORY_ORDER_DB"
+}
+
+apply_saved_category_order() {
+    local category saved_index current_index found
+    local -a ordered=() used=()
+    load_category_order || return 1
+    for category in "${CATEGORY_ORDER_NAMES[@]}"; do
+        found=0
+        for current_index in "${!PROMPT_CATEGORIES[@]}"; do
+            [[ "${PROMPT_CATEGORIES[current_index]}" == "$category" ]] || continue
+            ordered+=("$category")
+            used+=("$current_index")
+            found=1
+            break
+        done
+        ((found)) || continue
+    done
+    for current_index in "${!PROMPT_CATEGORIES[@]}"; do
+        found=0
+        for saved_index in "${used[@]}"; do
+            [[ "$saved_index" == "$current_index" ]] && found=1 && break
+        done
+        ((found)) || ordered+=("${PROMPT_CATEGORIES[current_index]}")
+    done
+    PROMPT_CATEGORIES=("${ordered[@]}")
+}
+
+save_category_order() {
+    local category="$1" mode="$2" requested_position="$3"
+    local current index insertion_position count temporary found=0
+    local -a peers=() ordered=()
+    custom_prompt_storage || return 1
+    if [[ -n "$category" ]]; then
+        for current in "${PROMPT_CATEGORIES[@]}"; do
+            if [[ "$current" == "$category" ]]; then
+                found=1
+                continue
+            fi
+            peers+=("$current")
+        done
+        count=${#PROMPT_CATEGORIES[@]}
+        ((found)) || { report_prompt_error "The category no longer exists."; return 1; }
+        case "$mode" in
+            First) insertion_position=1 ;;
+            Last) insertion_position=$count ;;
+            Position)
+                [[ "$requested_position" =~ ^[0-9]+$ ]] || {
+                    report_prompt_error "Invalid category position."
+                    return 1
+                }
+                insertion_position=$requested_position
+                ((insertion_position < 1)) && insertion_position=1
+                ((insertion_position > count)) && insertion_position=$count
+                ;;
+            *) report_prompt_error "Invalid category ordering choice."; return 1 ;;
+        esac
+        for ((index = 1; index <= count; index++)); do
+            if ((index == insertion_position)); then ordered+=("$category"); fi
+            if ((index <= ${#peers[@]})); then ordered+=("${peers[index - 1]}"); fi
+        done
+    else
+        ordered=("${PROMPT_CATEGORIES[@]}")
+    fi
+    temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.category-order.XXXXXXXXXXXX") || {
+        report_prompt_error "Could not create temporary category ordering file."
+        return 1
+    }
+    for category in "${ordered[@]}"; do
+        printf '%s\n' "$(printf '%s' "$category" | base64 -w 0)" >> "$temporary" || {
+            rm -f -- "$temporary"
+            report_prompt_error "Could not write category ordering."
+            return 1
+        }
+    done
+    if [[ -s "$temporary" ]]; then
+        if mv -f -- "$temporary" "$CATEGORY_ORDER_DB"; then return 0; fi
+    elif rm -f -- "$CATEGORY_ORDER_DB" "$temporary"; then
+        return 0
+    fi
+    rm -f -- "$temporary"
+    report_prompt_error "Could not save category ordering."
+    return 1
+}
+
 encode_prompt_edit_record() {
     local row="$1" kind="$2" id="$3" category="$4" name="$5" targets="$6" target_source="$7"
     local references="$8" reference_source="$9" body="${10}" overridden="${11}"
@@ -2150,6 +2260,18 @@ save_prompt_edit() {
     return 1
 }
 
+clean_category_name() {
+    local category="$1" reserved_prefix=""
+    if [[ "$category" == 'Custom — '* ]]; then
+        reserved_prefix='Custom — '
+        category="${category#Custom — }"
+    fi
+    if [[ "$category" =~ ^[0-9]+\.[[:space:]]*(.*)$ ]]; then
+        category="${BASH_REMATCH[1]}"
+    fi
+    printf '%s%s' "$reserved_prefix" "$category"
+}
+
 list_prompt_categories() {
     load_builtin_prompt_overrides || return 1
     load_builtin_prompt_hidden || return 1
@@ -2188,6 +2310,294 @@ list_prompt_categories() {
         for existing in "${PROMPT_CATEGORIES[@]}"; do [[ "$category" == "$existing" ]] && found=1 && break; done
         ((found)) || PROMPT_CATEGORIES+=("$category")
     done
+    apply_saved_category_order || return 1
+}
+
+rename_prompt_category() {
+    local old_category="$1" new_category="$2" mode="$3" requested_position="$4"
+    local index record id category64 name64 targets target_source references reference_source body64
+    local existing category existing_id line temporary lock_fd new_category64 encoded_body
+    local existing_clean new_category_clean
+    local custom_temp="" builtin_temp="" order_temp="" found=0 changed_id changed
+    local -a changed_builtin_ids=()
+    custom_prompt_storage || return 1
+    if [[ "$new_category" =~ ^[0-9]+\.[[:space:]]*(.*)$ ]]; then
+        new_category="${BASH_REMATCH[1]}"
+    fi
+    [[ -n "$(trim_input "$new_category")" && "$new_category" != *[[:cntrl:]]* ]] || {
+        report_prompt_error "Category Name must be a non-empty single-line value."
+        return 1
+    }
+    if [[ "${new_category,,}" == 'add prompt' ||
+        "${new_category,,}" == "${RESTORE_HIDDEN_PROMPTS_ACTION,,}" ]]; then
+        report_prompt_error "That category name is reserved for a Prompts action."
+        return 1
+    fi
+    [[ "$mode" == First || "$mode" == Last || "$mode" == Position ]] || {
+        report_prompt_error "Invalid category ordering choice."
+        return 1
+    }
+    new_category64=$(printf '%s' "$new_category" | base64 -w 0) || return 1
+    new_category_clean=$(clean_category_name "$new_category")
+    (umask 077; mkdir -p -- "$CUSTOM_PROMPT_DIR") || { report_prompt_error "Could not create prompt configuration directory."; return 1; }
+    exec {lock_fd}>"$CUSTOM_PROMPT_DIR/.lock" || { report_prompt_error "Could not lock prompt storage."; return 1; }
+    flock -x "$lock_fd" || { exec {lock_fd}>&-; report_prompt_error "Could not lock prompt storage."; return 1; }
+    load_custom_prompts && load_builtin_prompt_overrides && load_builtin_prompt_hidden &&
+        list_prompt_categories || { exec {lock_fd}>&-; return 1; }
+    for existing in "${PROMPT_CATEGORIES[@]}"; do
+        [[ "$existing" == "$old_category" ]] && found=1
+        existing_clean=$(clean_category_name "$existing")
+        if [[ "$existing" != "$old_category" && "${existing_clean,,}" == "${new_category_clean,,}" ]]; then
+            exec {lock_fd}>&-
+            report_prompt_error "A category with that name already exists."
+            return 1
+        fi
+    done
+    ((found)) || { exec {lock_fd}>&-; report_prompt_error "The category no longer exists."; return 1; }
+
+    if [[ -f "$CUSTOM_PROMPT_DB" ]]; then
+        custom_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.category-custom.XXXXXXXXXXXX") || {
+            exec {lock_fd}>&-; report_prompt_error "Could not create temporary category records."; return 1;
+        }
+        for index in "${!CUSTOM_RECORDS[@]}"; do
+            record="${CUSTOM_RECORDS[index]}"
+            IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 <<< "$record"
+            if [[ "${CUSTOM_CATEGORIES[index]}" == "$old_category" ]]; then
+                changed=1
+                printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                    "$id" "$new_category64" "$name64" "$targets" "$target_source" \
+                    "$references" "$reference_source" "$body64" >> "$custom_temp" || {
+                    rm -f -- "$custom_temp"; exec {lock_fd}>&-
+                    report_prompt_error "Could not write renamed custom prompts."; return 1;
+                }
+            else
+                printf '%s\n' "$record" >> "$custom_temp" || {
+                    rm -f -- "$custom_temp"; exec {lock_fd}>&-
+                    report_prompt_error "Could not preserve custom prompts."; return 1;
+                }
+            fi
+        done
+    fi
+
+    while IFS= read -r id; do
+        builtin_prompt_definition "$id" || continue
+        apply_builtin_prompt_override "$id" || {
+            [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
+            exec {lock_fd}>&-
+            return 1
+        }
+        [[ "$PROMPT_DEF_CATEGORY" == "$old_category" ]] || continue
+        changed_builtin_ids+=("$id")
+    done < <(builtin_prompt_ids)
+    if [[ -f "$BUILTIN_PROMPT_DB" || ${#changed_builtin_ids[@]} -gt 0 ]]; then
+        builtin_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.category-builtins.XXXXXXXXXXXX") || {
+            [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
+            exec {lock_fd}>&-; report_prompt_error "Could not create temporary built-in overrides."; return 1;
+        }
+        for index in "${!BUILTIN_OVERRIDE_RECORDS[@]}"; do
+            record="${BUILTIN_OVERRIDE_RECORDS[index]}"
+            IFS=$'\t' read -r existing_id _ <<< "$record"
+            changed=0
+            for changed_id in "${changed_builtin_ids[@]}"; do
+                [[ "$changed_id" == "$existing_id" ]] && changed=1 && break
+            done
+            ((changed)) && continue
+            printf '%s\n' "$record" >> "$builtin_temp" || {
+                [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
+                rm -f -- "$builtin_temp"; exec {lock_fd}>&-
+                report_prompt_error "Could not preserve built-in prompt overrides."; return 1;
+            }
+        done
+        for id in "${changed_builtin_ids[@]}"; do
+            builtin_prompt_definition "$id" && apply_builtin_prompt_override "$id" || {
+                [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
+                rm -f -- "$builtin_temp"; exec {lock_fd}>&-
+                return 1
+            }
+            encoded_body=$(printf '%s' "$PROMPT_DEF_BODY" | base64 -w 0)
+            [[ -n "$encoded_body" ]] || encoded_body=-
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                "$id" "$new_category64" "$(printf '%s' "$PROMPT_DEF_NAME" | base64 -w 0)" \
+                "$PROMPT_DEF_TARGETS" "$PROMPT_DEF_TARGET_SOURCE" "$PROMPT_DEF_REFERENCES" \
+                "$PROMPT_DEF_REFERENCE_SOURCE" "$encoded_body" >> "$builtin_temp" || {
+                [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
+                rm -f -- "$builtin_temp"; exec {lock_fd}>&-
+                report_prompt_error "Could not write renamed built-in prompts."; return 1;
+            }
+        done
+    fi
+
+    if [[ -f "$PROMPT_ORDER_DB" ]]; then
+        load_prompt_order || {
+            [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
+            [[ -n "$builtin_temp" ]] && rm -f -- "$builtin_temp"
+            exec {lock_fd}>&-; return 1;
+        }
+        order_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.category-prompt-order.XXXXXXXXXXXX") || {
+            [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
+            [[ -n "$builtin_temp" ]] && rm -f -- "$builtin_temp"
+            exec {lock_fd}>&-; report_prompt_error "Could not create temporary prompt ordering."; return 1;
+        }
+        for index in "${!PROMPT_ORDER_IDS[@]}"; do
+            category="${PROMPT_ORDER_CATEGORIES[index]}"
+            [[ "$category" == "$old_category" ]] && category="$new_category"
+            printf '%s\t%s\t%s\n' "$(printf '%s' "$category" | base64 -w 0)" \
+                "${PROMPT_ORDER_KINDS[index]}" "${PROMPT_ORDER_IDS[index]}" >> "$order_temp" || {
+                [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
+                [[ -n "$builtin_temp" ]] && rm -f -- "$builtin_temp"
+                rm -f -- "$order_temp"; exec {lock_fd}>&-
+                report_prompt_error "Could not update prompt ordering."; return 1;
+            }
+        done
+    fi
+
+    if [[ -n "$custom_temp" ]] && ! mv -f -- "$custom_temp" "$CUSTOM_PROMPT_DB"; then
+        [[ -n "$builtin_temp" ]] && rm -f -- "$builtin_temp"
+        [[ -n "$order_temp" ]] && rm -f -- "$order_temp"
+        exec {lock_fd}>&-; report_prompt_error "Could not save renamed custom prompts."; return 1
+    fi
+    if [[ -n "$builtin_temp" ]]; then
+        if [[ -s "$builtin_temp" ]]; then
+            mv -f -- "$builtin_temp" "$BUILTIN_PROMPT_DB" || {
+                [[ -n "$order_temp" ]] && rm -f -- "$order_temp"
+                exec {lock_fd}>&-; report_prompt_error "Could not save renamed built-in prompts."; return 1;
+            }
+        else
+            rm -f -- "$BUILTIN_PROMPT_DB" "$builtin_temp"
+        fi
+    fi
+    if [[ -n "$order_temp" ]] && ! mv -f -- "$order_temp" "$PROMPT_ORDER_DB"; then
+        exec {lock_fd}>&-; report_prompt_error "Could not save renamed prompt ordering."; return 1
+    fi
+    load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
+    save_category_order "$new_category" "$mode" "$requested_position" || {
+        exec {lock_fd}>&-; return 1;
+    }
+    exec {lock_fd}>&-
+    return 0
+}
+
+delete_prompt_category() {
+    local category="$1" index id record existing_id current_category64 current_category
+    local extra kind temporary lock_fd custom_temp="" hidden_temp="" order_temp=""
+    local found=0 category_index
+    local -a custom_delete_ids=() builtin_hide_ids=()
+    custom_prompt_storage || return 1
+    (umask 077; mkdir -p -- "$CUSTOM_PROMPT_DIR") || { report_prompt_error "Could not create prompt configuration directory."; return 1; }
+    exec {lock_fd}>"$CUSTOM_PROMPT_DIR/.lock" || { report_prompt_error "Could not lock prompt storage."; return 1; }
+    flock -x "$lock_fd" || { exec {lock_fd}>&-; report_prompt_error "Could not lock prompt storage."; return 1; }
+    load_custom_prompts && load_builtin_prompt_overrides && load_builtin_prompt_hidden &&
+        list_prompt_categories || { exec {lock_fd}>&-; return 1; }
+    for category_index in "${!PROMPT_CATEGORIES[@]}"; do
+        [[ "${PROMPT_CATEGORIES[category_index]}" == "$category" ]] && found=1 && break
+    done
+    ((found)) || { exec {lock_fd}>&-; report_prompt_error "The category no longer exists."; return 1; }
+    for index in "${!CUSTOM_IDS[@]}"; do
+        [[ "${CUSTOM_CATEGORIES[index]}" == "$category" ]] && custom_delete_ids+=("${CUSTOM_IDS[index]}")
+    done
+    while IFS= read -r id; do
+        builtin_prompt_is_hidden "$id" && continue
+        builtin_prompt_definition "$id" && apply_builtin_prompt_override "$id" || continue
+        [[ "$PROMPT_DEF_CATEGORY" == "$category" ]] && builtin_hide_ids+=("$id")
+    done < <(builtin_prompt_ids)
+
+    if [[ -f "$CUSTOM_PROMPT_DB" ]]; then
+        custom_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.category-delete-custom.XXXXXXXXXXXX") || {
+            exec {lock_fd}>&-; report_prompt_error "Could not create temporary category records."; return 1;
+        }
+        for record in "${CUSTOM_RECORDS[@]}"; do
+            IFS=$'\t' read -r existing_id _ <<< "$record"
+            found=0
+            for id in "${custom_delete_ids[@]}"; do
+                [[ "$id" == "$existing_id" ]] && found=1 && break
+            done
+            ((found)) && continue
+            printf '%s\n' "$record" >> "$custom_temp" || {
+                rm -f -- "$custom_temp"; exec {lock_fd}>&-
+                report_prompt_error "Could not preserve custom prompts."; return 1;
+            }
+        done
+    fi
+    if ((${#builtin_hide_ids[@]})); then
+        hidden_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.category-delete-hidden.XXXXXXXXXXXX") || {
+            [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
+            exec {lock_fd}>&-; report_prompt_error "Could not create temporary hidden prompt list."; return 1;
+        }
+        for id in "${BUILTIN_HIDDEN_IDS[@]}" "${builtin_hide_ids[@]}"; do
+            printf '%s\n' "$id" >> "$hidden_temp" || {
+                [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
+                rm -f -- "$hidden_temp"; exec {lock_fd}>&-
+                report_prompt_error "Could not write hidden prompt list."; return 1;
+            }
+        done
+    fi
+    if [[ -f "$PROMPT_ORDER_DB" ]]; then
+        load_prompt_order || {
+            [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
+            [[ -n "$hidden_temp" ]] && rm -f -- "$hidden_temp"
+            exec {lock_fd}>&-; return 1;
+        }
+        order_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.category-delete-order.XXXXXXXXXXXX") || {
+            [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
+            [[ -n "$hidden_temp" ]] && rm -f -- "$hidden_temp"
+            exec {lock_fd}>&-; report_prompt_error "Could not create temporary prompt ordering."; return 1;
+        }
+        for index in "${!PROMPT_ORDER_IDS[@]}"; do
+            [[ "${PROMPT_ORDER_CATEGORIES[index]}" == "$category" ]] && continue
+            printf '%s\t%s\t%s\n' "$(printf '%s' "${PROMPT_ORDER_CATEGORIES[index]}" | base64 -w 0)" \
+                "${PROMPT_ORDER_KINDS[index]}" "${PROMPT_ORDER_IDS[index]}" >> "$order_temp" || {
+                [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
+                [[ -n "$hidden_temp" ]] && rm -f -- "$hidden_temp"
+                rm -f -- "$order_temp"; exec {lock_fd}>&-
+                report_prompt_error "Could not update prompt ordering."; return 1;
+            }
+        done
+    fi
+    if [[ -n "$custom_temp" ]]; then
+        if [[ -s "$custom_temp" ]]; then
+            mv -f -- "$custom_temp" "$CUSTOM_PROMPT_DB" || {
+                [[ -n "$hidden_temp" ]] && rm -f -- "$hidden_temp"
+                [[ -n "$order_temp" ]] && rm -f -- "$order_temp"
+                exec {lock_fd}>&-; report_prompt_error "Could not save category deletion."; return 1;
+            }
+        else
+            rm -f -- "$CUSTOM_PROMPT_DB" "$custom_temp"
+        fi
+    fi
+    if [[ -n "$hidden_temp" ]] && ! mv -f -- "$hidden_temp" "$BUILTIN_HIDDEN_DB"; then
+        [[ -n "$order_temp" ]] && rm -f -- "$order_temp"
+        exec {lock_fd}>&-; report_prompt_error "Could not hide category prompts."; return 1
+    fi
+    if [[ -n "$order_temp" ]]; then
+        if [[ -s "$order_temp" ]]; then
+            mv -f -- "$order_temp" "$PROMPT_ORDER_DB" || {
+                exec {lock_fd}>&-; report_prompt_error "Could not save category prompt ordering."; return 1;
+            }
+        else
+            rm -f -- "$PROMPT_ORDER_DB" "$order_temp"
+        fi
+    fi
+    load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
+    save_category_order '' '' '' || { exec {lock_fd}>&-; return 1; }
+    exec {lock_fd}>&-
+    return 0
+}
+
+encode_category_edit_record() {
+    printf '%s\t%s\t%s\t%s\t%s' "$1" "$(printf '%s' "$2" | base64 -w 0)" "$3" "$4" "$5"
+}
+
+count_category_prompts() {
+    local category="$1" index id custom_count=0 builtin_count=0
+    for index in "${!CUSTOM_IDS[@]}"; do
+        [[ "${CUSTOM_CATEGORIES[index]}" == "$category" ]] && ((custom_count += 1))
+    done
+    while IFS= read -r id; do
+        builtin_prompt_is_hidden "$id" && continue
+        builtin_prompt_definition "$id" && apply_builtin_prompt_override "$id" || continue
+        [[ "$PROMPT_DEF_CATEGORY" == "$category" ]] && ((builtin_count += 1))
+    done < <(builtin_prompt_ids)
+    printf '%s\t%s' "$custom_count" "$builtin_count"
 }
 
 restore_hidden_prompt_menu() {
@@ -2782,20 +3192,63 @@ PROMPT
 show_main_project_prompts_menu() {
     local chosen_action
     local file_path
+    local category_records category_counts category_custom_count category_builtin_count
+    local category_index category edit_payload edit_old64 edit_new64 edit_mode edit_position edit_extra
+    local category_delete64 category_delete_extra
     local -a menu_options=()
 
     while true; do
         load_custom_prompts || return 0
         list_prompt_categories || return 0
         menu_options=("${PROMPT_CATEGORIES[@]}" "Add Prompt")
+        category_records=""
+        for category_index in "${!PROMPT_CATEGORIES[@]}"; do
+            category="${PROMPT_CATEGORIES[category_index]}"
+            category_counts=$(count_category_prompts "$category") || return 0
+            IFS=$'\t' read -r category_custom_count category_builtin_count <<< "$category_counts"
+            category_records+="${category_records:+$'\n'}$(encode_category_edit_record \
+                "$category_index" "$category" "$((category_index + 1))" \
+                "$category_custom_count" "$category_builtin_count")"
+        done
         if ((${#BUILTIN_HIDDEN_IDS[@]})); then
             menu_options+=("$RESTORE_HIDDEN_PROMPTS_ACTION")
         fi
         chosen_action=$(
             printf '%s\n' "${menu_options[@]}" |
-                rofi -dmenu -i -no-custom -p "Prompts:" -matching fuzzy
+                rofi -dmenu -i -no-custom -category-edit-records "$category_records" \
+                    -category-edit-categories "$(printf '%s\n' "${PROMPT_CATEGORIES[@]}" | base64 -w 0)" \
+                    -p "Prompts:" -matching fuzzy
         ) || return 0
         [[ -n "$chosen_action" ]] || return 0
+        if [[ "$chosen_action" == $'\034CATEGORY_EDIT\034'* ]]; then
+            edit_payload="${chosen_action#$'\034CATEGORY_EDIT\034'}"
+            IFS=$'\t' read -r edit_old64 edit_new64 edit_mode edit_position edit_extra <<< "$edit_payload"
+            if [[ -n "$edit_extra" || -z "$edit_old64" || -z "$edit_new64" || -z "$edit_mode" || -z "$edit_position" ]]; then
+                report_prompt_error "Invalid category edit request."
+                continue
+            fi
+            local edit_old edit_new
+            edit_old=$(printf '%s' "$edit_old64" | base64 -d 2>/dev/null) &&
+                edit_new=$(printf '%s' "$edit_new64" | base64 -d 2>/dev/null) || {
+                    report_prompt_error "Invalid category edit encoding."
+                    continue
+                }
+            rename_prompt_category "$edit_old" "$edit_new" "$edit_mode" "$edit_position" || true
+            continue
+        fi
+        if [[ "$chosen_action" == $'\034CATEGORY_DELETE\034'* ]]; then
+            category_delete64="${chosen_action#$'\034CATEGORY_DELETE\034'}"
+            [[ "$category_delete64" != *$'\t'* ]] || {
+                report_prompt_error "Invalid category deletion request."
+                continue
+            }
+            category=$(printf '%s' "$category_delete64" | base64 -d 2>/dev/null) || {
+                report_prompt_error "Invalid category deletion encoding."
+                continue
+            }
+            delete_prompt_category "$category" || true
+            continue
+        fi
         PROMPT_CATEGORY="$chosen_action"
         if [[ "$chosen_action" == "Add Prompt" ]]; then
             add_custom_prompt

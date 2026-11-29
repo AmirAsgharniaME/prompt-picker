@@ -251,6 +251,87 @@ def attach_prompt_order_controls(grid, Gtk, position):
     return order_combo, order_position
 
 
+def decode_category_edit_record(record):
+    """Decode one shell-provided category descriptor for category actions."""
+    fields = record.split('\t')
+    if len(fields) != 5:
+        return None
+    try:
+        category = base64.b64decode(fields[1].encode('ascii'), validate=True).decode('utf-8')
+        position, custom_count, builtin_count = (int(value) for value in fields[2:])
+        if not category or position < 1 or custom_count < 0 or builtin_count < 0:
+            return None
+        return {
+            'row': int(fields[0]), 'category': category, 'position': position,
+            'custom_count': custom_count, 'builtin_count': builtin_count,
+        }
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def clean_legacy_category_name(category):
+    """Remove a legacy numeric display prefix before editing a category name."""
+    if category.startswith('Custom — '):
+        return 'Custom — ' + clean_legacy_prompt_name(category[len('Custom — '):])
+    return clean_legacy_prompt_name(category)
+
+
+def category_display_label(position, category):
+    """Display order separately from the editable category name."""
+    return f'{position}. {clean_legacy_category_name(category)}'
+
+
+def category_delete_confirmation(record):
+    """Describe the prompt data affected by deleting a category."""
+    custom_count = record['custom_count']
+    builtin_count = record['builtin_count']
+    count = custom_count + builtin_count
+    if not count:
+        return f'Delete empty category “{clean_legacy_category_name(record["category"])}”?'
+    details = []
+    if custom_count:
+        custom_plural = 's' if custom_count != 1 else ''
+        details.append(f'{custom_count} custom prompt{custom_plural} will be permanently deleted')
+    if builtin_count:
+        builtin_plural = 's' if builtin_count != 1 else ''
+        details.append(f'{builtin_count} built-in prompt{builtin_plural} will be hidden and can be restored')
+    prompt_plural = 's' if count != 1 else ''
+    return (f'Delete category “{clean_legacy_category_name(record["category"])}”? '
+            f'It contains {count} prompt{prompt_plural}. ' + '; '.join(details) + '.')
+
+
+def category_action_payload(action, record, name=None, mode=None, position=None):
+    """Build a category action using the captured category name, never its row."""
+    category64 = base64.b64encode(record['category'].encode()).decode('ascii')
+    if action == 'Delete':
+        return '\x1cCATEGORY_DELETE\x1c' + category64
+    if action == 'Edit' and name is not None and mode in ('First', 'Last', 'Position'):
+        name64 = base64.b64encode(name.encode()).decode('ascii')
+        return '\x1cCATEGORY_EDIT\x1c' + '\t'.join(
+            (category64, name64, mode, str(position)))
+    return None
+
+
+def attach_category_order_controls(grid, Gtk, position, count):
+    """Add a bounded order selector to the category editor."""
+    order_combo = Gtk.ComboBoxText()
+    for option in ('First', 'Last', 'Position'):
+        order_combo.append_text(option)
+    order_combo.set_active(2)
+    order_position = Gtk.SpinButton.new_with_range(1, max(1, count), 1)
+    order_position.set_value(min(max(1, position), max(1, count)))
+    order_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    order_row.pack_start(order_combo, False, False, 0)
+    order_row.pack_start(order_position, False, False, 0)
+    grid.attach(Gtk.Label(label='Order in Categories:', xalign=0), 0, 1, 1, 1)
+    grid.attach(order_row, 1, 1, 1, 1)
+    order_row.show_all()
+    order_combo.connect(
+        'changed',
+        lambda combo: order_position.set_sensitive(combo.get_active_text() == 'Position'))
+    return order_combo, order_position
+
+
 def prompt_display_label(position, record):
     """Show the current list position separately from the saved prompt name."""
     return f'{position}. {clean_legacy_prompt_name(record["name"])}'
@@ -348,6 +429,8 @@ def run_window(script):
             self.repeat_rewind = 0
             self.prompt_action_rows = set()
             self.prompt_action_press = None
+            self.category_action_records_by_row = {}
+            self.category_action_records = {}
             self.multi_done_revealed = False
             self.process = None
             self.closing = False
@@ -598,6 +681,8 @@ def run_window(script):
             self.fuzzy = '-matching' in args and args[args.index('-matching') + 1] == 'fuzzy'
             self.prompt_edit_records_by_row = {}
             self.prompt_edit_records = {}
+            self.category_action_records_by_row = {}
+            self.category_action_records = {}
             if '-prompt-edit-records' in args:
                 parsed_records = []
                 for record_line in args[args.index('-prompt-edit-records') + 1].splitlines():
@@ -616,6 +701,35 @@ def run_window(script):
                     if row_counts[record['row']] == 1 and identity_counts[key] == 1:
                         self.prompt_edit_records_by_row[record['row']] = record
                         self.prompt_edit_records[key] = record
+            parsed_categories = []
+            if '-category-edit-records' in args:
+                for record_line in args[args.index('-category-edit-records') + 1].splitlines():
+                    record = decode_category_edit_record(record_line)
+                    if (record and 0 <= record['row'] < len(request['items']) and
+                            record['position'] <= len(request['items'])):
+                        parsed_categories.append(record)
+            category_row_counts = {}
+            category_identity_counts = {}
+            for record in parsed_categories:
+                category_row_counts[record['row']] = category_row_counts.get(record['row'], 0) + 1
+                category_identity_counts[record['category']] = (
+                    category_identity_counts.get(record['category'], 0) + 1)
+            for record in parsed_categories:
+                if (category_row_counts[record['row']] == 1 and
+                        category_identity_counts[record['category']] == 1 and
+                        record['row'] not in self.prompt_edit_records_by_row):
+                    self.category_action_records_by_row[record['row']] = record
+                    self.category_action_records[record['category']] = record
+            self.category_edit_categories = []
+            if '-category-edit-categories' in args:
+                try:
+                    category_text = base64.b64decode(
+                        args[args.index('-category-edit-categories') + 1].encode('ascii'),
+                        validate=True).decode('utf-8')
+                    self.category_edit_categories = [item for item in category_text.splitlines()
+                                                     if item]
+                except (ValueError, UnicodeDecodeError):
+                    self.category_edit_categories = []
             self.prompt_edit_categories = []
             if '-prompt-edit-categories' in args:
                 try:
@@ -632,7 +746,8 @@ def run_window(script):
                     int(row) for row in action_rows
                     if row.isdigit() and int(row) < len(request['items'])
                 } & set(self.prompt_edit_records_by_row)
-            show_prompt_actions = bool(self.prompt_action_rows)
+            show_prompt_actions = bool(self.prompt_action_rows or
+                                       self.category_action_records_by_row)
             self.edit_column.set_visible(show_prompt_actions)
             self.delete_column.set_visible(show_prompt_actions)
             self.prompt_action_press = None
@@ -692,18 +807,22 @@ def run_window(script):
             for index, item in enumerate(self.request['items']):
                 if not matches_filter(item, text, self.fuzzy):
                     continue
-                has_prompt_actions = index in self.prompt_action_rows
+                has_prompt_actions = (index in self.prompt_action_rows or
+                                      index in self.category_action_records_by_row)
                 record = self.prompt_edit_records_by_row.get(index)
+                category_record = self.category_action_records_by_row.get(index)
                 display = (self.multi_selection.display(index)
                            if self.multi and index >= self.multi_start else item)
                 if not self.multi and has_prompt_actions and record:
                     display = prompt_display_label(index + 1, record)
+                elif not self.multi and category_record:
+                    display = category_display_label(index + 1, category_record['category'])
                 row = self.model.append([
                     display, index,
                     '[Edit]' if has_prompt_actions else '',
                     '[Delete]' if has_prompt_actions else '',
-                    record['kind'] if has_prompt_actions else '',
-                    record['id'] if has_prompt_actions else '',
+                    record['kind'] if record else ('category' if category_record else ''),
+                    record['id'] if record else (category_record['category'] if category_record else ''),
                     (self.choice_item_ids[index] if self.choice_item_ids is not None
                      else str(index)),
                 ])
@@ -728,7 +847,8 @@ def run_window(script):
             if row is not None:
                 if self.choice_item_ids is not None:
                     return str(model[row][6])
-                return str(model[row][1]) if self.by_index else model[row][0]
+                return menu_row_value(
+                    self.request['items'], int(model[row][1]), by_index=self.by_index)
             if self.custom and self.entry.get_text().strip():
                 return self.entry.get_text()
             return None
@@ -769,7 +889,9 @@ def run_window(script):
             model_iter = self.model.get_iter(path)
             kind, prompt_id = self.model[model_iter][4], self.model[model_iter][5]
             identity = (kind, prompt_id)
-            if not kind or not prompt_id or identity not in self.prompt_edit_records:
+            if (not kind or not prompt_id or
+                    (identity not in self.prompt_edit_records and
+                     not (kind == 'category' and prompt_id in self.category_action_records))):
                 return None
             return identity, action
 
@@ -797,6 +919,22 @@ def run_window(script):
             return True
 
         def show_prompt_action(self, action, identity):
+            if identity[0] == 'category':
+                record = self.category_action_records.get(identity[1])
+                if action == 'Edit' and record:
+                    self.edit_category_dialog(record)
+                    return
+                if action == 'Delete' and record:
+                    self.delete_category_dialog(record)
+                    return
+                dialog = Gtk.MessageDialog(
+                    transient_for=self, flags=Gtk.DialogFlags.MODAL,
+                    message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.OK,
+                    text='This category row is out of date. The category list will refresh.')
+                dialog.run()
+                dialog.destroy()
+                self.reply_prompt_menu_action('\x1cREFRESH\x1c')
+                return
             record = self.prompt_edit_records.get(identity)
             if action == 'Edit' and record:
                 self.edit_prompt_dialog(record)
@@ -834,6 +972,78 @@ def run_window(script):
             payload = delete_prompt_action_payload(record, response, Gtk.ResponseType.YES)
             if payload is not None:
                 self.reply_prompt_menu_action(payload)
+
+        def edit_category_dialog(self, record):
+            category_name = clean_legacy_category_name(record['category'])
+            dialog = Gtk.Dialog(title=f'Edit Category: {category_name}',
+                                transient_for=self, flags=Gtk.DialogFlags.MODAL)
+            dialog.set_default_size(560, 180)
+            dialog.set_default_response(Gtk.ResponseType.OK)
+            dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
+            dialog.add_button('Save', Gtk.ResponseType.OK)
+            content = dialog.get_content_area()
+            content.set_border_width(12)
+            content.set_spacing(8)
+            grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+            content.pack_start(grid, True, True, 0)
+            name_entry = Gtk.Entry()
+            name_entry.set_text(category_name)
+            grid.attach(Gtk.Label(label='Category Name:', xalign=0), 0, 0, 1, 1)
+            grid.attach(name_entry, 1, 0, 1, 1)
+            order_combo, order_position = attach_category_order_controls(
+                grid, Gtk, record['position'], len(self.category_edit_categories))
+            error_label = Gtk.Label(xalign=0)
+            error_label.set_line_wrap(True)
+            content.pack_start(error_label, False, False, 0)
+            dialog.show_all()
+            order_position.set_sensitive(order_combo.get_active_text() == 'Position')
+            def focus_name_entry():
+                name_entry.grab_focus()
+                return False
+            GLib.idle_add(focus_name_entry)
+            while True:
+                response = dialog.run()
+                if response != Gtk.ResponseType.OK:
+                    dialog.destroy()
+                    return
+                name = name_entry.get_text().strip()
+                if not name or any(ord(character) < 32 or ord(character) == 127
+                                   for character in name):
+                    error_label.set_text('Category Name must be non-empty and fit on one line.')
+                    continue
+                if name.casefold() in ('add prompt', 'restore hidden prompts'):
+                    error_label.set_text('That name is reserved for a Prompts action.')
+                    continue
+                duplicate = any(
+                    clean_legacy_category_name(category).casefold() == name.casefold()
+                    for category in self.category_edit_categories
+                    if category != record['category'])
+                if duplicate:
+                    error_label.set_text('A category with that name already exists.')
+                    continue
+                payload = category_action_payload(
+                    'Edit', record, name=name, mode=order_combo.get_active_text(),
+                    position=order_position.get_value_as_int())
+                dialog.destroy()
+                if payload is not None:
+                    self.reply_prompt_menu_action(payload)
+                return
+
+        def delete_category_dialog(self, record):
+            title = category_delete_confirmation(record)
+            dialog = Gtk.MessageDialog(
+                transient_for=self, flags=Gtk.DialogFlags.MODAL,
+                message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.NONE,
+                text=title)
+            dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
+            dialog.add_button('Delete', Gtk.ResponseType.YES)
+            dialog.set_default_response(Gtk.ResponseType.CANCEL)
+            response = dialog.run()
+            dialog.destroy()
+            if response == Gtk.ResponseType.YES:
+                payload = category_action_payload('Delete', record)
+                if payload is not None:
+                    self.reply_prompt_menu_action(payload)
 
         def reply_prompt_menu_action(self, value):
             if not self.pending:

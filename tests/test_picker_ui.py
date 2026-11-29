@@ -67,6 +67,67 @@ class PromptDeletePayloadTests(unittest.TestCase):
         self.assertEqual(button, 'Hide')
 
 
+class CategoryActionUITests(unittest.TestCase):
+    def setUp(self):
+        self.record = {
+            'row': 2, 'category': '2. Review', 'position': 3,
+            'custom_count': 2, 'builtin_count': 1,
+        }
+
+    def test_category_record_is_decoded_with_captured_name_and_prompt_counts(self):
+        encode = lambda value: base64.b64encode(value.encode()).decode()
+        decoded = picker.decode_category_edit_record(
+            '\t'.join(('2', encode('2. Review'), '3', '2', '1')))
+        self.assertEqual(decoded, self.record)
+        self.assertIsNone(picker.decode_category_edit_record('2\tinvalid\t0\t-1\t0'))
+
+    def test_category_name_and_display_keep_order_prefix_separate(self):
+        self.assertEqual(picker.clean_legacy_category_name('2. Review'), 'Review')
+        self.assertEqual(picker.category_display_label(1, '2. Review'), '1. Review')
+        self.assertEqual(picker.clean_legacy_category_name('Custom — 2. Review'),
+                         'Custom — Review')
+
+    def test_delete_confirmation_warns_about_each_prompt_type(self):
+        message = picker.category_delete_confirmation(self.record)
+        self.assertIn('2 custom prompts will be permanently deleted', message)
+        self.assertIn('1 built-in prompt will be hidden and can be restored', message)
+
+    def test_category_actions_encode_the_captured_category_name(self):
+        edit = picker.category_action_payload(
+            'Edit', self.record, name='Review', mode='Position', position=1)
+        delete = picker.category_action_payload('Delete', self.record)
+        fields = edit.split('\x1cCATEGORY_EDIT\x1c', 1)[1].split('\t')
+        self.assertEqual(base64.b64decode(fields[0]).decode(), '2. Review')
+        self.assertEqual(base64.b64decode(fields[1]).decode(), 'Review')
+        self.assertEqual(fields[2:], ['Position', '1'])
+        self.assertEqual(base64.b64decode(
+            delete.split('\x1cCATEGORY_DELETE\x1c', 1)[1]).decode(), '2. Review')
+
+    def test_category_order_control_is_bounded_by_the_category_count(self):
+        grid = Mock()
+        gtk = Mock()
+        combo = Mock()
+        spin = Mock()
+        row = Mock()
+        gtk.ComboBoxText.return_value = combo
+        gtk.SpinButton.new_with_range.return_value = spin
+        gtk.Box.return_value = row
+        gtk.Orientation.HORIZONTAL = 'horizontal'
+        combo.get_active_text.return_value = 'Position'
+
+        result_combo, result_spin = picker.attach_category_order_controls(grid, gtk, 4, 5)
+
+        self.assertIs(result_combo, combo)
+        self.assertIs(result_spin, spin)
+        self.assertEqual(combo.append_text.call_args_list, [
+            call('First'), call('Last'), call('Position'),
+        ])
+        gtk.SpinButton.new_with_range.assert_called_once_with(1, 5, 1)
+        spin.set_value.assert_called_once_with(4)
+        self.assertEqual(grid.attach.call_args_list[0][0][1:], (0, 1, 1, 1))
+        self.assertEqual(grid.attach.call_args_list[1][0][1:], (1, 1, 1, 1))
+
+
 class PromptNameAndOrderUITests(unittest.TestCase):
     @staticmethod
     def encoded(value):
@@ -771,6 +832,134 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertGreaterEqual(len(root_menus), 2)
         self.assertNotIn('One-off Category', root_menus[-1]['items'])
         self.assertEqual(db.read_text(), '')
+
+    def test_category_rename_updates_prompt_records_and_persists_contiguous_order(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        store = Path(config.name) / 'prompt-picker'
+        store.mkdir()
+        custom = store / 'custom-prompts.tsv'
+        overrides = store / 'builtin-overrides.tsv'
+        prompt_order = store / 'prompt-order.tsv'
+        category_order = store / 'category-order.tsv'
+        custom.write_text(self.custom_record('category-custom', 'Shared Work',
+                                             'Custom Work', 'custom body') + '\n')
+        overrides.write_text(self.builtin_override(
+            'agents.update', 'Shared Work', 'AGENTS Work', 'builtin body') + '\n')
+        prompt_order.write_text(
+            f'{self.encoded("Shared Work")}\tcustom\tcategory-custom\n'
+            f'{self.encoded("Shared Work")}\tbuiltin\tagents.update\n')
+        category_order.write_text(f'{self.encoded("Shared Work")}\n')
+        payload = '\x1cCATEGORY_EDIT\x1c' + '\t'.join((
+            self.encoded('Shared Work'), self.encoded('Renamed Work'), 'First', '1'))
+
+        def choose(request_data, _index):
+            title = self.menu_title(request_data)
+            if title == 'No file list found:':
+                return '1. Prompts'
+            if title == 'Prompts:' and 'Shared Work' in request_data['items']:
+                args = request_data['arguments']
+                self.assertIn('-category-edit-records', args)
+                records = args[args.index('-category-edit-records') + 1].splitlines()
+                descriptor = next(row for row in records
+                                  if self.encoded('Shared Work') in row)
+                self.assertTrue(descriptor.endswith('\t1\t1'))
+                return payload
+            if title == 'Prompts:':
+                self.assertIn('Renamed Work', request_data['items'])
+                self.assertNotIn('Shared Work', request_data['items'])
+                return None
+            return None
+
+        _requests, process = self.run_picker(config.name, choose)
+        self.assertEqual(base64.b64decode(custom.read_text().split('\t')[1]).decode(),
+                         'Renamed Work')
+        override = overrides.read_text().strip().split('\t')
+        self.assertEqual(base64.b64decode(override[1]).decode(), 'Renamed Work')
+        self.assertEqual([row.split('\t')[0] for row in prompt_order.read_text().splitlines()],
+                         [self.encoded('Renamed Work'), self.encoded('Renamed Work')])
+        ordered_categories = [base64.b64decode(row).decode()
+                              for row in category_order.read_text().splitlines()]
+        self.assertEqual(ordered_categories[0], 'Renamed Work')
+        self.assertNotIn('Shared Work', ordered_categories)
+        self.assertEqual(process.stderr, '')
+
+    def test_category_position_reorders_siblings_contiguously(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        store = Path(config.name) / 'prompt-picker'
+        store.mkdir()
+        custom = store / 'custom-prompts.tsv'
+        category_order = store / 'category-order.tsv'
+        categories = ('Beta Group', 'Alpha Group', 'Gamma Group')
+        custom.write_text('\n'.join(
+            self.custom_record(f'category-{index}', category, f'Prompt {index}', 'body')
+            for index, category in enumerate(categories)) + '\n')
+        category_order.write_text(''.join(self.encoded(category) + '\n'
+                                          for category in categories))
+        payload = '\x1cCATEGORY_EDIT\x1c' + '\t'.join((
+            self.encoded('Beta Group'), self.encoded('Beta Group'), 'Last', '3'))
+        edited = False
+
+        def choose(request_data, _index):
+            nonlocal edited
+            title = self.menu_title(request_data)
+            if title == 'No file list found:':
+                return '1. Prompts'
+            if title == 'Prompts:' and 'Beta Group' in request_data['items'] and not edited:
+                edited = True
+                return payload
+            if title == 'Prompts:':
+                return None
+            return None
+
+        self.run_picker(config.name, choose)
+        ordered_categories = [base64.b64decode(row).decode()
+                              for row in category_order.read_text().splitlines()]
+        self.assertEqual(ordered_categories[:2], ['Alpha Group', 'Gamma Group'])
+        self.assertEqual(ordered_categories[-1], 'Beta Group')
+        self.assertEqual(len(ordered_categories), len(set(ordered_categories)))
+
+    def test_category_delete_removes_custom_records_hides_builtins_and_cleans_order(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        store = Path(config.name) / 'prompt-picker'
+        store.mkdir()
+        custom = store / 'custom-prompts.tsv'
+        overrides = store / 'builtin-overrides.tsv'
+        prompt_order = store / 'prompt-order.tsv'
+        category_order = store / 'category-order.tsv'
+        custom.write_text(self.custom_record('category-delete-custom', 'Disposable',
+                                             'Custom Work', 'custom body') + '\n')
+        builtin_record = self.builtin_override(
+            'state.create', 'Disposable', 'State Work', 'builtin body')
+        overrides.write_text(builtin_record + '\n')
+        prompt_order.write_text(
+            f'{self.encoded("Disposable")}\tcustom\tcategory-delete-custom\n'
+            f'{self.encoded("Disposable")}\tbuiltin\tstate.create\n')
+        category_order.write_text(f'{self.encoded("Disposable")}\n')
+        payload = '\x1cCATEGORY_DELETE\x1c' + self.encoded('Disposable')
+
+        def choose(request_data, _index):
+            title = self.menu_title(request_data)
+            if title == 'No file list found:':
+                return '1. Prompts'
+            if title == 'Prompts:' and 'Disposable' in request_data['items']:
+                return payload
+            if title == 'Prompts:':
+                self.assertNotIn('Disposable', request_data['items'])
+                return None
+            return None
+
+        _requests, process = self.run_picker(config.name, choose)
+        self.assertFalse(custom.exists())
+        self.assertEqual((store / 'builtin-hidden.txt').read_text(), 'state.create\n')
+        self.assertEqual(overrides.read_text(), builtin_record + '\n')
+        self.assertFalse(prompt_order.exists())
+        ordered_categories = [base64.b64decode(row).decode()
+                              for row in category_order.read_text().splitlines()]
+        self.assertNotIn('Disposable', ordered_categories)
+        self.assertEqual(process.stderr, '')
 
     def test_builtin_hide_keeps_override_and_blocks_generation(self):
         config = self.make_no_list_config()

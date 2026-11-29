@@ -14,7 +14,7 @@
 - **Two focused parsers:** `filepath_inventory` reads `TYPE | LABEL | PATH` rows, including the inventory's raw-row fallback. `markdown_section_table` reads linked section titles, heading levels, and anchors from a Markdown table.
 - **Keyboard-first GTK interface:** use the Left Arrow to return to the previous stage. Menus have no textual **Back** rows. Enter confirms a single choice; in multi-select lists, Enter toggles the highlighted row. **Done** is revealed when appropriate, and Ctrl+Enter can confirm a multi-selection from the file list.
 - **Useful prompt context:** generated prompts name selected file paths and provide section headings, levels, content paths, and anchors. They direct the receiving tool to inspect the relevant files or ranges instead of embedding redundant full file contents.
-- **Prompt library:** built-in and saved prompts support target/reference selection. Prompt definitions, built-in overrides, and hidden built-ins are stored per user under `${XDG_CONFIG_HOME:-$HOME/.config}/prompt-picker/`.
+- **Prompt library:** built-in and saved prompts support target/reference selection. Edit or delete a prompt from its row, or manage a category from the **Prompts** list. Category names update their associated prompts, and categories can move to a chosen one-based position. Deleting a category removes its custom prompts and hides its built-in prompts. Prompt definitions, built-in overrides, hidden built-ins, and ordering are stored per user under `${XDG_CONFIG_HOME:-$HOME/.config}/prompt-picker/`.
 - **Clipboard and paste flow:** after a final **Generate prompt** confirmation, the prompt is printed to standard output, copied to the clipboard, and pasted into the previously active window when available.
 
 ## Project Architecture
@@ -80,7 +80,7 @@ When a root is selected, the first menu combines inventory rows with **Prompts**
 - To finish a multi-select stage, use Ctrl+Enter while the list has focus, or move to the most recently selected row and press Right Arrow to reveal and focus **Done**, then press Enter.
 - Cancel with Escape. Returning to an earlier stage preserves the selections already made in later stages when those stages remain valid.
 
-The `XDG_CONFIG_HOME` environment variable controls where saved prompt definitions and built-in overrides live. If it is unset, Prompt Picker uses `$HOME/.config/prompt-picker/`. For terminal applications, `PROMPT_PICKER_PASTE_KEY` can override the default `shift+Insert` paste key.
+The `XDG_CONFIG_HOME` environment variable controls where saved prompt definitions, overrides, hidden built-ins, and prompt/category ordering live. If it is unset, Prompt Picker uses `$HOME/.config/prompt-picker/`. For terminal applications, `PROMPT_PICKER_PASTE_KEY` can override the default `shift+Insert` paste key.
 
 ### Optional desktop shortcut
 
