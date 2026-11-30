@@ -944,17 +944,18 @@ def run_window(script):
                 panes.set_wide_handle(True)
                 panes.set_vexpand(True)
                 panes.set_hexpand(True)
-                content.pack_start(panes, True, True, 0)
                 body_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
                 body_column.pack_start(Gtk.Label(label='Prompt Body', xalign=0),
                                        False, False, 0)
+                placement_bar = Gtk.Box(
+                    orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
                 component_specs = (
                     ('input_placement', 'input_placeholder', 'requires_user_input',
-                     'Runtime Input Fallback Placement:'),
+                     'Input Fallback:'),
                     ('target_placement', None, 'targets',
-                     'Target References Fallback Placement:'),
+                     'Target Fallback:'),
                     ('source_placement', None, 'references',
-                     'Source References Fallback Placement:'),
+                     'Source Fallback:'),
                 )
                 for placement_key, token_key, active_key, label in component_specs:
                     if preview_context.get(active_key) != 'Yes':
@@ -969,14 +970,19 @@ def run_window(script):
                         if placements[placement_key] in placement_options else 'top'))
                     row.pack_start(selector, False, False, 0)
                     status = Gtk.Label(xalign=0)
+                    status.set_line_wrap(True)
+                    status.set_max_width_chars(16)
                     row.pack_start(status, False, False, 0)
-                    body_column.pack_start(row, False, False, 0)
+                    placement_bar.pack_start(row, False, False, 0)
                     token = ((preview_context.get(token_key) or DEFAULT_INPUT_PLACEHOLDER)
                              if token_key else
                              prompt_assembly.TARGET_REFERENCES_PLACEHOLDER
                              if placement_key == 'target_placement' else
                              prompt_assembly.SOURCE_REFERENCES_PLACEHOLDER)
                     placement_controls[placement_key] = (selector, status, token)
+                if placement_controls:
+                    content.pack_start(placement_bar, False, False, 0)
+                content.pack_start(panes, True, True, 0)
                 view = Gtk.TextView()
                 view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
                 view.set_vexpand(True)
