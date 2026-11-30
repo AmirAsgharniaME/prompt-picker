@@ -294,7 +294,7 @@ def category_delete_confirmation(record):
         details.append(f'{custom_count} custom prompt{custom_plural} will be permanently deleted')
     if builtin_count:
         builtin_plural = 's' if builtin_count != 1 else ''
-        details.append(f'{builtin_count} built-in prompt{builtin_plural} will be hidden and can be restored')
+        details.append(f'{builtin_count} built-in prompt{builtin_plural} will be permanently deleted')
     prompt_plural = 's' if count != 1 else ''
     return (f'Delete category “{clean_legacy_category_name(record["category"])}”? '
             f'It contains {count} prompt{prompt_plural}. ' + '; '.join(details) + '.')
@@ -341,8 +341,7 @@ def prompt_delete_confirmation(record):
     """Return the named confirmation text and button for a prompt row."""
     if record['kind'] == 'custom':
         return (f'Delete custom prompt “{record["name"]}” permanently?', 'Delete')
-    return (f'Hide built-in prompt “{record["name"]}”? Its base definition and any saved '
-            'edit will be kept. Restore it from Prompts → Restore Hidden Prompts.', 'Hide')
+    return (f'Delete built-in prompt “{record["name"]}” permanently?', 'Delete')
 
 
 def delete_prompt_action_payload(record, response, affirmative_response):
@@ -1011,7 +1010,7 @@ def run_window(script):
                                    for character in name):
                     error_label.set_text('Category Name must be non-empty and fit on one line.')
                     continue
-                if name.casefold() in ('add prompt', 'restore hidden prompts'):
+                if name.casefold() == 'add prompt':
                     error_label.set_text('That name is reserved for a Prompts action.')
                     continue
                 duplicate = any(
@@ -1154,7 +1153,7 @@ def run_window(script):
                                                 if record['default_reference_source'] in source_options else 0)
                     body_view.get_buffer().set_text(record['default_body'])
                     reset_selected = True
-                    error_label.set_text('Defaults shown. Save to remove the stored override.')
+                    error_label.set_text('Defaults shown. Save to restore the default definition.')
                     continue
                 if response != Gtk.ResponseType.OK:
                     dialog.destroy()

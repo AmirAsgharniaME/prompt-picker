@@ -58,13 +58,12 @@ class PromptDeletePayloadTests(unittest.TestCase):
         self.assertEqual(picker.delete_prompt_action_payload(
             record, 'yes', 'yes'), '\x1cDELETE\x1ccustom\tcustom-1')
 
-    def test_builtin_confirmation_explains_hiding_and_restoration(self):
+    def test_builtin_confirmation_explains_permanent_deletion(self):
         record = {'kind': 'builtin', 'id': 'agents.update', 'name': 'Edited AGENTS'}
         message, button = picker.prompt_delete_confirmation(record)
         self.assertIn('Edited AGENTS', message)
-        self.assertIn('base definition', message)
-        self.assertIn('Restore Hidden Prompts', message)
-        self.assertEqual(button, 'Hide')
+        self.assertIn('permanently', message)
+        self.assertEqual(button, 'Delete')
 
 
 class CategoryActionUITests(unittest.TestCase):
@@ -90,7 +89,7 @@ class CategoryActionUITests(unittest.TestCase):
     def test_delete_confirmation_warns_about_each_prompt_type(self):
         message = picker.category_delete_confirmation(self.record)
         self.assertIn('2 custom prompts will be permanently deleted', message)
-        self.assertIn('1 built-in prompt will be hidden and can be restored', message)
+        self.assertIn('1 built-in prompt will be permanently deleted', message)
 
     def test_category_actions_encode_the_captured_category_name(self):
         edit = picker.category_action_payload(
@@ -526,8 +525,12 @@ class PromptDeleteFlowTests(unittest.TestCase):
             '4. Remove', '5. Rename', '6. Move', '7. Create New Branch',
             '8. Switch Branch', '9. Delete Current Branch', '10. Delete Branch',
         ])
+        active_ids = (store / 'builtin-prompts.tsv').read_text().splitlines()
+        self.assertIn('git.push_commits', active_ids)
         override = (store / 'builtin-overrides.tsv').read_text().splitlines()
-        self.assertEqual(base64.b64decode(override[0].split('\t')[2]).decode(), 'Push Commits')
+        record = next(row.split('\t') for row in override
+                      if row.startswith('git.push_commits\t'))
+        self.assertEqual(base64.b64decode(record[2]).decode(), 'Push Commits')
         order = (store / 'prompt-order.tsv').read_text().splitlines()
         self.assertEqual(order[0].split('\t')[1:], ['builtin', 'git.push_commits'])
 
@@ -651,7 +654,9 @@ class PromptDeleteFlowTests(unittest.TestCase):
             return None
 
         _requests, _process = self.run_picker(config.name, choose)
-        self.assertEqual(overrides.read_text(), legacy_override + '\n')
+        self.assertEqual(overrides.read_text().splitlines(), [legacy_override])
+        catalog = (store / 'builtin-prompts.tsv').read_text().splitlines()
+        self.assertIn('agents.update', catalog)
         self.assertEqual(custom_db.read_text(), legacy_custom + '\n')
 
     def test_custom_cancel_keeps_storage_unchanged(self):
@@ -778,7 +783,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(len(submenu_requests), 2)
         self.assertEqual(submenu_requests[-1]['items'], ['1. First Prompt', '2. Second Prompt'])
         self.assertEqual(db.read_text(), original)
-        self.assertIn('missing or has duplicate', process.stderr)
+        self.assertIn('custom prompt no longer exists', process.stderr)
 
     def test_repeated_custom_delete_id_does_not_remove_sibling(self):
         config = self.make_no_list_config()
@@ -808,7 +813,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(len(submenu_requests), 3)
         self.assertEqual(submenu_requests[-1]['items'], ['1. Second Prompt'])
         self.assertEqual(db.read_text(), second + '\n')
-        self.assertIn('missing or has duplicate', process.stderr)
+        self.assertIn('custom prompt no longer exists', process.stderr)
 
     def test_deleting_last_custom_prompt_removes_empty_category(self):
         config = self.make_no_list_config()
@@ -831,7 +836,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         root_menus = [item for item in requests if self.menu_title(item) == 'Prompts:']
         self.assertGreaterEqual(len(root_menus), 2)
         self.assertNotIn('One-off Category', root_menus[-1]['items'])
-        self.assertEqual(db.read_text(), '')
+        self.assertFalse(db.exists())
 
     def test_category_rename_updates_prompt_records_and_persists_contiguous_order(self):
         config = self.make_no_list_config()
@@ -874,7 +879,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
         _requests, process = self.run_picker(config.name, choose)
         self.assertEqual(base64.b64decode(custom.read_text().split('\t')[1]).decode(),
                          'Renamed Work')
-        override = overrides.read_text().strip().split('\t')
+        override = next(row.split('\t') for row in overrides.read_text().splitlines()
+                        if row.startswith('agents.update\t'))
         self.assertEqual(base64.b64decode(override[1]).decode(), 'Renamed Work')
         self.assertEqual([row.split('\t')[0] for row in prompt_order.read_text().splitlines()],
                          [self.encoded('Renamed Work'), self.encoded('Renamed Work')])
@@ -920,20 +926,21 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(ordered_categories[-1], 'Beta Group')
         self.assertEqual(len(ordered_categories), len(set(ordered_categories)))
 
-    def test_category_delete_removes_custom_records_hides_builtins_and_cleans_order(self):
+    def test_category_delete_permanently_removes_prompt_records_and_cleans_order(self):
         config = self.make_no_list_config()
         self.addCleanup(config.cleanup)
         store = Path(config.name) / 'prompt-picker'
         store.mkdir()
         custom = store / 'custom-prompts.tsv'
-        overrides = store / 'builtin-overrides.tsv'
+        legacy_overrides = store / 'builtin-overrides.tsv'
+        catalog = store / 'builtin-prompts.tsv'
         prompt_order = store / 'prompt-order.tsv'
         category_order = store / 'category-order.tsv'
         custom.write_text(self.custom_record('category-delete-custom', 'Disposable',
                                              'Custom Work', 'custom body') + '\n')
         builtin_record = self.builtin_override(
             'state.create', 'Disposable', 'State Work', 'builtin body')
-        overrides.write_text(builtin_record + '\n')
+        legacy_overrides.write_text(builtin_record + '\n')
         prompt_order.write_text(
             f'{self.encoded("Disposable")}\tcustom\tcategory-delete-custom\n'
             f'{self.encoded("Disposable")}\tbuiltin\tstate.create\n')
@@ -953,24 +960,32 @@ class PromptDeleteFlowTests(unittest.TestCase):
 
         _requests, process = self.run_picker(config.name, choose)
         self.assertFalse(custom.exists())
-        self.assertEqual((store / 'builtin-hidden.txt').read_text(), 'state.create\n')
-        self.assertEqual(overrides.read_text(), builtin_record + '\n')
+        self.assertTrue(catalog.exists())
+        self.assertNotIn('state.create', catalog.read_text().splitlines())
+        self.assertFalse(any('Disposable' in row for row in catalog.read_text().splitlines()))
+        self.assertFalse(legacy_overrides.exists())
+        self.assertFalse((store / 'builtin-hidden.txt').exists())
         self.assertFalse(prompt_order.exists())
         ordered_categories = [base64.b64decode(row).decode()
                               for row in category_order.read_text().splitlines()]
         self.assertNotIn('Disposable', ordered_categories)
+        self.assertEqual(len(ordered_categories), len(set(ordered_categories)))
         self.assertEqual(process.stderr, '')
 
-    def test_builtin_hide_keeps_override_and_blocks_generation(self):
+    def test_builtin_delete_removes_catalog_record_and_blocks_generation(self):
         config = self.make_no_list_config()
         self.addCleanup(config.cleanup)
         store = Path(config.name) / 'prompt-picker'
         store.mkdir()
         overrides = store / 'builtin-overrides.tsv'
+        catalog = store / 'builtin-prompts.tsv'
+        prompt_order = store / 'prompt-order.tsv'
         active = self.builtin_override('agents.update', 'Edited Category', 'Edited AGENTS', 'edited body')
         other = self.builtin_override('state.create', 'Other Category', 'Other Prompt', 'other body')
         overrides.write_text(active + '\n' + other + '\n')
-        original = overrides.read_bytes()
+        prompt_order.write_text(
+            f'{self.encoded("Edited Category")}\tbuiltin\tagents.update\n'
+            f'{self.encoded("Other Category")}\tbuiltin\tstate.create\n')
 
         def choose(request_data, _index):
             title = self.menu_title(request_data)
@@ -983,62 +998,50 @@ class PromptDeleteFlowTests(unittest.TestCase):
             return None
 
         requests, _process = self.run_picker(config.name, choose)
-        self.assertEqual((store / 'builtin-hidden.txt').read_text(), 'agents.update\n')
-        self.assertEqual(overrides.read_bytes(), original)
+        catalog_rows = catalog.read_text().splitlines()
+        self.assertNotIn('agents.update', catalog_rows)
+        self.assertIn('state.create', catalog_rows)
+        self.assertTrue(any(row.startswith('state.create\t') for row in overrides.read_text().splitlines()))
+        self.assertFalse(any(row.startswith('agents.update\t') or 'edited body' in row
+                             for row in overrides.read_text().splitlines()))
+        self.assertFalse((store / 'builtin-hidden.txt').exists())
+        self.assertEqual(prompt_order.read_text(), f'{self.encoded("Other Category")}\tbuiltin\tstate.create\n')
         root_menus = [item for item in requests if self.menu_title(item) == 'Prompts:']
         self.assertGreaterEqual(len(root_menus), 2)
         self.assertNotIn('Edited Category', root_menus[-1]['items'])
-        self.assertIn('Restore Hidden Prompts', root_menus[-1]['items'])
         self.assert_stale_prompt_cannot_run(config.name,
                                             'run_builtin_prompt_override "agents.update"',
-                                            'hidden and cannot be run')
+                                            'built-in prompt no longer exists')
 
-    def test_builtin_restore_preserves_active_override_name(self):
+    def test_legacy_hidden_builtin_migrates_to_absence_without_tombstone(self):
         config = self.make_no_list_config()
         self.addCleanup(config.cleanup)
         store = Path(config.name) / 'prompt-picker'
         store.mkdir()
         overrides = store / 'builtin-overrides.tsv'
+        hidden = store / 'builtin-hidden.txt'
+        catalog = store / 'builtin-prompts.tsv'
         active = self.builtin_override('agents.update', 'Edited Category', 'Edited AGENTS', 'edited body')
-        overrides.write_text(active + '\n')
-        original = overrides.read_bytes()
-        state = {'deleted': False, 'category_choices': 0}
+        other = self.builtin_override('state.create', 'Other Category', 'Other Prompt', 'other body')
+        overrides.write_text(active + '\n' + other + '\n')
+        hidden.write_text('agents.update\n')
 
         def choose(request_data, _index):
             title = self.menu_title(request_data)
             items = request_data['items']
             if title == 'No file list found:':
                 return '1. Prompts'
-            if title == 'Prompts:' and 'Edited Category' in items:
-                state['category_choices'] += 1
-                return 'Edited Category' if state['category_choices'] <= 2 else None
-            if (title == 'Edited Category:' and
-                    any('Edited AGENTS' in item for item in items) and
-                    not state['deleted']):
-                state['deleted'] = True
-                return '\x1cDELETE\x1cbuiltin\tagents.update'
-            if title == 'Prompts:' and 'Restore Hidden Prompts' in items:
-                return 'Restore Hidden Prompts'
-            if title == 'Restore hidden prompt:':
-                self.assertIn('Edited AGENTS — Edited Category', items)
-                return '0'
-            if title == 'Prompts:' and 'Edited Category' in items:
-                return 'Edited Category'
-            if title == 'Edited Category:' and any('Edited AGENTS' in item for item in items):
+            if title == 'Prompts:':
+                self.assertNotIn('Edited Category', items)
                 return None
             return None
 
-        requests, _process = self.run_picker(config.name, choose)
-        restore_menu = next(item for item in requests
-                            if self.menu_title(item) == 'Restore hidden prompt:')
-        restored_menu = [item for item in requests
-                         if self.menu_title(item) == 'Edited Category:' and
-                         any('Edited AGENTS' in row for row in item['items'])]
-        self.assertEqual(len(restored_menu), 2)
-        self.assertEqual(restore_menu['items'], ['Edited AGENTS — Edited Category'])
-        self.assertEqual(overrides.read_bytes(), original)
-        self.assertFalse((store / 'builtin-hidden.txt').exists())
-        self.assertNotIn('Update', restored_menu[-1]['items'])
+        self.run_picker(config.name, choose)
+        rows = catalog.read_text().splitlines()
+        self.assertNotIn('agents.update', rows)
+        self.assertIn('state.create', rows)
+        self.assertEqual(overrides.read_text().splitlines(), [other])
+        self.assertFalse(hidden.exists())
 
     def assert_stale_prompt_cannot_run(self, config_home, invocation, error):
         marker = '\nif [[ -z "$FILE_PATH" ]]; then\n'
