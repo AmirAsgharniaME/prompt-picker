@@ -186,7 +186,7 @@ SYNC_ADAPT_ACTION="Sync"
 BACKUP_FILE_ACTION="Backup File"
 RESTORE_FILE_ACTION="Restore Files"
 DELETE_BRANCH_ACTION="Delete Current Branch"
-MAIN_PROJECT_PROMPTS_ACTION="1. Prompts"
+PROMPTS_ACTION="1. Prompts"
 THEORY_GUIDE_INDEX_ACTION="Theory Guide Sections"
 PROJECT_PIPELINE_ACTION="ApexFVM: The 5-Stage C++ Performance Pipeline for Project"
 CLASS_PIPELINE_ACTION="The 3-Stage C++ Performance Pipeline for Class"
@@ -3397,7 +3397,7 @@ PROMPT
     return 2
 }
 
-show_main_project_prompts_menu() {
+show_prompts_menu() {
     local chosen_action
     local file_path
     local category_records category_custom_count category_builtin_count
@@ -3719,11 +3719,11 @@ show_move_prompt() {
 if [[ -z "$FILE_PATH" ]]; then
 
     CHOSEN_NO_LIST_ACTION=$(
-        printf '%s\n' "$MAIN_PROJECT_PROMPTS_ACTION" |
+        printf '%s\n' "$PROMPTS_ACTION" |
             rofi -dmenu -i -no-custom -p "No file list found:" -matching fuzzy
     )
     case "$CHOSEN_NO_LIST_ACTION" in
-        "$MAIN_PROJECT_PROMPTS_ACTION") show_main_project_prompts_menu || exit 1 ;;
+        "$PROMPTS_ACTION") show_prompts_menu || exit 1 ;;
         *) exit 0 ;;
     esac
     [[ "$PIPELINE_SELECTED" -eq 1 ]] || exit 0
@@ -3740,7 +3740,7 @@ select_root_files() {
     local -a items=()
     local -a manager_args=()
     local manager_root64=""
-    items+=("$MAIN_PROJECT_PROMPTS_ACTION")
+    items+=("$PROMPTS_ACTION")
     if [[ -n "$FILE_PATH" ]]; then
         manager_root64=$(printf '%s' "$(dirname -- "$FILE_PATH")" | base64 -w 0)
         manager_args=(-source-management-root "$manager_root64")
@@ -3790,8 +3790,8 @@ if [[ -n "$FILE_PATH" ]]; then
     [[ -f "$THEORY_GUIDE_INDEX" && -f "$(dirname -- "$FILE_PATH")/Theory_Guide.md" ]] || THEORY_GUIDE_INDEX=""
 fi
 
-if [[ "$SELECTED_LINES" == "$MAIN_PROJECT_PROMPTS_ACTION" ]]; then
-    show_main_project_prompts_menu || exit 1
+if [[ "$SELECTED_LINES" == "$PROMPTS_ACTION" ]]; then
+    show_prompts_menu || exit 1
     [[ "$PIPELINE_SELECTED" -eq 1 ]] || exit 0
 else
     while IFS= read -r SELECTED_LINE; do
