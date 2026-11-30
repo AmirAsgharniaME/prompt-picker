@@ -80,6 +80,12 @@ class CategoryActionUITests(unittest.TestCase):
         self.assertEqual(decoded, self.record)
         self.assertIsNone(picker.decode_category_edit_record('2\tinvalid\t0\t-1\t0'))
 
+    def test_packed_category_records_decode_without_row_level_encoders(self):
+        fields = ('2', '2. Review', '3', '2', '1')
+        payload = base64.b64encode(('\0'.join(fields) + '\0').encode()).decode()
+        self.assertEqual(picker.decode_category_edit_records('v1:' + payload),
+                         [self.record])
+
     def test_category_name_and_display_keep_order_prefix_separate(self):
         self.assertEqual(picker.clean_legacy_category_name('2. Review'), 'Review')
         self.assertEqual(picker.category_display_label(1, '2. Review'), '1. Review')
@@ -154,6 +160,24 @@ class PromptNameAndOrderUITests(unittest.TestCase):
         numeric = self.edit_record('2024 Roadmap', default_name='2024 Roadmap')
         self.assertEqual(numeric['name'], '2024 Roadmap')
         self.assertEqual(picker.clean_legacy_prompt_name('2factor roadmap'), '2factor roadmap')
+
+    def test_packed_prompt_edit_records_preserve_tabs_and_newlines(self):
+        fields = [
+            '3', 'custom', 'stable-id', 'Review', 'Prompt Name',
+            'Yes', 'Both', 'No', '-', 'line one\twith tab\nline two', 'No',
+            'Review', 'Prompt Name', 'Yes', 'Both', 'No', '-',
+            'default\nbody', '2',
+        ]
+        payload = base64.b64encode(('\0'.join(fields) + '\0').encode()).decode()
+
+        records = picker.decode_prompt_edit_records('v1:' + payload)
+
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]['row'], 3)
+        self.assertEqual(records[0]['id'], 'stable-id')
+        self.assertEqual(records[0]['body'], 'line one\twith tab\nline two')
+        self.assertEqual(records[0]['default_body'], 'default\nbody')
+        self.assertEqual(records[0]['position'], 2)
 
     def test_order_controls_are_attached_between_category_and_targets_and_shown(self):
         grid = Mock()
@@ -503,10 +527,10 @@ class PromptDeleteFlowTests(unittest.TestCase):
                 return None
             if title == '1. Git:' and not state['edited']:
                 arguments = request_data['arguments']
-                descriptors = arguments[arguments.index('-prompt-edit-records') + 1].splitlines()
+                descriptors = picker.decode_prompt_edit_records(
+                    arguments[arguments.index('-prompt-edit-records') + 1])
                 record = next(
-                    picker.decode_prompt_edit_record(line) for line in descriptors
-                    if picker.decode_prompt_edit_record(line)['id'] == 'git.push_commits')
+                    item for item in descriptors if item['id'] == 'git.push_commits')
                 fields = (
                     'builtin', record['id'], self.encoded(record['category']),
                     self.encoded(record['name']), record['targets'], record['target_source'],
@@ -865,10 +889,12 @@ class PromptDeleteFlowTests(unittest.TestCase):
             if title == 'Prompts:' and 'Shared Work' in request_data['items']:
                 args = request_data['arguments']
                 self.assertIn('-category-edit-records', args)
-                records = args[args.index('-category-edit-records') + 1].splitlines()
+                records = picker.decode_category_edit_records(
+                    args[args.index('-category-edit-records') + 1])
                 descriptor = next(row for row in records
-                                  if self.encoded('Shared Work') in row)
-                self.assertTrue(descriptor.endswith('\t1\t1'))
+                                  if row['category'] == 'Shared Work')
+                self.assertEqual((descriptor['custom_count'], descriptor['builtin_count']),
+                                 (1, 1))
                 return payload
             if title == 'Prompts:':
                 self.assertIn('Renamed Work', request_data['items'])
@@ -1081,6 +1107,7 @@ class PickerHistoryTests(unittest.TestCase):
         history.choose(0, inventories, 'beta')
         self.assertEqual(len(history.steps), 3)
         self.assertIsNone(history.steps[2]['value'])
+        self.assertEqual(history.steps[1]['request']['items'], ['beta.md'])
 
     def test_changed_menu_invalidates_its_descendants(self):
         history = picker.History()

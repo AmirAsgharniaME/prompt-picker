@@ -21,8 +21,49 @@ FILE_PATH=""
 # Send each menu request to the persistent window. The UI replays earlier
 # answers when navigating backward, stopping before any prompt is generated.
 rofi() {
-    python3 "$SCRIPT_DIR/picker_ui.py" --menu "$@"
+    local status value argument source_catalog_json source_catalog_diagnostics
+    local -a arguments=("$@") menu_items=()
+    mapfile -t menu_items
+
+    if [[ -n "${MENU_BRIDGE_IN:-}" && -n "${MENU_BRIDGE_OUT:-}" ]]; then
+        {
+            printf '%s\0%s\0' "${PICKER_GENERATION:-}" "${#arguments[@]}"
+            for argument in "${arguments[@]}"; do printf '%s\0' "$argument"; done
+            printf '%s\0' "${#menu_items[@]}"
+            for argument in "${menu_items[@]}"; do printf '%s\0' "$argument"; done
+        } >&"$MENU_BRIDGE_IN" || return 1
+        IFS= read -r -d '' status <&"$MENU_BRIDGE_OUT" || return 1
+        IFS= read -r -d '' value <&"$MENU_BRIDGE_OUT" || return 1
+        IFS= read -r -d '' source_catalog_json <&"$MENU_BRIDGE_OUT" || return 1
+        IFS= read -r -d '' source_catalog_diagnostics <&"$MENU_BRIDGE_OUT" || return 1
+        [[ "$status" == 0 ]] || return 1
+        if [[ -n "$source_catalog_json" ]]; then
+            printf '%s\n\034PICKER_SOURCE_CATALOG\034\n%s\n\034PICKER_SOURCE_DIAGNOSTICS\034\n%s\n' \
+                "$value" "$source_catalog_json" "$source_catalog_diagnostics"
+            return 0
+        fi
+        printf '%s\n' "$value"
+        return 0
+    fi
+
+    if ((${#menu_items[@]})); then
+        printf '%s\n' "${menu_items[@]}" |
+            python3 "$SCRIPT_DIR/picker_ui.py" --menu "${arguments[@]}"
+    else
+        python3 "$SCRIPT_DIR/picker_ui.py" --menu "${arguments[@]}" </dev/null
+    fi
 }
+
+if [[ -n "${PICKER_SOCKET:-}" ]]; then
+    coproc PICKER_MENU_BRIDGE { python3 "$SCRIPT_DIR/picker_ui.py" --menu-stream; }
+    menu_bridge_original_in="${PICKER_MENU_BRIDGE[1]}"
+    menu_bridge_original_out="${PICKER_MENU_BRIDGE[0]}"
+    exec {MENU_BRIDGE_IN}>&"$menu_bridge_original_in"
+    exec {MENU_BRIDGE_OUT}<&"$menu_bridge_original_out"
+    exec {menu_bridge_original_in}>&-
+    exec {menu_bridge_original_out}<&-
+    trap 'exec {MENU_BRIDGE_IN}>&-; exec {MENU_BRIDGE_OUT}<&-' EXIT
+fi
 
 trim_input() {
     local value="$1"
@@ -75,12 +116,23 @@ search_pid_tree_for_targets() {
     done
 }
 
-find_target_in_dir "$PWD"
-if [[ -n "$ACTIVE_WIN" ]]; then
-    WINDOW_PID=$(xdotool getwindowpid "$ACTIVE_WIN" 2>/dev/null || true)
-    search_pid_tree_for_targets "$WINDOW_PID"
+if [[ -n "${PICKER_CACHED_INVENTORIES64:-}" ]]; then
+    while IFS= read -r -d '' inventory; do
+        [[ -f "$inventory" ]] || continue
+        resolved=$(readlink -f -- "$inventory" 2>/dev/null) || continue
+        if [[ -z "${SEEN_INVENTORIES[$resolved]+x}" ]]; then
+            SEEN_INVENTORIES["$resolved"]=1
+            INVENTORIES+=("$resolved")
+        fi
+    done < <(printf '%s' "$PICKER_CACHED_INVENTORIES64" | base64 -d 2>/dev/null)
+else
+    find_target_in_dir "$PWD"
+    if [[ -n "$ACTIVE_WIN" ]]; then
+        WINDOW_PID=$(xdotool getwindowpid "$ACTIVE_WIN" 2>/dev/null || true)
+        search_pid_tree_for_targets "$WINDOW_PID"
+    fi
+    find_target_in_dir "$SCRIPT_DIR"
 fi
-find_target_in_dir "$SCRIPT_DIR"
 
 if ((${#INVENTORIES[@]} == 1)); then
     FILE_PATH="${INVENTORIES[0]}"
@@ -89,7 +141,8 @@ elif ((${#INVENTORIES[@]} > 1)); then
     INVENTORY_INDEX=$(
         for inventory in "${INVENTORIES[@]}"; do
             printf '%s — %s\n' "$(basename -- "$(dirname -- "$inventory")")" "$inventory"
-        done | rofi -dmenu -i -no-custom -format i -p "Select project inventory:" -matching normal
+        done | rofi -dmenu -i -no-custom -format i -p "Select project inventory:" \
+            -matching normal -inventory-roots "$(printf '%s\0' "${INVENTORIES[@]}" | base64 -w 0)"
     ) || exit 0
     [[ "$INVENTORY_INDEX" =~ ^[0-9]+$ ]] || exit 0
     ((INVENTORY_INDEX < ${#INVENTORIES[@]})) || exit 0
@@ -156,6 +209,8 @@ declare -a CATALOG_SOURCE_ORDER=() CATALOG_ITEM_ORDER=()
 declare -A CATALOG_SOURCE_ID=() CATALOG_SOURCE_LABEL=() CATALOG_SOURCE_LEGACY_THEORY=() CATALOG_ITEM_SOURCE=()
 declare -A CATALOG_ITEM_LABEL=() CATALOG_ITEM_ROLES=() CATALOG_ITEM_JSON=()
 declare -A MODIFIED_PROMPTS=()
+declare -A PROMPT_CATEGORY_CUSTOM_COUNTS=() PROMPT_CATEGORY_BUILTIN_COUNTS=()
+declare -a PROMPT_EDIT_RECORD_FIELDS=()
 
 make_delete_branch_message() {
     cat <<'PROMPT'
@@ -1506,11 +1561,25 @@ custom_prompt_category_label() {
     printf '%s' "$category"
 }
 
+CUSTOM_PROMPT_CACHE_PATH=""
+CUSTOM_PROMPT_CACHE_SIGNATURE=""
+CUSTOM_PROMPT_CACHE_CONTENTS=""
+
 load_custom_prompts() {
     local id category64 name64 targets target_source references reference_source body64 extra category name
     CUSTOM_IDS=(); CUSTOM_CATEGORIES=(); CUSTOM_NAMES=(); CUSTOM_RECORDS=()
     custom_prompt_storage || return 1
     [[ -f "$CUSTOM_PROMPT_DB" ]] || return 0
+    # Keep the serialized catalog in this long-lived Bash worker. Stat the
+    # file on each request so edits made by another picker process are seen.
+    local signature
+    signature=$(stat -c '%d:%i:%s:%Y:%y' -- "$CUSTOM_PROMPT_DB") || return 1
+    if [[ "$CUSTOM_PROMPT_CACHE_PATH" != "$CUSTOM_PROMPT_DB" ||
+          "$CUSTOM_PROMPT_CACHE_SIGNATURE" != "$signature" ]]; then
+        CUSTOM_PROMPT_CACHE_CONTENTS=$(<"$CUSTOM_PROMPT_DB")
+        CUSTOM_PROMPT_CACHE_PATH="$CUSTOM_PROMPT_DB"
+        CUSTOM_PROMPT_CACHE_SIGNATURE="$signature"
+    fi
     while IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 extra; do
         if [[ -z "$body64" && -z "$extra" ]]; then
             body64="$reference_source"; reference_source="$references"; references="$target_source"
@@ -1521,7 +1590,7 @@ load_custom_prompts() {
         [[ -n "$category" && -n "$name" && "$category$name" != *$'\n'* ]] || { report_prompt_error "Invalid saved prompt name or category."; return 1; }
         CUSTOM_IDS+=("$id"); CUSTOM_CATEGORIES+=("$(custom_prompt_category_label "$category")"); CUSTOM_NAMES+=("$name")
         CUSTOM_RECORDS+=("$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64")
-    done < "$CUSTOM_PROMPT_DB"
+    done <<< "$CUSTOM_PROMPT_CACHE_CONTENTS"
 }
 
 decode_prompt_body() {
@@ -1540,6 +1609,46 @@ builtin_prompt_ids() {
         cpp.fix cpp.refactor cpp.rewrite cpp.class_pipeline cpp.function_pipeline \
         cfd.fix cfd.project_pipeline \
         file_operations.sync file_operations.backup file_operations.restore
+}
+
+builtin_prompt_category() {
+    local prompt_id="$1" index
+    PROMPT_CATEGORY_RESULT=""
+    for index in "${!BUILTIN_OVERRIDE_IDS[@]}"; do
+        if [[ "${BUILTIN_OVERRIDE_IDS[index]}" == "$prompt_id" ]]; then
+            PROMPT_CATEGORY_RESULT="${BUILTIN_OVERRIDE_CATEGORIES[index]}"
+            # Older saved overrides used the previous numeric menu labels.
+            # Keep the category-list fast path consistent with
+            # apply_builtin_prompt_override without decoding the prompt body.
+            case "$PROMPT_CATEGORY_RESULT:$prompt_id" in
+                '1. AGENTS.md:agents.update') PROMPT_CATEGORY_RESULT="$AGENTS_PROMPTS_ACTION" ;;
+                '2. FILEPATH.md:filepath.create_update') PROMPT_CATEGORY_RESULT="$FILEPATH_PROMPTS_ACTION" ;;
+                '3. STATE.md:state.'*) PROMPT_CATEGORY_RESULT="$STATE_PROMPTS_ACTION" ;;
+                '4. AGENT_REPORT.md:agent_report.'*) PROMPT_CATEGORY_RESULT="$AGENT_REPORT_PROMPTS_ACTION" ;;
+                '5. TASK_PLAN.md:task_plan.'*) PROMPT_CATEGORY_RESULT="$TASK_PLAN_PROMPTS_ACTION" ;;
+                '6. Markdown:markdown.'*) PROMPT_CATEGORY_RESULT="$MARKDOWN_PROMPTS_ACTION" ;;
+                '7. C++:cpp.'*) PROMPT_CATEGORY_RESULT="$CPP_PROMPTS_ACTION" ;;
+                '8. CFD:cfd.'*) PROMPT_CATEGORY_RESULT="$CFD_PROMPTS_ACTION" ;;
+                '9. File Operations:file_operations.'*) PROMPT_CATEGORY_RESULT="$FILE_OPERATIONS_PROMPTS_ACTION" ;;
+                '10. Theory Guide Sections:theory_sections.'*) PROMPT_CATEGORY_RESULT="$THEORY_GUIDE_PROMPTS_ACTION" ;;
+            esac
+            return 0
+        fi
+    done
+    case "$prompt_id" in
+        git.*) PROMPT_CATEGORY_RESULT="$GIT_PROMPTS_ACTION" ;;
+        agents.update) PROMPT_CATEGORY_RESULT="$AGENTS_PROMPTS_ACTION" ;;
+        filepath.create_update) PROMPT_CATEGORY_RESULT="$FILEPATH_PROMPTS_ACTION" ;;
+        state.*) PROMPT_CATEGORY_RESULT="$STATE_PROMPTS_ACTION" ;;
+        agent_report.*) PROMPT_CATEGORY_RESULT="$AGENT_REPORT_PROMPTS_ACTION" ;;
+        task_plan.*) PROMPT_CATEGORY_RESULT="$TASK_PLAN_PROMPTS_ACTION" ;;
+        theory_sections.*) PROMPT_CATEGORY_RESULT="$THEORY_GUIDE_PROMPTS_ACTION" ;;
+        markdown.*) PROMPT_CATEGORY_RESULT="$MARKDOWN_PROMPTS_ACTION" ;;
+        cpp.*) PROMPT_CATEGORY_RESULT="$CPP_PROMPTS_ACTION" ;;
+        cfd.*) PROMPT_CATEGORY_RESULT="$CFD_PROMPTS_ACTION" ;;
+        file_operations.*) PROMPT_CATEGORY_RESULT="$FILE_OPERATIONS_PROMPTS_ACTION" ;;
+        *) return 1 ;;
+    esac
 }
 
 builtin_prompt_definition() {
@@ -1974,9 +2083,10 @@ collect_prompt_order_candidates() {
     load_custom_prompts || return 1
     load_builtin_prompt_overrides || return 1
     while IFS= read -r prompt_id; do
+        builtin_prompt_category "$prompt_id" || continue
+        [[ "$PROMPT_CATEGORY_RESULT" == "$category" ]] || continue
         builtin_prompt_definition "$prompt_id" || continue
         apply_builtin_prompt_override "$prompt_id" || continue
-        [[ "$PROMPT_DEF_CATEGORY" == "$category" ]] || continue
         PROMPT_ORDER_CANDIDATE_KINDS+=(builtin)
         PROMPT_ORDER_CANDIDATE_IDS+=("$prompt_id")
         PROMPT_ORDER_CANDIDATE_NAMES+=("$PROMPT_DEF_NAME")
@@ -2212,22 +2322,8 @@ save_category_order() {
     return 1
 }
 
-encode_prompt_edit_record() {
-    local row="$1" kind="$2" id="$3" category="$4" name="$5" targets="$6" target_source="$7"
-    local references="$8" reference_source="$9" body="${10}" overridden="${11}"
-    local default_category="${12}" default_name="${13}" default_targets="${14}"
-    local default_target_source="${15}" default_references="${16}" default_reference_source="${17}"
-    local default_body="${18}" position="${19}" body64
-    body64=$(printf '%s' "$body" | base64 -w 0)
-    [[ -n "$body64" ]] || body64=-
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' \
-        "$row" "$kind" "$id" \
-        "$(printf '%s' "$category" | base64 -w 0)" "$(printf '%s' "$name" | base64 -w 0)" \
-        "$targets" "$target_source" "$references" "$reference_source" \
-        "$body64" "$overridden" \
-        "$(printf '%s' "$default_category" | base64 -w 0)" "$(printf '%s' "$default_name" | base64 -w 0)" \
-        "$default_targets" "$default_target_source" "$default_references" "$default_reference_source" \
-        "$(printf '%s' "$default_body" | base64 -w 0)" "$position"
+append_prompt_edit_record_fields() {
+    PROMPT_EDIT_RECORD_FIELDS+=("$@")
 }
 
 save_prompt_edit() {
@@ -2363,6 +2459,8 @@ clean_category_name() {
 list_prompt_categories() {
     load_builtin_prompt_overrides || return 1
     PROMPT_CATEGORIES=()
+    PROMPT_CATEGORY_CUSTOM_COUNTS=()
+    PROMPT_CATEGORY_BUILTIN_COUNTS=()
     local category existing found prompt_id
     local -a standard_categories=("$GIT_PROMPTS_ACTION" "$AGENTS_PROMPTS_ACTION" "$FILEPATH_PROMPTS_ACTION" \
         "$STATE_PROMPTS_ACTION" "$AGENT_REPORT_PROMPTS_ACTION" "$TASK_PLAN_PROMPTS_ACTION" \
@@ -2370,13 +2468,19 @@ list_prompt_categories() {
         "$FILE_OPERATIONS_PROMPTS_ACTION" "$THEORY_GUIDE_PROMPTS_ACTION")
     local -a active_builtin_categories=()
     while IFS= read -r prompt_id; do
-        builtin_prompt_definition "$prompt_id" || continue
-        apply_builtin_prompt_override "$prompt_id" || continue
-        category="$PROMPT_DEF_CATEGORY"
+        builtin_prompt_category "$prompt_id" || continue
+        category="$PROMPT_CATEGORY_RESULT"
+        PROMPT_CATEGORY_BUILTIN_COUNTS["$category"]=$((
+            ${PROMPT_CATEGORY_BUILTIN_COUNTS["$category"]:-0} + 1))
         found=0
         for existing in "${active_builtin_categories[@]}"; do [[ "$category" == "$existing" ]] && found=1 && break; done
         ((found)) || active_builtin_categories+=("$category")
     done < <(builtin_active_prompt_ids)
+
+    for category in "${CUSTOM_CATEGORIES[@]}"; do
+        PROMPT_CATEGORY_CUSTOM_COUNTS["$category"]=$((
+            ${PROMPT_CATEGORY_CUSTOM_COUNTS["$category"]:-0} + 1))
+    done
 
     for category in "${standard_categories[@]}"; do
         for existing in "${active_builtin_categories[@]}"; do
@@ -2697,21 +2801,10 @@ delete_prompt_category() {
     return 0
 }
 
-encode_category_edit_record() {
-    printf '%s\t%s\t%s\t%s\t%s' "$1" "$(printf '%s' "$2" | base64 -w 0)" "$3" "$4" "$5"
-}
-
 count_category_prompts() {
-    local category="$1" index id custom_count=0 builtin_count=0
-    load_builtin_prompt_overrides || return 1
-    for index in "${!CUSTOM_IDS[@]}"; do
-        [[ "${CUSTOM_CATEGORIES[index]}" == "$category" ]] && ((custom_count += 1))
-    done
-    while IFS= read -r id; do
-        builtin_prompt_definition "$id" && apply_builtin_prompt_override "$id" || continue
-        [[ "$PROMPT_DEF_CATEGORY" == "$category" ]] && ((builtin_count += 1))
-    done < <(builtin_active_prompt_ids)
-    printf '%s\t%s' "$custom_count" "$builtin_count"
+    local category="$1"
+    printf '%s\t%s' "${PROMPT_CATEGORY_CUSTOM_COUNTS[$category]:-0}" \
+        "${PROMPT_CATEGORY_BUILTIN_COUNTS[$category]:-0}"
 }
 
 add_custom_prompt() {
@@ -2903,7 +2996,7 @@ show_prompt_submenu() {
 
     while true; do
         menu_entries=(); menu_names=(); menu_kinds=(); menu_ids=(); menu_actions=(); menu_overridden=()
-        action_rows=""; edit_records=""
+        action_rows=""; edit_records=""; PROMPT_EDIT_RECORD_FIELDS=()
         list_prompt_categories || return 1
         collect_prompt_order_candidates "$PROMPT_CATEGORY" || return 1
         menu_names=("${PROMPT_ORDER_CANDIDATE_NAMES[@]}")
@@ -2925,12 +3018,12 @@ show_prompt_submenu() {
             if [[ "${menu_kinds[index]}" == builtin ]]; then
                 builtin_prompt_definition "${menu_ids[index]}" || return 1
                 apply_builtin_prompt_override "${menu_ids[index]}" || return 1
-                edit_records+="${edit_records:+$'\n'}$(encode_prompt_edit_record "$index" builtin "${menu_ids[index]}" \
+                append_prompt_edit_record_fields "$index" builtin "${menu_ids[index]}" \
                     "$PROMPT_DEF_CATEGORY" "$PROMPT_DEF_NAME" "$PROMPT_DEF_TARGETS" "$PROMPT_DEF_TARGET_SOURCE" \
                     "$PROMPT_DEF_REFERENCES" "$PROMPT_DEF_REFERENCE_SOURCE" "$PROMPT_DEF_BODY" "$PROMPT_DEF_OVERRIDDEN" \
                     "$PROMPT_DEF_DEFAULT_CATEGORY" "$PROMPT_DEF_DEFAULT_NAME" "$PROMPT_DEF_DEFAULT_TARGETS" \
                     "$PROMPT_DEF_DEFAULT_TARGET_SOURCE" "$PROMPT_DEF_DEFAULT_REFERENCES" \
-                    "$PROMPT_DEF_DEFAULT_REFERENCE_SOURCE" "$PROMPT_DEF_DEFAULT_BODY" "$((index + 1))")"
+                    "$PROMPT_DEF_DEFAULT_REFERENCE_SOURCE" "$PROMPT_DEF_DEFAULT_BODY" "$((index + 1))"
             else
                 local custom_index custom_record custom_id custom_category64 custom_name64 custom_targets custom_target_source custom_references custom_reference_source custom_body64 custom_body
                 custom_id="${menu_ids[index]}"; custom_index=-1
@@ -2938,13 +3031,17 @@ show_prompt_submenu() {
                 IFS=$'\t' read -r custom_id custom_category64 custom_name64 custom_targets custom_target_source custom_references custom_reference_source custom_body64 <<< "${CUSTOM_RECORDS[custom_index]}"
                 custom_body=$(decode_prompt_body "$custom_body64" && printf '\034') || return 1
                 custom_body="${custom_body%$'\034'}"
-                edit_records+="${edit_records:+$'\n'}$(encode_prompt_edit_record "$index" custom "$custom_id" \
+                append_prompt_edit_record_fields "$index" custom "$custom_id" \
                     "${CUSTOM_CATEGORIES[custom_index]}" "${CUSTOM_NAMES[custom_index]}" "$custom_targets" "$custom_target_source" \
                     "$custom_references" "$custom_reference_source" "$custom_body" No \
                     "${CUSTOM_CATEGORIES[custom_index]}" "${CUSTOM_NAMES[custom_index]}" "$custom_targets" "$custom_target_source" \
-                    "$custom_references" "$custom_reference_source" "$custom_body" "$((index + 1))")"
+                    "$custom_references" "$custom_reference_source" "$custom_body" "$((index + 1))"
             fi
         done
+
+        if ((${#PROMPT_EDIT_RECORD_FIELDS[@]})); then
+            edit_records="v1:$(printf '%s\0' "${PROMPT_EDIT_RECORD_FIELDS[@]}" | base64 -w 0)"
+        fi
 
         selected=$(printf '%s\n' "${menu_entries[@]}" | rofi -dmenu -i -no-custom -format i \
             -prompt-actions "$action_rows" -prompt-edit-records "$edit_records" \
@@ -3281,24 +3378,26 @@ PROMPT
 show_main_project_prompts_menu() {
     local chosen_action
     local file_path
-    local category_records category_counts category_custom_count category_builtin_count
+    local category_records category_custom_count category_builtin_count
     local category_index category edit_payload edit_old64 edit_new64 edit_mode edit_position edit_extra
     local category_delete64 category_delete_extra
-    local -a menu_options=()
+    local -a menu_options=() category_record_fields=()
 
     while true; do
         load_custom_prompts || return 0
         list_prompt_categories || return 0
         menu_options=("${PROMPT_CATEGORIES[@]}" "Add Prompt")
-        category_records=""
+        category_records=""; category_record_fields=()
         for category_index in "${!PROMPT_CATEGORIES[@]}"; do
             category="${PROMPT_CATEGORIES[category_index]}"
-            category_counts=$(count_category_prompts "$category") || return 0
-            IFS=$'\t' read -r category_custom_count category_builtin_count <<< "$category_counts"
-            category_records+="${category_records:+$'\n'}$(encode_category_edit_record \
-                "$category_index" "$category" "$((category_index + 1))" \
-                "$category_custom_count" "$category_builtin_count")"
+            category_custom_count="${PROMPT_CATEGORY_CUSTOM_COUNTS[$category]:-0}"
+            category_builtin_count="${PROMPT_CATEGORY_BUILTIN_COUNTS[$category]:-0}"
+            category_record_fields+=("$category_index" "$category" "$((category_index + 1))" \
+                "$category_custom_count" "$category_builtin_count")
         done
+        if ((${#category_record_fields[@]})); then
+            category_records="v1:$(printf '%s\0' "${category_record_fields[@]}" | base64 -w 0)"
+        fi
         chosen_action=$(
             printf '%s\n' "${menu_options[@]}" |
                 rofi -dmenu -i -no-custom -category-edit-records "$category_records" \
@@ -3639,13 +3738,27 @@ select_root_files() {
 SELECTED_LINES=$(select_root_files) || exit 0
 [[ -n "$SELECTED_LINES" ]] || exit 0
 
+source_catalog_marker=$'\n\034PICKER_SOURCE_CATALOG\034\n'
+source_diagnostics_marker=$'\n\034PICKER_SOURCE_DIAGNOSTICS\034'
+if [[ "$SELECTED_LINES" == *"$source_catalog_marker"* ]]; then
+    source_catalog_payload="${SELECTED_LINES#*"$source_catalog_marker"}"
+    SOURCE_CATALOG_DIAGNOSTICS="${source_catalog_payload#*"$source_diagnostics_marker"}"
+    SOURCE_CATALOG_JSON="${source_catalog_payload%%"$source_diagnostics_marker"*}"
+    SELECTED_LINES="${SELECTED_LINES%%"$source_catalog_marker"*}"
+    while IFS= read -r diagnostic; do
+        [[ -n "$diagnostic" ]] && printf 'Prompt Picker source catalog: %s\n' "$diagnostic" >&2
+    done <<< "$SOURCE_CATALOG_DIAGNOSTICS"
+fi
+
 # The source manager can update the selected root while the root action menu
 # remains open. Load the catalog only after that menu returns so prompt flows
 # always see the latest manifest.
 if [[ -n "$FILE_PATH" ]]; then
-    if ! SOURCE_CATALOG_JSON=$(python3 "$SCRIPT_DIR/source_catalog.py" --root "$(dirname -- "$FILE_PATH")"); then
-        report_prompt_error "Could not load the source catalog for $(dirname -- "$FILE_PATH")."
-        exit 0
+    if [[ -z "${SOURCE_CATALOG_JSON:-}" ]]; then
+        if ! SOURCE_CATALOG_JSON=$(python3 "$SCRIPT_DIR/source_catalog.py" --root "$(dirname -- "$FILE_PATH")"); then
+            report_prompt_error "Could not load the source catalog for $(dirname -- "$FILE_PATH")."
+            exit 0
+        fi
     fi
     if ! catalog_load_items; then
         report_prompt_error "Could not prepare source items for $(dirname -- "$FILE_PATH")."

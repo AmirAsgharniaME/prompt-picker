@@ -38,6 +38,10 @@ The repository is a flattened, standalone utility with its launcher and Python m
 
 `prompt_picker.sh` discovers an inventory and runs the workflow. Its menu requests use a Rofi `dmenu`-style argument and selection model; `picker_ui.py` handles those requests in the persistent GTK 3 window. `source_catalog.py` loads sources only for the already-selected project root and returns stable source and item identities to the workflow.
 
+The Bash worker keeps one Python menu client open for the session, and the GTK window saves each request with its response. When Prompts is selected, the existing GTK process loads that selected root's source catalog and returns it with the menu choice. Back restores a saved menu directly; changing an earlier choice starts a worker with the already-discovered inventory list. This keeps navigation from repeating project discovery or starting a Python interpreter for every menu. Prompt and category edit data travels as packed records, preserving tabs and newlines in prompt text across the Bash/GTK boundary.
+
+The worker also keeps the serialized custom-prompt catalog in memory between menu requests and checks its file signature before reuse, so external changes are picked up while repeated menu reads avoid reopening and reloading an unchanged catalog. Prompt writes continue to use temporary files and atomic rename.
+
 ## Prerequisites
 
 | Component | Purpose |

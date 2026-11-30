@@ -34,6 +34,105 @@ def menu_client(arguments):
     return 0
 
 
+def menu_stream_client():
+    """Serve Bash menu calls through one long-lived Python process."""
+    buffer = bytearray()
+
+    def read_field():
+        while True:
+            separator = buffer.find(0)
+            if separator >= 0:
+                value = bytes(buffer[:separator])
+                del buffer[:separator + 1]
+                return value.decode('utf-8')
+            chunk = os.read(sys.stdin.fileno(), 65536)
+            if not chunk:
+                return None
+            buffer.extend(chunk)
+
+    output = sys.stdout.buffer
+    while True:
+        generation = read_field()
+        if generation is None:
+            return 0
+        try:
+            argument_count = int(read_field())
+            arguments = [read_field() for _ in range(argument_count)]
+            item_count = int(read_field())
+            items = [read_field() for _ in range(item_count)]
+            if any(value is None for value in arguments + items):
+                return 1
+            request = {'arguments': arguments, 'items': items,
+                       'generation': generation}
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.connect(os.environ['PICKER_SOCKET'])
+                stream = client.makefile('rwb')
+                stream.write((json.dumps(request) + '\n').encode())
+                stream.flush()
+                response = stream.readline()
+                if not response:
+                    status, value = 1, ''
+                else:
+                    reply = json.loads(response)
+                    status = 1 if reply.get('cancel') else 0
+                    value = '' if status else reply['value']
+        except (OSError, ValueError, KeyError, TypeError):
+            status, value = 1, ''
+        source_catalog_json = reply.get('source_catalog_json', '') if status == 0 else ''
+        source_catalog_diagnostics = reply.get('source_catalog_diagnostics', '') if status == 0 else ''
+        output.write(str(status).encode() + b'\0' + value.encode('utf-8') + b'\0' +
+                     source_catalog_json.encode('utf-8') + b'\0' +
+                     source_catalog_diagnostics.encode('utf-8') + b'\0')
+        output.flush()
+
+
+def append_prompt_edit_record_fields(values):
+    """Decode a packed set of raw edit records from the Bash worker."""
+    if len(values) != 19:
+        return None
+    try:
+        row, kind, prompt_id, category, name = values[:5]
+        return {
+            'row': int(row), 'kind': kind, 'id': prompt_id,
+            'category': category,
+            'name': clean_legacy_prompt_name(name),
+            'targets': values[5], 'target_source': values[6],
+            'references': values[7], 'reference_source': values[8],
+            'body': values[9], 'overridden': values[10] == 'Yes',
+            'default_category': values[11],
+            'default_name': clean_legacy_prompt_name(values[12]),
+            'default_targets': values[13], 'default_target_source': values[14],
+            'default_references': values[15],
+            'default_reference_source': values[16],
+            'default_body': values[17], 'position': int(values[18]),
+        }
+    except (ValueError, IndexError):
+        return None
+
+
+def decode_prompt_edit_records(records_text):
+    """Decode packed edit rows, retaining support for the original row format."""
+    if not records_text.startswith('v1:'):
+        return [record for record in
+                (decode_prompt_edit_record(line) for line in records_text.splitlines())
+                if record]
+    try:
+        fields = base64.b64decode(records_text[3:].encode('ascii'), validate=True).decode(
+            'utf-8').split('\0')
+    except (ValueError, UnicodeDecodeError):
+        return []
+    if fields and fields[-1] == '':
+        fields.pop()
+    if not fields or len(fields) % 19:
+        return []
+    records = []
+    for offset in range(0, len(fields), 19):
+        record = append_prompt_edit_record_fields(fields[offset:offset + 19])
+        if record:
+            records.append(record)
+    return records
+
+
 class History:
     """Menu stages and committed choices; later stages depend on earlier choices."""
     def __init__(self):
@@ -44,7 +143,9 @@ class History:
         if index < len(self.steps) and self.steps[index]['signature'] != signature:
             del self.steps[index:]
         if index == len(self.steps):
-            self.steps.append({'signature': signature, 'value': None})
+            self.steps.append({'signature': signature, 'request': request, 'value': None})
+        else:
+            self.steps[index]['request'] = request
         return self.steps[index]
 
     def choose(self, index, request, value):
@@ -269,6 +370,37 @@ def decode_category_edit_record(record):
         return None
 
 
+def decode_category_edit_records(records_text):
+    """Decode category controls from one packed block or legacy TSV rows."""
+    if not records_text.startswith('v1:'):
+        return [record for record in
+                (decode_category_edit_record(line) for line in records_text.splitlines())
+                if record]
+    try:
+        fields = base64.b64decode(records_text[3:].encode('ascii'), validate=True).decode(
+            'utf-8').split('\0')
+    except (ValueError, UnicodeDecodeError):
+        return []
+    if fields and fields[-1] == '':
+        fields.pop()
+    if not fields or len(fields) % 5:
+        return []
+    records = []
+    for offset in range(0, len(fields), 5):
+        try:
+            row, category, position, custom_count, builtin_count = fields[offset:offset + 5]
+            decoded = {
+                'row': int(row), 'category': category, 'position': int(position),
+                'custom_count': int(custom_count), 'builtin_count': int(builtin_count),
+            }
+            if (category and decoded['position'] > 0 and decoded['custom_count'] >= 0 and
+                    decoded['builtin_count'] >= 0):
+                records.append(decoded)
+        except ValueError:
+            continue
+    return records
+
+
 def clean_legacy_category_name(category):
     """Remove a legacy numeric display prefix before editing a category name."""
     if category.startswith('Custom — '):
@@ -425,7 +557,11 @@ def run_window(script):
             self.target = 0
             self.generation = 0
             self.pending = None
+            self.worker_current = -1
+            self.worker_request = None
             self.repeat_rewind = 0
+            self.inventory_roots64 = ''
+            self.queued_prompt_action = None
             self.prompt_action_rows = set()
             self.prompt_action_press = None
             self.category_action_records_by_row = {}
@@ -542,10 +678,16 @@ def run_window(script):
             self.generation += 1
             self.target = target
             self.requests = 0
+            self.worker_current = -1
+            self.worker_request = None
             self.pending = None
             environment = os.environ.copy()
             environment.update(PICKER_WORKER='1', PICKER_SOCKET=self.socket_path,
                                PICKER_GENERATION=str(self.generation))
+            if self.inventory_roots64:
+                environment['PICKER_CACHED_INVENTORIES64'] = self.inventory_roots64
+            else:
+                environment.pop('PICKER_CACHED_INVENTORIES64', None)
             self.process = subprocess.Popen(['bash', script], env=environment,
                                             start_new_session=True)
             generation, process = self.generation, self.process
@@ -592,9 +734,15 @@ def run_window(script):
             except (OSError, ValueError):
                 conn.close()
 
-        def reply(self, conn, value):
+        def reply(self, conn, value, include_source_catalog=False):
             try:
-                conn.sendall((json.dumps({'value': value}) + '\n').encode())
+                response = {'value': value}
+                if include_source_catalog and self.source_management_root:
+                    catalog = source_catalog.load_source_catalog(self.source_management_root)
+                    response['source_catalog_json'] = json.dumps(
+                        catalog.to_dict(), ensure_ascii=False, separators=(',', ':'))
+                    response['source_catalog_diagnostics'] = '\n'.join(catalog.diagnostics)
+                conn.sendall((json.dumps(response) + '\n').encode())
             except OSError:
                 pass
             conn.close()
@@ -648,8 +796,22 @@ def run_window(script):
                 else:
                     self.reply(conn, menu_reply_value(request, previous['value']))
                 return False
-            self.current = index
+            self.worker_current = index
+            self.worker_request = request
             self.pending = conn
+            if (self.queued_prompt_action and
+                    self.queued_prompt_action['index'] == index):
+                queued = self.queued_prompt_action
+                self.queued_prompt_action = None
+                if queued['signature'] == previous['signature']:
+                    self.repeat_rewind = 1
+                    self.pending = None
+                    self.reply(conn, queued['value'])
+                    return False
+            return self.display_menu(index, request, previous)
+
+        def display_menu(self, index, request, previous):
+            self.current = index
             self.request = request
             args = request['arguments']
             if '-multiline' in args:
@@ -662,8 +824,22 @@ def run_window(script):
             self.source_management_root = source_management_root(args)
             if self.source_management_root and self.title == 'Select File or Action:':
                 self.sources_button.show()
+                if not self.inventory_roots64:
+                    selected_inventory = os.fsencode(os.path.join(
+                        self.source_management_root, 'FILEPATH.md')) + b'\0'
+                    self.inventory_roots64 = base64.b64encode(
+                        selected_inventory).decode('ascii')
             else:
                 self.sources_button.hide()
+            if '-inventory-roots' in args:
+                roots_index = args.index('-inventory-roots') + 1
+                if roots_index < len(args):
+                    try:
+                        base64.b64decode(args[roots_index].encode('ascii'),
+                                         validate=True).decode('utf-8')
+                        self.inventory_roots64 = args[roots_index]
+                    except (ValueError, UnicodeDecodeError):
+                        pass
             if os.environ.get('PICKER_DEBUG'):
                 print('MENU', index, self.title, request['items'], file=sys.stderr, flush=True)
             self.by_index = '-format' in args and args[args.index('-format') + 1] == 'i'
@@ -683,12 +859,12 @@ def run_window(script):
             self.category_action_records_by_row = {}
             self.category_action_records = {}
             if '-prompt-edit-records' in args:
-                parsed_records = []
-                for record_line in args[args.index('-prompt-edit-records') + 1].splitlines():
-                    record = decode_prompt_edit_record(record_line)
-                    if (record and record['kind'] in ('custom', 'builtin') and record['id'] and
-                            0 <= record['row'] < len(request['items'])):
-                        parsed_records.append(record)
+                records_index = args.index('-prompt-edit-records') + 1
+                records_text = args[records_index] if records_index < len(args) else ''
+                parsed_records = [record for record in
+                                  decode_prompt_edit_records(records_text)
+                                  if (record['kind'] in ('custom', 'builtin') and record['id'] and
+                                      0 <= record['row'] < len(request['items']))]
                 row_counts = {}
                 identity_counts = {}
                 for record in parsed_records:
@@ -702,8 +878,9 @@ def run_window(script):
                         self.prompt_edit_records[key] = record
             parsed_categories = []
             if '-category-edit-records' in args:
-                for record_line in args[args.index('-category-edit-records') + 1].splitlines():
-                    record = decode_category_edit_record(record_line)
+                records_index = args.index('-category-edit-records') + 1
+                records_text = args[records_index] if records_index < len(args) else ''
+                for record in decode_category_edit_records(records_text):
                     if (record and 0 <= record['row'] < len(request['items']) and
                             record['position'] <= len(request['items'])):
                         parsed_categories.append(record)
@@ -1047,6 +1224,14 @@ def run_window(script):
         def reply_prompt_menu_action(self, value):
             if not self.pending:
                 return
+            if self.current < self.worker_current:
+                step = self.history.prepare(self.current, self.request)
+                self.queued_prompt_action = {
+                    'index': self.current, 'signature': step['signature'],
+                    'value': value,
+                }
+                self.start_worker(self.current)
+                return
             self.repeat_rewind = 1
             conn, self.pending = self.pending, None
             self.reply(conn, value)
@@ -1337,6 +1522,7 @@ def run_window(script):
             hint.set_line_wrap(True)
             content.pack_start(hint, False, False, 0)
             records_by_identity = {}
+            sources_changed = False
 
             def populate(preferred=None):
                 model.clear()
@@ -1384,6 +1570,7 @@ def run_window(script):
                 response = dialog.run()
                 if response == Gtk.ResponseType.APPLY:
                     if self.source_form_dialog(root):
+                        sources_changed = True
                         try:
                             refresh()
                         except (OSError, ValueError) as error:
@@ -1394,6 +1581,7 @@ def run_window(script):
                     record = selected_record()
                     if record and record.get('editable'):
                         if self.source_form_dialog(root, record):
+                            sources_changed = True
                             try:
                                 refresh(record.get('identity'))
                             except (OSError, ValueError) as error:
@@ -1418,12 +1606,15 @@ def run_window(script):
                     if confirmed:
                         try:
                             source_catalog.remove_manifest_source(root, record['id'])
+                            sources_changed = True
                             refresh()
                         except (OSError, ValueError) as error:
                             self.source_management_message(str(error))
                     continue
                 break
             dialog.destroy()
+            if sources_changed and self.current < self.worker_current:
+                self.start_worker(self.current)
 
         def update_selection_summary(self):
             if not getattr(self, 'multi', False):
@@ -1467,18 +1658,14 @@ def run_window(script):
                     self.selection_label.set_text(self.selection_label.get_text() + ' — ' + error)
                     return
                 value = self.multi_selection.values()
-                self.history.choose(self.current, self.request,
-                                    (value if self.choice_item_ids is not None else
-                                     sorted(self.multi_selection.selected)))
-                conn, self.pending = self.pending, None
-                self.reply(conn, '\n'.join(value))
+                stored_value = (value if self.choice_item_ids is not None else
+                                sorted(self.multi_selection.selected))
+                self.commit_choice(stored_value, '\n'.join(value))
                 return
             value = self.selected_value()
             if value is None:
                 return
-            self.history.choose(self.current, self.request, value)
-            conn, self.pending = self.pending, None
-            self.reply(conn, value)
+            self.commit_choice(value, value)
 
         def accept_single(self):
             """Commit a non-file action row in a mixed multi-select menu."""
@@ -1487,13 +1674,37 @@ def run_window(script):
             value = self.selected_value()
             if value is None:
                 return
-            self.history.choose(self.current, self.request, value)
+            self.commit_choice(value, value)
+
+        def commit_choice(self, stored_value, reply_value):
+            index = self.current
+            previous = self.history.prepare(index, self.request)['value']
+            self.history.choose(index, self.request, stored_value)
+            if index < self.worker_current:
+                if previous == stored_value:
+                    next_index = index + 1
+                    if next_index < len(self.history.steps):
+                        next_step = self.history.steps[next_index]
+                        self.display_menu(next_index, next_step['request'], next_step)
+                    else:
+                        self.start_worker(next_index)
+                else:
+                    self.start_worker(index + 1)
+                return
+            if index != self.worker_current or not self.pending:
+                return
             conn, self.pending = self.pending, None
-            self.reply(conn, value)
+            include_catalog = (self.title == 'Select File or Action:' and
+                               reply_value == '1. Prompts' and
+                               self.source_management_root is not None)
+            self.reply(conn, reply_value, include_source_catalog=include_catalog)
 
         def back(self):
             if self.pending and self.current > 0:
-                self.start_worker(self.current - 1)
+                index = self.current - 1
+                if index < len(self.history.steps):
+                    step = self.history.steps[index]
+                    self.display_menu(index, step['request'], step)
 
         def forward(self):
             if not self.pending or self.title == 'Generate prompt:':
@@ -1608,6 +1819,8 @@ def run_window(script):
 
 
 if __name__ == '__main__':
-    if sys.argv[1] == '--menu':
+    if len(sys.argv) > 1 and sys.argv[1] == '--menu-stream':
+        sys.exit(menu_stream_client())
+    if len(sys.argv) > 1 and sys.argv[1] == '--menu':
         sys.exit(menu_client(sys.argv[2:]))
     run_window(sys.argv[1])
