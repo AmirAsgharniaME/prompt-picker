@@ -1667,6 +1667,8 @@ def run_window(script):
             body_panes.set_wide_handle(True)
             body_panes.set_hexpand(True)
             body_panes.set_vexpand(True)
+            placement_bar = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             body_view = Gtk.TextView()
             body_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
             body_view.get_buffer().set_text(record['body'])
@@ -1688,8 +1690,10 @@ def run_window(script):
                 selector.set_active(placement_options.index(saved_value))
                 row.pack_start(selector, False, False, 0)
                 status = Gtk.Label(xalign=0)
+                status.set_line_wrap(True)
+                status.set_max_width_chars(16)
                 row.pack_start(status, False, False, 0)
-                body_column.pack_start(row, False, False, 0)
+                placement_bar.pack_start(row, False, False, 0)
                 placement_controls[key] = (selector, status, token)
 
             add_placement_control(
@@ -1719,10 +1723,11 @@ def run_window(script):
             preview_column.pack_start(preview_scroller, True, True, 0)
             body_panes.pack1(body_column, True, False)
             body_panes.pack2(preview_column, True, False)
-            grid.attach(body_panes, 0, 11, 2, 1)
+            grid.attach(placement_bar, 0, 11, 2, 1)
+            grid.attach(body_panes, 0, 12, 2, 1)
 
             order_combo, order_position = attach_prompt_order_controls(
-                grid, Gtk, record.get('position', 1), row=12)
+                grid, Gtk, record.get('position', 1), row=13)
 
             def refresh_edit_preview(*_args):
                 context = {
