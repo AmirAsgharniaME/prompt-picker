@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, call
 
 import source_catalog
+import prompt_assembly
 
 path = Path(__file__).resolve().parents[1] / 'picker_ui.py'
 spec = importlib.util.spec_from_file_location('picker_ui', path)
@@ -64,6 +65,67 @@ class PromptDeletePayloadTests(unittest.TestCase):
         self.assertIn('Edited AGENTS', message)
         self.assertIn('permanently', message)
         self.assertEqual(button, 'Delete')
+
+
+class PromptAssemblyTests(unittest.TestCase):
+    def test_shared_assembly_replaces_all_tokens_then_appends_target_context(self):
+        body = 'Review {{TASK}} and {{TASK}}.'
+        context = 'Editable targets (process according to the prompt body):\n\n- File: `a.py`'
+        expected = ('Review investigate and investigate.\n\n' + context)
+        self.assertEqual(prompt_assembly.assemble_prompt(
+            body, context, False, True, 'Describe the task:', '{{TASK}}', 'investigate'),
+            expected)
+
+    def test_missing_token_fallback_precedes_appended_context(self):
+        result = prompt_assembly.assemble_prompt(
+            'Review this project.', 'Read-only references:\n\n- File: `notes.md`',
+            False, True, 'Task details', '{{MISSING}}', 'Check the failing test.')
+        self.assertEqual(result, (
+            'Review this project.\n\n## Task details\nCheck the failing test.\n\n'
+            'Read-only references:\n\n- File: `notes.md`'))
+
+    def test_placeholder_warning_only_applies_to_enabled_input_without_a_token(self):
+        self.assertTrue(prompt_assembly.needs_placeholder_warning(
+            'Review this change.', True, '{{TASK}}'))
+        self.assertFalse(prompt_assembly.needs_placeholder_warning(
+            'Review {{TASK}}.', True, '{{TASK}}'))
+        self.assertFalse(prompt_assembly.needs_placeholder_warning(
+            'Review this change.', False, '{{TASK}}'))
+
+    def test_preview_uses_shared_assembly_and_displays_configured_samples(self):
+        body = 'Apply this request: {{TASK}}'
+        context = {
+            'targets': 'Yes', 'target_source': 'FILEPATH.md',
+            'references': 'Yes', 'reference_source': 'FILEPATH.md',
+            'requires_user_input': 'Yes', 'input_prompt_label': 'Task notes:',
+            'input_placeholder': '{{TASK}}',
+        }
+        guidance, preview = prompt_assembly.sample_assembly(body, context)
+        sample_context = (
+            'Editable targets (process according to the prompt body):\n\n'
+            '- Source: `FILEPATH.md`\n  File: `<sample-target-file.ext>`\n\n'
+            'Read-only references (do not modify):\n\n'
+            '- Source: `FILEPATH.md`\n  File: `<sample-reference.md>`')
+        self.assertEqual(preview, prompt_assembly.assemble_prompt(
+            body, sample_context, False, True, 'Task notes:', '{{TASK}}',
+            '<sample user input text>'))
+        self.assertIn('Target files: Active', guidance)
+        self.assertIn('Reference files: Active', guidance)
+        self.assertIn("'{{TASK}}'", guidance)
+        self.assertIn('<sample-target-file.ext>', preview)
+        self.assertIn('<sample-reference.md>', preview)
+
+    def test_cli_assembly_used_by_shell_returns_the_shared_result(self):
+        fields = ('Review {{TASK}}.', 'Editable targets:\n\n- File: `a.py`',
+                  'No', 'Yes', 'Task notes:', '{{TASK}}', 'Check the fix.')
+        helper = Path(__file__).resolve().parents[1] / 'prompt_assembly.py'
+        process = subprocess.run(
+            ['python3', str(helper), '--assemble'],
+            input='\0'.join(fields).encode() + b'\0', capture_output=True, check=True)
+        self.assertEqual(base64.b64decode(process.stdout).decode(),
+                         prompt_assembly.assemble_prompt(
+                             fields[0], fields[1], fields[2] == 'Yes',
+                             fields[3] == 'Yes', fields[4], fields[5], fields[6]))
 
 
 class CategoryActionUITests(unittest.TestCase):
@@ -408,6 +470,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
             script_copy.write_text(self.script.read_text())
             (tool_dir / 'picker_ui.py').write_text(self.ui_script.read_text())
             (tool_dir / 'source_catalog.py').write_text(self.catalog_script.read_text())
+            (tool_dir / 'prompt_assembly.py').write_text(
+                self.script.with_name('prompt_assembly.py').read_text())
             server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             socket_path = str(root / 'menu.sock')
             server.bind(socket_path)
@@ -867,6 +931,20 @@ class PromptDeleteFlowTests(unittest.TestCase):
             item for item in requests if self.menu_title(item) == 'Select Category:'))
         self.assertIn('2. AGENTS.md', category_choices)
         self.assertEqual(len(category_choices), len(set(category_choices)))
+        titles = [self.menu_title(item) for item in requests]
+        body_index = titles.index('Prompt Body:')
+        self.assertLess(titles.index('Has Targets?:'), body_index)
+        self.assertLess(titles.index('Has References?:'), body_index)
+        self.assertLess(titles.index('Requires custom text input at runtime? (Yes / No)'),
+                        body_index)
+        self.assertGreater(titles.index('Order in Category:'), body_index)
+        body_request = requests[body_index]
+        self.assertEqual(picker.prompt_body_context(body_request['arguments']), {
+            'targets': 'Yes', 'target_source': 'Both',
+            'references': 'Yes', 'reference_source': 'FILEPATH.md',
+            'requires_user_input': 'No', 'input_prompt_label': 'Enter your input:',
+            'input_placeholder': '{{USER_INPUT}}',
+        })
         self.assertEqual(
             [self.menu_title(item) for item in requests if '-multiline' in item['arguments']],
             ['Prompt Body:'])
@@ -930,6 +1008,38 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(loaded['requires_user_input'], 'Yes')
         self.assertEqual(loaded['input_prompt_label'], 'Enter your input:')
         self.assertEqual(loaded['input_placeholder'], '{{USER_INPUT}}')
+
+    def test_add_prompt_persists_structure_input_body_and_order_after_preview_step(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        requests, process = self.run_add_prompt(
+            config.name, placement='New Category', category='Complete Prompt',
+            name='Review Change', body='Review {{DETAILS}}.', targets='Yes',
+            target_source='Both', references='Yes',
+            reference_source='Theory_Guide_Sections.md', order_mode='Last',
+            requires_user_input='Yes', input_prompt_label='Change details:',
+            input_placeholder='{{DETAILS}}')
+        self.assertEqual(process.stdout, '')
+        titles = [self.menu_title(item) for item in requests]
+        expected_steps = (
+            'Category Name:', 'Prompt Name:', 'Has Targets?:', 'Target Source:',
+            'Has References?:', 'Reference Source:',
+            'Requires custom text input at runtime? (Yes / No)',
+            'Input Dialog Title / Prompt Label:', 'Input Placeholder Token:',
+            'Prompt Body:', 'Order in Category:',
+        )
+        step_positions = [titles.index(step) for step in expected_steps]
+        self.assertEqual(step_positions, sorted(step_positions))
+        database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
+        fields = database.read_text().strip().split('\t')
+        self.assertEqual((fields[3], fields[4], fields[5], fields[6], fields[8]),
+                         ('Yes', 'Both', 'Yes', 'Theory_Guide_Sections.md', 'Yes'))
+        self.assertEqual(base64.b64decode(fields[2]).decode(), 'Review Change')
+        self.assertEqual(base64.b64decode(fields[7]).decode(), 'Review {{DETAILS}}.')
+        self.assertEqual(base64.b64decode(fields[9]).decode(), 'Change details:')
+        self.assertEqual(base64.b64decode(fields[10]).decode(), '{{DETAILS}}')
+        order_rows = (Path(config.name) / 'prompt-picker' / 'prompt-order.tsv').read_text()
+        self.assertIn('\tcustom\t', order_rows)
 
     def test_add_prompt_order_first_last_and_position_preserve_other_categories(self):
         changes = (
@@ -1666,6 +1776,7 @@ class TheoryTargetFlowTests(unittest.TestCase):
             shutil.copyfile(script, tool / 'prompt_picker.sh')
             shutil.copyfile(script.with_name('picker_ui.py'), tool / 'picker_ui.py')
             shutil.copyfile(script.with_name('source_catalog.py'), tool / 'source_catalog.py')
+            shutil.copyfile(script.with_name('prompt_assembly.py'), tool / 'prompt_assembly.py')
             clipboard = bindir / 'xclip'
             clipboard.write_text('#!/bin/sh\ncat >/dev/null\n')
             clipboard.chmod(0o755)
@@ -1895,6 +2006,7 @@ class PromptOutputTests(unittest.TestCase):
             shutil.copyfile(self.script, script_copy)
             shutil.copyfile(self.script.with_name('picker_ui.py'), root / 'picker_ui.py')
             shutil.copyfile(self.catalog_script, root / 'source_catalog.py')
+            shutil.copyfile(self.script.with_name('prompt_assembly.py'), root / 'prompt_assembly.py')
             bindir = root / 'bin'
             bindir.mkdir()
             clipboard = bindir / 'xclip'
@@ -2102,6 +2214,7 @@ class SyncFlowTests(unittest.TestCase):
             shutil.copyfile(self.script, root / 'prompt_picker.sh')
             shutil.copyfile(self.script.with_name('picker_ui.py'), root / 'picker_ui.py')
             shutil.copyfile(self.script.with_name('source_catalog.py'), root / 'source_catalog.py')
+            shutil.copyfile(self.script.with_name('prompt_assembly.py'), root / 'prompt_assembly.py')
             bindir = root / 'bin'
             bindir.mkdir()
             notify_log = root / 'notify.log'
@@ -2428,6 +2541,7 @@ class SavedPromptRootSourceTests(unittest.TestCase):
             shutil.copyfile(self.script, root / 'prompt_picker.sh')
             shutil.copyfile(self.script.with_name('picker_ui.py'), root / 'picker_ui.py')
             shutil.copyfile(self.script.with_name('source_catalog.py'), root / 'source_catalog.py')
+            shutil.copyfile(self.script.with_name('prompt_assembly.py'), root / 'prompt_assembly.py')
             prefix = self.script.read_text(encoding='utf-8').split(
                 '\nif [[ -z "$FILE_PATH" ]]; then\n', 1)[0]
             suffix = (
@@ -2541,6 +2655,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             shutil.copyfile(self.script, root / 'prompt_picker.sh')
             shutil.copyfile(self.script.with_name('picker_ui.py'), root / 'picker_ui.py')
             shutil.copyfile(self.script.with_name('source_catalog.py'), root / 'source_catalog.py')
+            shutil.copyfile(self.script.with_name('prompt_assembly.py'), root / 'prompt_assembly.py')
             config = root / 'config' / 'prompt-picker'
             config.mkdir(parents=True)
             record = '\t'.join((

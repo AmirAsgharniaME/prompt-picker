@@ -786,6 +786,7 @@ class RootDiscoveryTests(unittest.TestCase):
         shutil.copyfile(self.script, tool / 'prompt_picker.sh')
         shutil.copyfile(self.ui, tool / 'picker_ui.py')
         shutil.copyfile(self.catalog, tool / 'source_catalog.py')
+        shutil.copyfile(self.ui.with_name('prompt_assembly.py'), tool / 'prompt_assembly.py')
 
         real_python = Path(sys.executable)
         python_stub = bindir / 'python3'

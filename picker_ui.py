@@ -14,9 +14,10 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import source_catalog
+import prompt_assembly
 
-DEFAULT_INPUT_PROMPT_LABEL = 'Enter your input:'
-DEFAULT_INPUT_PLACEHOLDER = '{{USER_INPUT}}'
+DEFAULT_INPUT_PROMPT_LABEL = prompt_assembly.DEFAULT_INPUT_PROMPT_LABEL
+DEFAULT_INPUT_PLACEHOLDER = prompt_assembly.DEFAULT_INPUT_PLACEHOLDER
 
 
 def menu_client(arguments):
@@ -190,6 +191,26 @@ def is_prompt_body_request(arguments):
         return False
     prompt_index = arguments.index('-p') + 1 if '-p' in arguments else len(arguments)
     return prompt_index < len(arguments) and arguments[prompt_index] == 'Prompt Body:'
+
+
+def prompt_body_context(arguments):
+    """Decode optional target/reference/input settings attached to a body request."""
+    if '-prompt-body-context' not in arguments:
+        return None
+    index = arguments.index('-prompt-body-context') + 1
+    values = arguments[index:index + 7]
+    if len(values) != 7:
+        return None
+    targets, target_source, references, reference_source, requires_input, label, token = values
+    if (targets not in ('Yes', 'No') or references not in ('Yes', 'No') or
+            requires_input not in ('Yes', 'No')):
+        return None
+    return {
+        'targets': targets, 'target_source': target_source,
+        'references': references, 'reference_source': reference_source,
+        'requires_user_input': requires_input,
+        'input_prompt_label': label, 'input_placeholder': token,
+    }
 
 
 def is_runtime_input_request(arguments):
@@ -797,22 +818,83 @@ def run_window(script):
             conn.close()
 
         def receive_prompt_body(self, previous_value=None, prompt_label='Prompt Body:',
-                                runtime_input=False):
-            dialog = Gtk.Dialog(title=prompt_label.rstrip(':'),
-                                transient_for=self, flags=Gtk.DialogFlags.MODAL)
-            dialog.set_default_size(1000, 700)
+                                runtime_input=False, preview_context=None):
+            has_preview = preview_context is not None
+            dialog = Gtk.Dialog(
+                title='Compose Prompt Body' if has_preview else prompt_label.rstrip(':'),
+                transient_for=self, flags=Gtk.DialogFlags.MODAL)
+            dialog.set_default_size(1180 if has_preview else 1000, 720)
             dialog.set_resizable(True)
             dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
             dialog.add_button('OK', Gtk.ResponseType.OK)
             content = dialog.get_content_area()
             content.set_border_width(12)
+            content.set_spacing(8)
             if runtime_input:
                 content.pack_start(Gtk.Label(label=prompt_label, xalign=0), False, False, 0)
-            view = Gtk.TextView()
-            view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-            view.set_vexpand(True)
-            view.set_hexpand(True)
-            view.get_buffer().set_text(previous_value or '')
+
+            if has_preview:
+                guidance = Gtk.Label(xalign=0)
+                guidance.set_line_wrap(True)
+                guidance.set_selectable(True)
+                content.pack_start(guidance, False, False, 0)
+                panes = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+                panes.set_wide_handle(True)
+                panes.set_vexpand(True)
+                panes.set_hexpand(True)
+                content.pack_start(panes, True, True, 0)
+                body_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+                body_column.pack_start(Gtk.Label(label='Prompt Body', xalign=0),
+                                       False, False, 0)
+                view = Gtk.TextView()
+                view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+                view.set_vexpand(True)
+                view.set_hexpand(True)
+                view.get_buffer().set_text(previous_value or '')
+                body_scroller = Gtk.ScrolledWindow()
+                body_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+                body_scroller.add(view)
+                body_column.pack_start(body_scroller, True, True, 0)
+                preview_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+                preview_column.pack_start(Gtk.Label(label='Assembled Preview', xalign=0),
+                                          False, False, 0)
+                preview = Gtk.TextView()
+                preview.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+                preview.set_editable(False)
+                preview.set_cursor_visible(False)
+                preview.set_monospace(True)
+                preview.set_vexpand(True)
+                preview.set_hexpand(True)
+                preview_scroller = Gtk.ScrolledWindow()
+                preview_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+                preview_scroller.add(preview)
+                preview_column.pack_start(preview_scroller, True, True, 0)
+                panes.pack1(body_column, True, False)
+                panes.pack2(preview_column, True, False)
+
+                def refresh_preview(_buffer=None):
+                    buffer = view.get_buffer()
+                    body = buffer.get_text(buffer.get_start_iter(),
+                                           buffer.get_end_iter(), True)
+                    notes, assembled = prompt_assembly.sample_assembly(
+                        body, preview_context)
+                    guidance.set_text(notes)
+                    preview_buffer = preview.get_buffer()
+                    preview_buffer.set_text(assembled)
+
+                view.get_buffer().connect('changed', refresh_preview)
+                refresh_preview()
+            else:
+                view = Gtk.TextView()
+                view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+                view.set_vexpand(True)
+                view.set_hexpand(True)
+                view.get_buffer().set_text(previous_value or '')
+                scroller = Gtk.ScrolledWindow()
+                scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+                scroller.add(view)
+                content.add(scroller)
+
             def confirm_multiline_on_ctrl_enter(_view, event):
                 if (event.state & Gdk.ModifierType.CONTROL_MASK and
                         event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter)):
@@ -821,15 +903,23 @@ def run_window(script):
                 return False
 
             view.connect('key-press-event', confirm_multiline_on_ctrl_enter)
-            scroller = Gtk.ScrolledWindow()
-            scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-            scroller.add(view)
-            content.add(scroller)
+            if has_preview:
+                preview.connect('key-press-event', confirm_multiline_on_ctrl_enter)
             dialog.show_all()
-            response = dialog.run()
-            if response == Gtk.ResponseType.OK:
+            while True:
+                response = dialog.run()
+                if response != Gtk.ResponseType.OK:
+                    break
                 buffer = view.get_buffer()
                 value = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+                token = (preview_context or {}).get('input_placeholder') or DEFAULT_INPUT_PLACEHOLDER
+                if (has_preview and prompt_assembly.needs_placeholder_warning(
+                        value, preview_context.get('requires_user_input') == 'Yes', token) and
+                        not self.confirm_missing_placeholder(
+                            token, preview_context.get('input_prompt_label') or
+                            DEFAULT_INPUT_PROMPT_LABEL)):
+                    continue
+                break
             dialog.destroy()
             if response != Gtk.ResponseType.OK:
                 if runtime_input:
@@ -845,6 +935,19 @@ def run_window(script):
             else:
                 self.commit_choice(value, value)
             return False
+
+        def confirm_missing_placeholder(self, token, label):
+            warning = Gtk.MessageDialog(
+                transient_for=self, flags=Gtk.DialogFlags.MODAL,
+                message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.NONE,
+                text=(f'The placeholder {token!r} is missing from the prompt body. '
+                      f'Runtime text will be appended under “{label}”. Continue?'))
+            warning.add_button('Edit Body', Gtk.ResponseType.CANCEL)
+            warning.add_button('Continue', Gtk.ResponseType.OK)
+            warning.set_default_response(Gtk.ResponseType.CANCEL)
+            response = warning.run()
+            warning.destroy()
+            return response == Gtk.ResponseType.OK
 
         def receive_menu(self, conn, request):
             if self.closing or request['generation'] != str(self.generation):
@@ -891,7 +994,8 @@ def run_window(script):
                         previous.get('value'), self.title, runtime_input=True)
                 if is_prompt_body_request(args):
                     self.title = 'Prompt Body:'
-                    return self.receive_prompt_body(previous.get('value'))
+                    return self.receive_prompt_body(
+                        previous.get('value'), preview_context=prompt_body_context(args))
                 else:
                     self.close_window()
                     return False
@@ -1315,7 +1419,7 @@ def run_window(script):
             prompt_name = clean_legacy_prompt_name(record['name'])
             dialog = Gtk.Dialog(title=f"Edit Prompt: {prompt_name}",
                                 transient_for=self, flags=Gtk.DialogFlags.MODAL)
-            dialog.set_default_size(900, 760)
+            dialog.set_default_size(1180, 900)
             dialog.set_resizable(True)
             dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
             if record['kind'] == 'builtin' and record['overridden']:
@@ -1395,21 +1499,78 @@ def run_window(script):
                 lambda check: (input_label_entry.set_sensitive(check.get_active()),
                                input_placeholder_entry.set_sensitive(check.get_active())))
 
-            order_combo, order_position = attach_prompt_order_controls(
-                grid, Gtk, record.get('position', 1), row=7)
+            preview_guidance = Gtk.Label(xalign=0)
+            preview_guidance.set_line_wrap(True)
+            preview_guidance.set_selectable(True)
+            grid.attach(preview_guidance, 0, 7, 2, 1)
 
-            grid.attach(Gtk.Label(label='Prompt Body:', xalign=0, valign=Gtk.Align.START),
-                        0, 8, 1, 1)
+            body_panes = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+            body_panes.set_wide_handle(True)
+            body_panes.set_hexpand(True)
+            body_panes.set_vexpand(True)
             body_view = Gtk.TextView()
             body_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
             body_view.get_buffer().set_text(record['body'])
             body_scroller = Gtk.ScrolledWindow()
             body_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-            body_scroller.set_size_request(-1, 340)
-            body_scroller.set_hexpand(True)
-            body_scroller.set_vexpand(True)
             body_scroller.add(body_view)
-            grid.attach(body_scroller, 1, 8, 1, 1)
+            body_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+            body_column.pack_start(Gtk.Label(label='Prompt Body', xalign=0), False, False, 0)
+            body_column.pack_start(body_scroller, True, True, 0)
+            preview_view = Gtk.TextView()
+            preview_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+            preview_view.set_editable(False)
+            preview_view.set_cursor_visible(False)
+            preview_view.set_monospace(True)
+            preview_scroller = Gtk.ScrolledWindow()
+            preview_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+            preview_scroller.add(preview_view)
+            preview_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+            preview_column.pack_start(Gtk.Label(label='Assembled Preview', xalign=0),
+                                      False, False, 0)
+            preview_column.pack_start(preview_scroller, True, True, 0)
+            body_panes.pack1(body_column, True, False)
+            body_panes.pack2(preview_column, True, False)
+            grid.attach(body_panes, 0, 8, 2, 1)
+
+            order_combo, order_position = attach_prompt_order_controls(
+                grid, Gtk, record.get('position', 1), row=9)
+
+            def refresh_edit_preview(*_args):
+                context = {
+                    'targets': 'Yes' if targets_check.get_active() else 'No',
+                    'target_source': (target_source.get_active_text()
+                                      if targets_check.get_active() else '-'),
+                    'references': 'Yes' if references_check.get_active() else 'No',
+                    'reference_source': (reference_source.get_active_text()
+                                        if references_check.get_active() else '-'),
+                    'requires_user_input': 'Yes' if input_required.get_active() else 'No',
+                    'input_prompt_label': input_label_entry.get_text(),
+                    'input_placeholder': input_placeholder_entry.get_text(),
+                }
+                body_buffer = body_view.get_buffer()
+                body_text = body_buffer.get_text(
+                    body_buffer.get_start_iter(), body_buffer.get_end_iter(), True)
+                guidance_text, assembled_text = prompt_assembly.sample_assembly(
+                    body_text, context)
+                preview_guidance.set_text(guidance_text)
+                preview_view.get_buffer().set_text(assembled_text)
+
+            body_view.get_buffer().connect('changed', refresh_edit_preview)
+            def confirm_edit_on_ctrl_enter(_view, event):
+                if (event.state & Gdk.ModifierType.CONTROL_MASK and
+                        event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter)):
+                    dialog.response(Gtk.ResponseType.OK)
+                    return True
+                return False
+
+            body_view.connect('key-press-event', confirm_edit_on_ctrl_enter)
+            preview_view.connect('key-press-event', confirm_edit_on_ctrl_enter)
+            for widget in (targets_check, target_source, references_check,
+                           reference_source, input_required, input_label_entry,
+                           input_placeholder_entry):
+                widget.connect('changed' if isinstance(widget, (Gtk.ComboBox, Gtk.Entry))
+                               else 'toggled', refresh_edit_preview)
 
             error_label = Gtk.Label(xalign=0)
             error_label.set_line_wrap(True)
@@ -1419,6 +1580,7 @@ def run_window(script):
             order_position.set_sensitive(order_combo.get_active_text() == 'Position')
             target_source.set_sensitive(targets_check.get_active())
             reference_source.set_sensitive(references_check.get_active())
+            refresh_edit_preview()
             while True:
                 response = dialog.run()
                 if response == Gtk.ResponseType.APPLY:
@@ -1455,6 +1617,11 @@ def run_window(script):
                                      DEFAULT_INPUT_PROMPT_LABEL)
                 input_placeholder_value = (input_placeholder_entry.get_text() or
                                            DEFAULT_INPUT_PLACEHOLDER)
+                if (prompt_assembly.needs_placeholder_warning(
+                        body_value, input_required.get_active(), input_placeholder_value) and
+                        not self.confirm_missing_placeholder(
+                            input_placeholder_value, input_label_value)):
+                    continue
                 reset_to_default = (reset_selected and
                                     name_value == record['default_name'] and
                                     category_value == record['default_category'] and

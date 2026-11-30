@@ -2929,13 +2929,6 @@ print(base64.b64encode(json.dumps(items, ensure_ascii=False).encode("utf-8")).de
     esac
     name=$(rofi -dmenu -i -p "Prompt Name:" -matching normal </dev/null) || return 0
     [[ -n "$(trim_input "$name")" && "$name" != *$'\n'* ]] || { report_prompt_error "Prompt Name is required and must be one line."; return 0; }
-    body=$(rofi -dmenu -multiline -p "Prompt Body:" </dev/null && printf '\034') || return 0
-    [[ "$body" == *$'\034' ]] || return 0
-    body="${body%$'\034'}"
-    # The menu client adds one newline after its response.
-    [[ "$body" == *$'\n' ]] || return 0
-    body="${body%$'\n'}"
-    [[ -n "$(trim_input "$body")" ]] || { report_prompt_error "Prompt Body is required."; return 0; }
     has_targets=$(printf '%s\n' Yes No | rofi -dmenu -i -no-custom -p "Has Targets?:" -matching normal) || return 0
     case "$has_targets" in Yes|No) ;; *) return 0 ;; esac
     if [[ "$has_targets" == Yes ]]; then
@@ -2963,6 +2956,16 @@ print(base64.b64encode(json.dumps(items, ensure_ascii=False).encode("utf-8")).de
         report_prompt_error "Input prompt labels and placeholders must be single-line values."
         return 0
     }
+    body=$(rofi -dmenu -multiline -prompt-body-context \
+        "$has_targets" "$target_source" "$has_references" "$reference_source" \
+        "$requires_user_input" "$input_prompt_label" "$input_placeholder" \
+        -p "Prompt Body:" </dev/null && printf '\034') || return 0
+    [[ "$body" == *$'\034' ]] || return 0
+    body="${body%$'\034'}"
+    # The menu client adds one newline after its response.
+    [[ "$body" == *$'\n' ]] || return 0
+    body="${body%$'\n'}"
+    [[ -n "$(trim_input "$body")" ]] || { report_prompt_error "Prompt Body is required."; return 0; }
     collect_prompt_order_candidates "$category" || return 1
     prompt_count=${#PROMPT_ORDER_CANDIDATE_IDS[@]}
     order_mode=$(printf '%s\n' First Last Position | rofi -dmenu -i -no-custom \
@@ -3070,6 +3073,7 @@ run_prompt_with_settings() {
     local references="$5" reference_source="$6" body="$7" requires_user_input="${8:-No}"
     local input_prompt_label="${9:-$PROMPT_INPUT_LABEL_DEFAULT}"
     local input_placeholder="${10:-$PROMPT_INPUT_PLACEHOLDER_DEFAULT}" block="" user_input
+    local has_sections=No assembled64 assembled
     local target_files="" target_sections="" target_items=""
     local reference_files="" reference_sections="" reference_items=""
     if [[ "$targets" == Yes ]]; then
@@ -3087,9 +3091,7 @@ run_prompt_with_settings() {
         block+="$(make_sync_entities_block "Read-only references (do not modify):" \
             "$reference_files" "$reference_sections" "$reference_items" reference)"
     fi
-    if [[ -n "$target_sections$reference_sections" ]]; then
-        block+=$'\n\nWhen section ranges are selected, treat each section index as an index only. Use the exact heading, level, content file, anchor, and index row in the locator above; inspect or edit only the selected range, ending before the next heading of the same or higher level. When parent and nested sections overlap, respect the explicit boundaries and process the overlap only once.'
-    fi
+    [[ -n "$target_sections$reference_sections" ]] && has_sections=Yes
     if [[ "$requires_user_input" == Yes ]]; then
         user_input=$(rofi -dmenu -multiline -runtime-input -p "$input_prompt_label" </dev/null && printf '\034') || return 0
         [[ "$user_input" == *$'\034' ]] || return 0
@@ -3097,15 +3099,20 @@ run_prompt_with_settings() {
         [[ "$user_input" == *$'\n' ]] || return 0
         user_input="${user_input%$'\n'}"
         [[ -n "$input_placeholder" ]] || input_placeholder="$PROMPT_INPUT_PLACEHOLDER_DEFAULT"
-        if [[ "$body" == *"$input_placeholder"* ]]; then
-            body="${body//"$input_placeholder"/"$user_input"}"
-        elif [[ -n "$user_input" ]]; then
-            body+=$'\n\n## '"$input_prompt_label"$'\n'"$user_input"
-        fi
     fi
-    [[ -n "$block" ]] && body+=$'\n\n'"$block"
+    assembled64=$(printf '%s\0' "$body" "$block" "$has_sections" \
+        "$requires_user_input" "$input_prompt_label" "$input_placeholder" "$user_input" |
+        python3 "$SCRIPT_DIR/prompt_assembly.py" --assemble) || {
+        report_prompt_error "Could not assemble the selected prompt."
+        return 0
+    }
+    assembled=$(printf '%s' "$assembled64" | base64 -d && printf '\034') || {
+        report_prompt_error "Could not decode the assembled prompt."
+        return 0
+    }
+    assembled="${assembled%$'\034'}"
     local SELECTION_SUMMARY=""
-    copy_and_paste_prompt "$body" 1 0
+    copy_and_paste_prompt "$assembled" 1 0
 }
 
 run_saved_prompt() {
