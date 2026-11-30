@@ -164,6 +164,14 @@ def menu_reply_value(request, value):
     return value
 
 
+def is_prompt_body_request(arguments):
+    """Recognize the multiline request used to collect a saved prompt body."""
+    if '-multiline' not in arguments:
+        return False
+    prompt_index = arguments.index('-p') + 1 if '-p' in arguments else len(arguments)
+    return prompt_index < len(arguments) and arguments[prompt_index] == 'Prompt Body:'
+
+
 def choice_ids(request):
     """Read a validated stable identity for each menu row, when supplied."""
     arguments = request.get('arguments', [])
@@ -747,7 +755,7 @@ def run_window(script):
                 pass
             conn.close()
 
-        def receive_prompt_body(self, conn):
+        def receive_prompt_body(self, previous_value=None):
             dialog = Gtk.Dialog(title='Prompt Body',
                                 transient_for=self, flags=Gtk.DialogFlags.MODAL)
             dialog.set_default_size(1000, 700)
@@ -760,21 +768,21 @@ def run_window(script):
             view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
             view.set_vexpand(True)
             view.set_hexpand(True)
+            view.get_buffer().set_text(previous_value or '')
             scroller = Gtk.ScrolledWindow()
             scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
             scroller.add(view)
             content.add(scroller)
             dialog.show_all()
             response = dialog.run()
-            value = None
             if response == Gtk.ResponseType.OK:
                 buffer = view.get_buffer()
                 value = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
             dialog.destroy()
-            if value is None:
-                conn.close()
+            if response != Gtk.ResponseType.OK:
+                self.close_window()
             else:
-                self.reply(conn, value)
+                self.commit_choice(value, value)
             return False
 
         def receive_menu(self, conn, request):
@@ -815,11 +823,11 @@ def run_window(script):
             self.request = request
             args = request['arguments']
             if '-multiline' in args:
-                prompt_index = args.index('-p') + 1 if '-p' in args else len(args)
-                if prompt_index >= len(args) or args[prompt_index] != 'Prompt Body:':
-                    conn.close()
+                if not is_prompt_body_request(args):
+                    self.close_window()
                     return False
-                return self.receive_prompt_body(conn)
+                self.title = 'Prompt Body:'
+                return self.receive_prompt_body(previous.get('value'))
             self.title = args[args.index('-p') + 1] if '-p' in args else 'Select:'
             self.source_management_root = source_management_root(args)
             if self.source_management_root and self.title == 'Select File or Action:':

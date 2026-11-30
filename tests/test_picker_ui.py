@@ -207,6 +207,14 @@ class PromptNameAndOrderUITests(unittest.TestCase):
         ])
         row.show_all.assert_called_once_with()
 
+    def test_prompt_body_request_is_recognized_only_for_multiline_body_input(self):
+        self.assertTrue(picker.is_prompt_body_request(
+            ['-dmenu', '-multiline', '-p', 'Prompt Body:']))
+        self.assertFalse(picker.is_prompt_body_request(
+            ['-dmenu', '-p', 'Prompt Name:']))
+        self.assertFalse(picker.is_prompt_body_request(
+            ['-dmenu', '-multiline', '-p', 'Other input:']))
+
 
 class PromptLauncherPathTests(unittest.TestCase):
     def test_symlink_launcher_uses_its_repository_ui_and_shell_paths(self):
@@ -709,6 +717,58 @@ class PromptDeleteFlowTests(unittest.TestCase):
                        if self.menu_title(item) == 'Test Category:')
         self.assertIn('-prompt-actions', submenu['arguments'])
         self.assertEqual(submenu['items'], ['1. Named Prompt'])
+
+    def test_add_prompt_to_existing_category_saves_body_without_creating_category(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        db = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
+        db.parent.mkdir()
+        existing = self.custom_record(
+            'existing-1', 'Existing Review', 'Keep This Prompt', 'existing body')
+        db.write_text(existing + '\n')
+        body = 'Review the selected files.\nPreserve this second line and\tthis tab.'
+
+        def choose(request_data, _index):
+            title = self.menu_title(request_data)
+            if title == 'No file list found:':
+                return '1. Prompts'
+            if title == 'Prompts:':
+                return 'Add Prompt'
+            if title == 'Category Placement:':
+                return 'Existing Category'
+            if title == 'Select Category:':
+                self.assertIn('Existing Review', request_data['items'])
+                return 'Existing Review'
+            if title == 'Prompt Name:':
+                return 'Added Review Prompt'
+            if title == 'Prompt Body:':
+                self.assertIn('-multiline', request_data['arguments'])
+                return body
+            if title == 'Has Targets?:':
+                return 'No'
+            if title == 'Has References?:':
+                return 'No'
+            return None
+
+        requests, process = self.run_picker(config.name, choose)
+
+        self.assertEqual(process.stdout, '')
+        self.assertEqual(db.read_text().splitlines()[0], existing)
+        saved_records = [line.split('\t') for line in db.read_text().splitlines()]
+        self.assertEqual(len(saved_records), 2)
+        decoded = [
+            (base64.b64decode(record[1]).decode(),
+             base64.b64decode(record[2]).decode(),
+             base64.b64decode(record[7]).decode())
+            for record in saved_records
+        ]
+        self.assertCountEqual(decoded, [
+            ('Existing Review', 'Keep This Prompt', 'existing body'),
+            ('Existing Review', 'Added Review Prompt', body),
+        ])
+        self.assertEqual(
+            [self.menu_title(item) for item in requests if '-multiline' in item['arguments']],
+            ['Prompt Body:'])
 
     def test_custom_edit_replaces_only_the_record_with_its_stable_id(self):
         config = self.make_no_list_config()
