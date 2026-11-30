@@ -213,6 +213,7 @@ declare -A PROMPT_CATEGORY_CUSTOM_COUNTS=() PROMPT_CATEGORY_BUILTIN_COUNTS=()
 declare -a PROMPT_EDIT_RECORD_FIELDS=()
 PROMPT_INPUT_LABEL_DEFAULT="Enter your input:"
 PROMPT_INPUT_PLACEHOLDER_DEFAULT="{{USER_INPUT}}"
+PROMPT_INPUT_PLACEMENT_DEFAULT="bottom"
 
 make_delete_branch_message() {
     cat <<'PROMPT'
@@ -1555,7 +1556,7 @@ CUSTOM_PROMPT_CACHE_CONTENTS=""
 
 load_custom_prompts() {
     local id category64 name64 targets target_source references reference_source body64
-    local requires_user_input input_prompt_label64 input_placeholder64 extra category name
+    local requires_user_input input_prompt_label64 input_placeholder64 input_placement extra category name
     CUSTOM_IDS=(); CUSTOM_CATEGORIES=(); CUSTOM_NAMES=(); CUSTOM_RECORDS=()
     custom_prompt_storage || return 1
     [[ -f "$CUSTOM_PROMPT_DB" ]] || return 0
@@ -1570,7 +1571,7 @@ load_custom_prompts() {
         CUSTOM_PROMPT_CACHE_SIGNATURE="$signature"
     fi
     while IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
-        requires_user_input input_prompt_label64 input_placeholder64 extra; do
+        requires_user_input input_prompt_label64 input_placeholder64 input_placement extra; do
         if [[ -z "$body64" && -z "$extra" ]]; then
             body64="$reference_source"; reference_source="$references"; references="$target_source"
             target_source="$targets"; targets="$name64"; name64="$category64"; category64="SW1wb3J0ZWQ="
@@ -1578,8 +1579,10 @@ load_custom_prompts() {
         [[ -n "$requires_user_input" ]] || requires_user_input=No
         [[ -n "$input_prompt_label64" ]] || input_prompt_label64=$(printf '%s' "$PROMPT_INPUT_LABEL_DEFAULT" | base64 -w 0)
         [[ -n "$input_placeholder64" ]] || input_placeholder64=$(printf '%s' "$PROMPT_INPUT_PLACEHOLDER_DEFAULT" | base64 -w 0)
+        [[ -n "$input_placement" ]] || input_placement="$PROMPT_INPUT_PLACEMENT_DEFAULT"
         [[ -n "$id" && -n "$category64" && -n "$name64" && -n "$body64" && -z "$extra" &&
-            ( "$requires_user_input" == Yes || "$requires_user_input" == No ) ]] || {
+            ( "$requires_user_input" == Yes || "$requires_user_input" == No ) &&
+            ( "$input_placement" == bottom || "$input_placement" == top ) ]] || {
             report_prompt_error "Invalid saved prompt record."
             return 1
         }
@@ -1591,7 +1594,7 @@ load_custom_prompts() {
         }
         [[ -n "$category" && -n "$name" && "$category$name" != *$'\n'* ]] || { report_prompt_error "Invalid saved prompt name or category."; return 1; }
         CUSTOM_IDS+=("$id"); CUSTOM_CATEGORIES+=("$category"); CUSTOM_NAMES+=("$name")
-        CUSTOM_RECORDS+=("$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64")
+        CUSTOM_RECORDS+=("$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement")
     done <<< "$CUSTOM_PROMPT_CACHE_CONTENTS"
 }
 
@@ -1664,6 +1667,7 @@ builtin_prompt_definition() {
     PROMPT_DEF_REQUIRES_USER_INPUT=No
     PROMPT_DEF_INPUT_PROMPT_LABEL="$PROMPT_INPUT_LABEL_DEFAULT"
     PROMPT_DEF_INPUT_PLACEHOLDER="$PROMPT_INPUT_PLACEHOLDER_DEFAULT"
+    PROMPT_DEF_INPUT_PLACEMENT="$PROMPT_INPUT_PLACEMENT_DEFAULT"
 
     case "$prompt_id" in
         git.commit_changes_cfd) PROMPT_DEF_CATEGORY="$GIT_PROMPTS_ACTION"; PROMPT_DEF_NAME="$GIT_COMMIT_CFD_ACTION"; PROMPT_DEF_BODY=$(make_commit_changes_prompt) ;;
@@ -1734,11 +1738,12 @@ PROMPT
     PROMPT_DEF_DEFAULT_REQUIRES_USER_INPUT="$PROMPT_DEF_REQUIRES_USER_INPUT"
     PROMPT_DEF_DEFAULT_INPUT_PROMPT_LABEL="$PROMPT_DEF_INPUT_PROMPT_LABEL"
     PROMPT_DEF_DEFAULT_INPUT_PLACEHOLDER="$PROMPT_DEF_INPUT_PLACEHOLDER"
+    PROMPT_DEF_DEFAULT_INPUT_PLACEMENT="$PROMPT_DEF_INPUT_PLACEMENT"
 }
 
 load_builtin_prompt_overrides() {
     local id category64 name64 targets target_source references reference_source body64
-    local requires_user_input input_prompt_label64 input_placeholder64 extra
+    local requires_user_input input_prompt_label64 input_placeholder64 input_placement extra
     local default_input_label64 default_input_placeholder64
     local candidate known_id hidden_id duplicate temporary override_temp=""
     local -A known_builtin_ids=() hidden_ids=() active_ids=() override_ids=()
@@ -1806,7 +1811,7 @@ load_builtin_prompt_overrides() {
             report_prompt_error "Could not migrate legacy built-in overrides."; return 1;
         }
         while IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
-            requires_user_input input_prompt_label64 input_placeholder64 extra; do
+            requires_user_input input_prompt_label64 input_placeholder64 input_placement extra; do
             [[ -n "$id" && -n "$category64" && -n "$name64" && -n "$body64" && -z "$extra" &&
                 -n "${known_builtin_ids[$id]+x}" ]] || {
                 rm -f -- "$override_temp"; report_prompt_error "Invalid built-in prompt override record."; return 1;
@@ -1815,17 +1820,19 @@ load_builtin_prompt_overrides() {
             [[ -n "$requires_user_input" ]] || requires_user_input=No
             [[ -n "$input_prompt_label64" ]] || input_prompt_label64="$default_input_label64"
             [[ -n "$input_placeholder64" ]] || input_placeholder64="$default_input_placeholder64"
+            [[ -n "$input_placement" ]] || input_placement="$PROMPT_INPUT_PLACEMENT_DEFAULT"
             [[ "$requires_user_input" == Yes || "$requires_user_input" == No ]] &&
+                [[ "$input_placement" == bottom || "$input_placement" == top ]] &&
                 printf '%s' "$input_prompt_label64" | base64 -d >/dev/null 2>&1 &&
                 printf '%s' "$input_placeholder64" | base64 -d >/dev/null 2>&1 || {
                 rm -f -- "$override_temp"
                 report_prompt_error "Invalid built-in prompt input metadata."
                 return 1
             }
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
                 "$id" "$category64" "$name64" "$targets" "$target_source" \
                 "$references" "$reference_source" "$body64" "$requires_user_input" \
-                "$input_prompt_label64" "$input_placeholder64" >> "$override_temp" || {
+                "$input_prompt_label64" "$input_placeholder64" "$input_placement" >> "$override_temp" || {
                 rm -f -- "$override_temp"; report_prompt_error "Could not migrate built-in prompt overrides."; return 1;
             }
         done < "$BUILTIN_OVERRIDE_DB"
@@ -1853,13 +1860,15 @@ load_builtin_prompt_overrides() {
 
     if [[ -f "$BUILTIN_OVERRIDE_DB" ]]; then
         while IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
-            requires_user_input input_prompt_label64 input_placeholder64 extra; do
+            requires_user_input input_prompt_label64 input_placeholder64 input_placement extra; do
             [[ -n "$requires_user_input" ]] || requires_user_input=No
             [[ -n "$input_prompt_label64" ]] || input_prompt_label64="$default_input_label64"
             [[ -n "$input_placeholder64" ]] || input_placeholder64="$default_input_placeholder64"
+            [[ -n "$input_placement" ]] || input_placement="$PROMPT_INPUT_PLACEMENT_DEFAULT"
             [[ -n "$id" && -n "$category64" && -n "$name64" && -n "$body64" && -z "$extra" &&
                 -n "${active_ids[$id]+x}" &&
-                ( "$requires_user_input" == Yes || "$requires_user_input" == No ) ]] || {
+                ( "$requires_user_input" == Yes || "$requires_user_input" == No ) &&
+                ( "$input_placement" == bottom || "$input_placement" == top ) ]] || {
                 report_prompt_error "Invalid built-in prompt override record."
                 return 1
             }
@@ -1873,7 +1882,7 @@ load_builtin_prompt_overrides() {
                 return 1
             }
             BUILTIN_OVERRIDE_IDS+=("$id")
-            BUILTIN_OVERRIDE_RECORDS+=("$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64")
+            BUILTIN_OVERRIDE_RECORDS+=("$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement")
             BUILTIN_OVERRIDE_CATEGORIES+=("$(printf '%s' "$category64" | base64 -d 2>/dev/null)")
         done < "$BUILTIN_OVERRIDE_DB"
     fi
@@ -2029,7 +2038,7 @@ delete_prompt_record() {
 
 apply_builtin_prompt_override() {
     local prompt_id="$1" index id category64 name64 targets target_source references reference_source body64
-    local requires_user_input input_prompt_label64 input_placeholder64
+    local requires_user_input input_prompt_label64 input_placeholder64 input_placement
     local active_id active=0
     local default_category default_name default_targets default_target_source default_references default_reference_source default_body
     PROMPT_DEF_OVERRIDDEN=No
@@ -2040,6 +2049,7 @@ apply_builtin_prompt_override() {
     local default_requires_user_input="$PROMPT_DEF_DEFAULT_REQUIRES_USER_INPUT"
     local default_input_prompt_label="$PROMPT_DEF_DEFAULT_INPUT_PROMPT_LABEL"
     local default_input_placeholder="$PROMPT_DEF_DEFAULT_INPUT_PLACEHOLDER"
+    local default_input_placement="$PROMPT_DEF_DEFAULT_INPUT_PLACEMENT"
     for active_id in "${BUILTIN_ACTIVE_IDS[@]}"; do
         [[ "$active_id" == "$prompt_id" ]] && active=1 && break
     done
@@ -2048,7 +2058,7 @@ apply_builtin_prompt_override() {
         [[ "${BUILTIN_OVERRIDE_IDS[index]}" == "$prompt_id" ]] || continue
         IFS=$'\t' read -r id category64 name64 PROMPT_DEF_TARGETS PROMPT_DEF_TARGET_SOURCE \
             PROMPT_DEF_REFERENCES PROMPT_DEF_REFERENCE_SOURCE PROMPT_DEF_BODY \
-            requires_user_input input_prompt_label64 input_placeholder64 <<< "${BUILTIN_OVERRIDE_RECORDS[index]}"
+            requires_user_input input_prompt_label64 input_placeholder64 input_placement <<< "${BUILTIN_OVERRIDE_RECORDS[index]}"
         PROMPT_DEF_CATEGORY=$(printf '%s' "$category64" | base64 -d) || return 1
         # The old numeric prefixes were part of persisted override categories.
         # Carry an override that still names its built-in's old default along
@@ -2071,13 +2081,15 @@ apply_builtin_prompt_override() {
         PROMPT_DEF_REQUIRES_USER_INPUT="${requires_user_input:-No}"
         PROMPT_DEF_INPUT_PROMPT_LABEL=$(printf '%s' "${input_prompt_label64:-$(printf '%s' "$PROMPT_INPUT_LABEL_DEFAULT" | base64 -w 0)}" | base64 -d) || return 1
         PROMPT_DEF_INPUT_PLACEHOLDER=$(printf '%s' "${input_placeholder64:-$(printf '%s' "$PROMPT_INPUT_PLACEHOLDER_DEFAULT" | base64 -w 0)}" | base64 -d) || return 1
+        PROMPT_DEF_INPUT_PLACEMENT="${input_placement:-$PROMPT_INPUT_PLACEMENT_DEFAULT}"
         [[ "$PROMPT_DEF_CATEGORY" == "$default_category" && "$PROMPT_DEF_NAME" == "$default_name" &&
             "$PROMPT_DEF_TARGETS" == "$default_targets" && "$PROMPT_DEF_TARGET_SOURCE" == "$default_target_source" &&
             "$PROMPT_DEF_REFERENCES" == "$default_references" && "$PROMPT_DEF_REFERENCE_SOURCE" == "$default_reference_source" &&
             "$PROMPT_DEF_BODY" == "$default_body" &&
             "$PROMPT_DEF_REQUIRES_USER_INPUT" == "$default_requires_user_input" &&
             "$PROMPT_DEF_INPUT_PROMPT_LABEL" == "$default_input_prompt_label" &&
-            "$PROMPT_DEF_INPUT_PLACEHOLDER" == "$default_input_placeholder" ]] || PROMPT_DEF_OVERRIDDEN=Yes
+            "$PROMPT_DEF_INPUT_PLACEHOLDER" == "$default_input_placeholder" &&
+            "$PROMPT_DEF_INPUT_PLACEMENT" == "$default_input_placement" ]] || PROMPT_DEF_OVERRIDDEN=Yes
         return 0
     done
     return 0
@@ -2374,6 +2386,7 @@ save_prompt_edit() {
     local references="$7" reference_source="$8" body64="$9" disposition="${10}"
     local order_mode="${11}" order_position="${12}"
     local requires_user_input="${13:-No}" input_prompt_label64="${14:-}" input_placeholder64="${15:-}"
+    local input_placement="${16:-$PROMPT_INPUT_PLACEMENT_DEFAULT}"
     local category name body input_prompt_label input_placeholder record existing_id temporary lock_fd index
     category=$(printf '%s' "$category64" | base64 -d 2>/dev/null) || { report_prompt_error "Invalid prompt category encoding."; return 1; }
     name=$(printf '%s' "$name64" | base64 -d 2>/dev/null) || { report_prompt_error "Invalid prompt name encoding."; return 1; }
@@ -2407,6 +2420,10 @@ save_prompt_edit() {
         report_prompt_error "Invalid runtime input setting."
         return 1
     fi
+    [[ "$input_placement" == bottom || "$input_placement" == top ]] || {
+        report_prompt_error "Invalid runtime input fallback placement."
+        return 1
+    }
     [[ -n "$(trim_input "$category")" && -n "$(trim_input "$name")" && "$category$name" != *[[:cntrl:]]* ]] || {
         report_prompt_error "Prompt Name and Category must be non-empty single-line values."
         return 1
@@ -2442,7 +2459,7 @@ save_prompt_edit() {
             report_prompt_error "The custom prompt no longer exists."
             return 1
         }
-        record="$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"
+        record="$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"
         while IFS= read -r existing_record || [[ -n "$existing_record" ]]; do
             [[ -n "$existing_record" ]] || continue
             IFS=$'\t' read -r existing_id _ <<< "$existing_record"
@@ -2481,7 +2498,7 @@ save_prompt_edit() {
             }
         done
         if [[ "$disposition" == Save ]]; then
-            record="$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"
+            record="$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"
             printf '%s\n' "$record" >> "$temporary" || {
                 rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not write built-in prompt override."; return 1;
             }
@@ -2576,7 +2593,7 @@ list_prompt_categories() {
 rename_prompt_category() {
     local old_category="$1" new_category="$2" mode="$3" requested_position="$4"
     local index record id category64 name64 targets target_source references reference_source body64
-    local requires_user_input input_prompt_label64 input_placeholder64
+    local requires_user_input input_prompt_label64 input_placeholder64 input_placement
     local existing category existing_id line temporary lock_fd new_category64 encoded_body
     local existing_clean new_category_clean
     local custom_temp="" builtin_temp="" order_temp="" found=0 changed_id changed
@@ -2622,13 +2639,13 @@ rename_prompt_category() {
         for index in "${!CUSTOM_RECORDS[@]}"; do
             record="${CUSTOM_RECORDS[index]}"
             IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
-                requires_user_input input_prompt_label64 input_placeholder64 <<< "$record"
+                requires_user_input input_prompt_label64 input_placeholder64 input_placement <<< "$record"
             if [[ "${CUSTOM_CATEGORIES[index]}" == "$old_category" ]]; then
                 changed=1
-                printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
                     "$id" "$new_category64" "$name64" "$targets" "$target_source" \
                     "$references" "$reference_source" "$body64" "$requires_user_input" \
-                    "$input_prompt_label64" "$input_placeholder64" >> "$custom_temp" || {
+                    "$input_prompt_label64" "$input_placeholder64" "$input_placement" >> "$custom_temp" || {
                     rm -f -- "$custom_temp"; exec {lock_fd}>&-
                     report_prompt_error "Could not write renamed custom prompts."; return 1;
                 }
@@ -2678,12 +2695,13 @@ rename_prompt_category() {
             }
             encoded_body=$(printf '%s' "$PROMPT_DEF_BODY" | base64 -w 0)
             [[ -n "$encoded_body" ]] || encoded_body=-
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
                 "$id" "$new_category64" "$(printf '%s' "$PROMPT_DEF_NAME" | base64 -w 0)" \
                 "$PROMPT_DEF_TARGETS" "$PROMPT_DEF_TARGET_SOURCE" "$PROMPT_DEF_REFERENCES" \
                 "$PROMPT_DEF_REFERENCE_SOURCE" "$encoded_body" "$PROMPT_DEF_REQUIRES_USER_INPUT" \
                 "$(printf '%s' "$PROMPT_DEF_INPUT_PROMPT_LABEL" | base64 -w 0)" \
-                "$(printf '%s' "$PROMPT_DEF_INPUT_PLACEHOLDER" | base64 -w 0)" >> "$builtin_temp" || {
+                "$(printf '%s' "$PROMPT_DEF_INPUT_PLACEHOLDER" | base64 -w 0)" \
+                "$PROMPT_DEF_INPUT_PLACEMENT" >> "$builtin_temp" || {
                 [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
                 rm -f -- "$builtin_temp"; exec {lock_fd}>&-
                 report_prompt_error "Could not write renamed built-in prompts."; return 1;
@@ -2886,6 +2904,7 @@ add_custom_prompt() {
     local name body category placement existing category_label has_targets=No has_references=No target_source=- reference_source=-
     local requires_user_input=No input_prompt_label="$PROMPT_INPUT_LABEL_DEFAULT"
     local input_placeholder="$PROMPT_INPUT_PLACEHOLDER_DEFAULT"
+    local input_placement="$PROMPT_INPUT_PLACEMENT_DEFAULT"
     local encoded_category encoded_name encoded_body encoded_input_label encoded_input_placeholder
     local temporary identifier lock_fd category_choice_ids
     local order_mode order_position prompt_count index
@@ -2958,13 +2977,28 @@ print(base64.b64encode(json.dumps(items, ensure_ascii=False).encode("utf-8")).de
     }
     body=$(rofi -dmenu -multiline -prompt-body-context \
         "$has_targets" "$target_source" "$has_references" "$reference_source" \
-        "$requires_user_input" "$input_prompt_label" "$input_placeholder" \
+        "$requires_user_input" "$input_prompt_label" "$input_placeholder" "$input_placement" \
         -p "Prompt Body:" </dev/null && printf '\034') || return 0
     [[ "$body" == *$'\034' ]] || return 0
     body="${body%$'\034'}"
     # The menu client adds one newline after its response.
     [[ "$body" == *$'\n' ]] || return 0
     body="${body%$'\n'}"
+    if [[ "$body" == $'\036PICKER_BODY_V1\036'* ]]; then
+        local body_payload body_encoded
+        body_payload="${body#*$'\036'}"
+        body_payload="${body_payload#PICKER_BODY_V1$'\036'}"
+        IFS=: read -r input_placement body_encoded <<< "$body_payload"
+        [[ "$input_placement" == bottom || "$input_placement" == top ]] || {
+            report_prompt_error "Invalid runtime input fallback placement."
+            return 0
+        }
+        body=$(printf '%s' "$body_encoded" | base64 -d 2>/dev/null && printf '\034') || {
+            report_prompt_error "Could not decode the composed prompt body."
+            return 0
+        }
+        body="${body%$'\034'}"
+    fi
     [[ -n "$(trim_input "$body")" ]] || { report_prompt_error "Prompt Body is required."; return 0; }
     collect_prompt_order_candidates "$category" || return 1
     prompt_count=${#PROMPT_ORDER_CANDIDATE_IDS[@]}
@@ -2998,8 +3032,8 @@ print(base64.b64encode(json.dumps(items, ensure_ascii=False).encode("utf-8")).de
         if [[ ! -f "$CUSTOM_PROMPT_DB" ]] || ! awk -F '\t' -v id="$identifier" '$1 == id { found=1 } END { exit !found }' "$CUSTOM_PROMPT_DB"; then break; fi
         rm -f -- "$temporary"
     done
-    if { [[ ! -e "$CUSTOM_PROMPT_DB" ]] || awk -F '\t' 'BEGIN { OFS="\t" } NF == 7 { print $1, "SW1wb3J0ZWQ=", $2, $3, $4, $5, $6, $7; next } NF == 8 || NF == 11 { print; next } { exit 1 }' "$CUSTOM_PROMPT_DB"; } > "$temporary" &&
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$identifier" "$encoded_category" "$encoded_name" "$has_targets" "$target_source" "$has_references" "$reference_source" "$encoded_body" "$requires_user_input" "$encoded_input_label" "$encoded_input_placeholder" >> "$temporary" &&
+    if { [[ ! -e "$CUSTOM_PROMPT_DB" ]] || awk -F '\t' 'BEGIN { OFS="\t" } NF == 7 { print $1, "SW1wb3J0ZWQ=", $2, $3, $4, $5, $6, $7; next } NF == 8 || NF == 11 || NF == 12 { print; next } { exit 1 }' "$CUSTOM_PROMPT_DB"; } > "$temporary" &&
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$identifier" "$encoded_category" "$encoded_name" "$has_targets" "$target_source" "$has_references" "$reference_source" "$encoded_body" "$requires_user_input" "$encoded_input_label" "$encoded_input_placeholder" "$input_placement" >> "$temporary" &&
         mv -f -- "$temporary" "$CUSTOM_PROMPT_DB"; then
         if ! save_prompt_order custom "$identifier" "$category" "$order_mode" "$order_position"; then
             exec {lock_fd}>&-
@@ -3073,6 +3107,7 @@ run_prompt_with_settings() {
     local references="$5" reference_source="$6" body="$7" requires_user_input="${8:-No}"
     local input_prompt_label="${9:-$PROMPT_INPUT_LABEL_DEFAULT}"
     local input_placeholder="${10:-$PROMPT_INPUT_PLACEHOLDER_DEFAULT}" block="" user_input
+    local input_placement="${11:-$PROMPT_INPUT_PLACEMENT_DEFAULT}"
     local has_sections=No assembled64 assembled
     local target_files="" target_sections="" target_items=""
     local reference_files="" reference_sections="" reference_items=""
@@ -3101,7 +3136,7 @@ run_prompt_with_settings() {
         [[ -n "$input_placeholder" ]] || input_placeholder="$PROMPT_INPUT_PLACEHOLDER_DEFAULT"
     fi
     assembled64=$(printf '%s\0' "$body" "$block" "$has_sections" \
-        "$requires_user_input" "$input_prompt_label" "$input_placeholder" "$user_input" |
+        "$requires_user_input" "$input_prompt_label" "$input_placeholder" "$user_input" "$input_placement" |
         python3 "$SCRIPT_DIR/prompt_assembly.py" --assemble) || {
         report_prompt_error "Could not assemble the selected prompt."
         return 0
@@ -3117,7 +3152,7 @@ run_prompt_with_settings() {
 
 run_saved_prompt() {
     local selected_id="$1" id category64 name64 targets target_source references reference_source body64
-    local requires_user_input input_prompt_label64 input_placeholder64 input_prompt_label input_placeholder body index selected=-1
+    local requires_user_input input_prompt_label64 input_placeholder64 input_placement input_prompt_label input_placeholder body index selected=-1
     load_custom_prompts || return 0
     for index in "${!CUSTOM_IDS[@]}"; do [[ "${CUSTOM_IDS[index]}" == "$selected_id" ]] && selected="$index" && break; done
     if ((selected < 0)); then
@@ -3125,14 +3160,14 @@ run_saved_prompt() {
         return 0
     fi
     IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
-        requires_user_input input_prompt_label64 input_placeholder64 <<< "${CUSTOM_RECORDS[selected]}"
+        requires_user_input input_prompt_label64 input_placeholder64 input_placement <<< "${CUSTOM_RECORDS[selected]}"
     body=$(decode_prompt_body "$body64" && printf '\034') || { report_prompt_error "Invalid custom prompt body."; return 0; }
     body="${body%$'\034'}"
     input_prompt_label=$(printf '%s' "$input_prompt_label64" | base64 -d) || return 0
     input_placeholder=$(printf '%s' "$input_placeholder64" | base64 -d) || return 0
     run_prompt_with_settings "${CUSTOM_CATEGORIES[selected]}" "${CUSTOM_NAMES[selected]}" \
         "$targets" "$target_source" "$references" "$reference_source" "$body" \
-        "$requires_user_input" "$input_prompt_label" "$input_placeholder"
+        "$requires_user_input" "$input_prompt_label" "$input_placeholder" "$input_placement"
 }
 
 run_builtin_prompt_override() {
@@ -3144,13 +3179,13 @@ run_builtin_prompt_override() {
         "$PROMPT_DEF_TARGETS" "$PROMPT_DEF_TARGET_SOURCE" \
         "$PROMPT_DEF_REFERENCES" "$PROMPT_DEF_REFERENCE_SOURCE" "$PROMPT_DEF_BODY" \
         "$PROMPT_DEF_REQUIRES_USER_INPUT" "$PROMPT_DEF_INPUT_PROMPT_LABEL" \
-        "$PROMPT_DEF_INPUT_PLACEHOLDER"
+        "$PROMPT_DEF_INPUT_PLACEHOLDER" "$PROMPT_DEF_INPUT_PLACEMENT"
 }
 
 show_prompt_submenu() {
     local prompt="$1" selected index prompt_id old_category new_category edit_payload
     local action_rows="" edit_records="" category64 name64 targets target_source references reference_source body64 disposition order_mode order_position
-    local requires_user_input input_prompt_label64 input_placeholder64
+    local requires_user_input input_prompt_label64 input_placeholder64 input_placement
     shift
     local -a menu_entries=() menu_names=() menu_kinds=() menu_ids=() menu_actions=() menu_overridden=()
 
@@ -3186,12 +3221,13 @@ show_prompt_submenu() {
                     "$PROMPT_DEF_DEFAULT_REFERENCE_SOURCE" "$PROMPT_DEF_DEFAULT_BODY" "$((index + 1))" \
                     "$PROMPT_DEF_REQUIRES_USER_INPUT" "$PROMPT_DEF_INPUT_PROMPT_LABEL" \
                     "$PROMPT_DEF_INPUT_PLACEHOLDER" "$PROMPT_DEF_DEFAULT_REQUIRES_USER_INPUT" \
-                    "$PROMPT_DEF_DEFAULT_INPUT_PROMPT_LABEL" "$PROMPT_DEF_DEFAULT_INPUT_PLACEHOLDER"
+                    "$PROMPT_DEF_DEFAULT_INPUT_PROMPT_LABEL" "$PROMPT_DEF_DEFAULT_INPUT_PLACEHOLDER" \
+                    "$PROMPT_DEF_INPUT_PLACEMENT" "$PROMPT_DEF_DEFAULT_INPUT_PLACEMENT"
             else
-                local custom_index custom_record custom_id custom_category64 custom_name64 custom_targets custom_target_source custom_references custom_reference_source custom_body64 custom_body custom_requires custom_label64 custom_placeholder64 custom_label custom_placeholder
+                local custom_index custom_record custom_id custom_category64 custom_name64 custom_targets custom_target_source custom_references custom_reference_source custom_body64 custom_body custom_requires custom_label64 custom_placeholder64 custom_placement custom_label custom_placeholder
                 custom_id="${menu_ids[index]}"; custom_index=-1
                 for custom_index in "${!CUSTOM_IDS[@]}"; do [[ "${CUSTOM_IDS[custom_index]}" == "$custom_id" ]] && break; done
-                IFS=$'\t' read -r custom_id custom_category64 custom_name64 custom_targets custom_target_source custom_references custom_reference_source custom_body64 custom_requires custom_label64 custom_placeholder64 <<< "${CUSTOM_RECORDS[custom_index]}"
+                IFS=$'\t' read -r custom_id custom_category64 custom_name64 custom_targets custom_target_source custom_references custom_reference_source custom_body64 custom_requires custom_label64 custom_placeholder64 custom_placement <<< "${CUSTOM_RECORDS[custom_index]}"
                 custom_body=$(decode_prompt_body "$custom_body64" && printf '\034') || return 1
                 custom_body="${custom_body%$'\034'}"
                 custom_label=$(printf '%s' "$custom_label64" | base64 -d) || return 1
@@ -3202,12 +3238,13 @@ show_prompt_submenu() {
                     "${CUSTOM_CATEGORIES[custom_index]}" "${CUSTOM_NAMES[custom_index]}" "$custom_targets" "$custom_target_source" \
                     "$custom_references" "$custom_reference_source" "$custom_body" "$((index + 1))" \
                     "$custom_requires" "$custom_label" "$custom_placeholder" \
-                    "$custom_requires" "$custom_label" "$custom_placeholder"
+                    "$custom_requires" "$custom_label" "$custom_placeholder" \
+                    "$custom_placement" "$custom_placement"
             fi
         done
 
         if ((${#PROMPT_EDIT_RECORD_FIELDS[@]})); then
-            edit_records="v2:$(printf '%s\0' "${PROMPT_EDIT_RECORD_FIELDS[@]}" | base64 -w 0)"
+            edit_records="v3:$(printf '%s\0' "${PROMPT_EDIT_RECORD_FIELDS[@]}" | base64 -w 0)"
         fi
 
         selected=$(printf '%s\n' "${menu_entries[@]}" | rofi -dmenu -i -no-custom -format i \
@@ -3217,7 +3254,7 @@ show_prompt_submenu() {
 
         if [[ "$selected" == $'\034EDIT\034'* ]]; then
             edit_payload="${selected#$'\034EDIT\034'}"
-            IFS=$'\t' read -r edit_kind edit_id category64 name64 targets target_source references reference_source body64 disposition order_mode order_position requires_user_input input_prompt_label64 input_placeholder64 <<< "$edit_payload"
+            IFS=$'\t' read -r edit_kind edit_id category64 name64 targets target_source references reference_source body64 disposition order_mode order_position requires_user_input input_prompt_label64 input_placeholder64 input_placement <<< "$edit_payload"
             old_category=""
             if [[ "$edit_kind" == custom ]]; then
                 for index in "${!CUSTOM_IDS[@]}"; do [[ "${CUSTOM_IDS[index]}" == "$edit_id" ]] && old_category="${CUSTOM_CATEGORIES[index]}" && break; done
@@ -3227,7 +3264,7 @@ show_prompt_submenu() {
             fi
             if save_prompt_edit "$edit_kind" "$edit_id" "$category64" "$name64" "$targets" "$target_source" \
                 "$references" "$reference_source" "$body64" "$disposition" "$order_mode" "$order_position" \
-                "$requires_user_input" "$input_prompt_label64" "$input_placeholder64"; then
+                "$requires_user_input" "$input_prompt_label64" "$input_placeholder64" "$input_placement"; then
                 new_category=$(printf '%s' "$category64" | base64 -d)
                 if [[ "$new_category" != "$old_category" ]]; then
                     printf '\034CATEGORY_CHANGED\n'
@@ -3280,7 +3317,8 @@ handle_prompt_submenu_selection() {
                       "$PROMPT_DEF_REFERENCE_SOURCE" == "$PROMPT_DEF_DEFAULT_REFERENCE_SOURCE" &&
                       "$PROMPT_DEF_REQUIRES_USER_INPUT" == "$PROMPT_DEF_DEFAULT_REQUIRES_USER_INPUT" &&
                       "$PROMPT_DEF_INPUT_PROMPT_LABEL" == "$PROMPT_DEF_DEFAULT_INPUT_PROMPT_LABEL" &&
-                      "$PROMPT_DEF_INPUT_PLACEHOLDER" == "$PROMPT_DEF_DEFAULT_INPUT_PLACEHOLDER" ]]; then
+                      "$PROMPT_DEF_INPUT_PLACEHOLDER" == "$PROMPT_DEF_DEFAULT_INPUT_PLACEHOLDER" &&
+                      "$PROMPT_DEF_INPUT_PLACEMENT" == "$PROMPT_DEF_DEFAULT_INPUT_PLACEMENT" ]]; then
                     run_git_prompt_operation "$prompt_id"
                     return 2
                 fi

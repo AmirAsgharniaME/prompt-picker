@@ -25,7 +25,8 @@ def sanitize_input_label(label):
 def assemble_prompt(body, context_block='', has_sections=False,
                     requires_user_input=False,
                     input_label=DEFAULT_INPUT_PROMPT_LABEL,
-                    placeholder=DEFAULT_INPUT_PLACEHOLDER, user_input=''):
+                    placeholder=DEFAULT_INPUT_PLACEHOLDER, user_input='',
+                    input_placement='bottom'):
     """Apply runtime text and append selected context in clipboard order."""
     result = body
     if requires_user_input:
@@ -34,7 +35,11 @@ def assemble_prompt(body, context_block='', has_sections=False,
         if token in result:
             result = result.replace(token, user_input)
         elif user_input:
-            result += f'\n\n## {label}\n{user_input}'
+            input_section = f'## {label}\n{user_input}'
+            if input_placement == 'top':
+                result = f'{input_section}\n\n{result}' if result else input_section
+            else:
+                result += f'\n\n{input_section}'
 
     context = context_block
     if has_sections:
@@ -105,6 +110,9 @@ def sample_assembly(body, context):
     requires_input = context.get('requires_user_input') == 'Yes'
     label = context.get('input_prompt_label') or DEFAULT_INPUT_PROMPT_LABEL
     placeholder = context.get('input_placeholder') or DEFAULT_INPUT_PLACEHOLDER
+    placement = context.get('input_placement', 'bottom')
+    if placement not in ('top', 'bottom'):
+        placement = 'bottom'
 
     guidance = [
         ('Target files: Active — appended under “Editable targets” from ' + target_source
@@ -117,7 +125,8 @@ def sample_assembly(body, context):
         guidance.append(
             f'Runtime text: Active — Label: "{label}", Token: {placeholder!r}. '
             f"Place '{placeholder}' anywhere in your Prompt Body where the input should be injected. "
-            f"If omitted, it will be automatically appended under '## {heading_label}'. "
+            f"If omitted, it will be automatically {'prepended' if placement == 'top' else 'appended'} "
+            f"under '## {heading_label}' ({'Top (Prepend)' if placement == 'top' else 'Bottom (Append)'}). "
             'The token is only an internal replacement marker; refer to the input by any name '
             'in your instructions, as long as the token marks where its content should go.'
         )
@@ -142,7 +151,7 @@ def sample_assembly(body, context):
     context_block = '\n\n'.join(blocks)
     assembled = assemble_prompt(
         body, context_block, has_sections, requires_input, label, placeholder,
-        '<sample user input text>' if requires_input else '')
+        '<sample user input text>' if requires_input else '', placement)
     return '\n'.join(guidance), assembled
 
 
@@ -151,12 +160,14 @@ def _cli():
         fields = sys.stdin.buffer.read().split(b'\0')
         if fields and fields[-1] == b'':
             fields.pop()
-        if len(fields) != 7:
+        if len(fields) not in (7, 8):
             return 2
         body, block, has_sections, requires, label, token, user_input = [
-            field.decode('utf-8') for field in fields]
+            field.decode('utf-8') for field in fields[:7]]
+        placement = fields[7].decode('utf-8') if len(fields) == 8 else 'bottom'
         output = assemble_prompt(
-            body, block, has_sections == 'Yes', requires == 'Yes', label, token, user_input)
+            body, block, has_sections == 'Yes', requires == 'Yes', label, token,
+            user_input, placement)
         sys.stdout.write(base64.b64encode(output.encode('utf-8')).decode('ascii'))
         return 0
     return 2
