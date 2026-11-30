@@ -1546,21 +1546,6 @@ custom_prompt_storage() {
     done
 }
 
-custom_prompt_category_label() {
-    local category="$1" builtin_category
-    local -a reserved_categories=("$GIT_PROMPTS_ACTION" "$AGENTS_PROMPTS_ACTION" \
-        "$FILEPATH_PROMPTS_ACTION" "$STATE_PROMPTS_ACTION" "$AGENT_REPORT_PROMPTS_ACTION" \
-        "$TASK_PLAN_PROMPTS_ACTION" "$MARKDOWN_PROMPTS_ACTION" "$CPP_PROMPTS_ACTION" \
-        "$CFD_PROMPTS_ACTION" "$FILE_OPERATIONS_PROMPTS_ACTION" "$THEORY_GUIDE_PROMPTS_ACTION")
-    for builtin_category in "${reserved_categories[@]}"; do
-        if [[ "$category" == "$builtin_category" ]]; then
-            printf 'Custom — %s' "$category"
-            return 0
-        fi
-    done
-    printf '%s' "$category"
-}
-
 CUSTOM_PROMPT_CACHE_PATH=""
 CUSTOM_PROMPT_CACHE_SIGNATURE=""
 CUSTOM_PROMPT_CACHE_CONTENTS=""
@@ -1588,7 +1573,7 @@ load_custom_prompts() {
         [[ -n "$id" && -n "$category64" && -n "$name64" && -n "$body64" && -z "$extra" ]] || { report_prompt_error "Invalid saved prompt record."; return 1; }
         category=$(printf '%s' "$category64" | base64 -d) && name=$(printf '%s' "$name64" | base64 -d) || { report_prompt_error "Invalid saved prompt name or category."; return 1; }
         [[ -n "$category" && -n "$name" && "$category$name" != *$'\n'* ]] || { report_prompt_error "Invalid saved prompt name or category."; return 1; }
-        CUSTOM_IDS+=("$id"); CUSTOM_CATEGORIES+=("$(custom_prompt_category_label "$category")"); CUSTOM_NAMES+=("$name")
+        CUSTOM_IDS+=("$id"); CUSTOM_CATEGORIES+=("$category"); CUSTOM_NAMES+=("$name")
         CUSTOM_RECORDS+=("$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64")
     done <<< "$CUSTOM_PROMPT_CACHE_CONTENTS"
 }
@@ -2809,16 +2794,27 @@ count_category_prompts() {
 
 add_custom_prompt() {
     local name body category placement existing category_label has_targets=No has_references=No target_source=- reference_source=-
-    local encoded_category encoded_name encoded_body temporary identifier lock_fd
+    local encoded_category encoded_name encoded_body temporary identifier lock_fd category_choice_ids
+    local order_mode order_position prompt_count index
+    local -a position_choices=()
     load_custom_prompts || return 1
     list_prompt_categories || return 1
     placement=$(printf '%s\n' "Existing Category" "New Category" | rofi -dmenu -i -no-custom -p "Category Placement:" -matching normal) || return 0
     case "$placement" in
         "Existing Category")
-            category=$(printf '%s\n' "${PROMPT_CATEGORIES[@]}" | rofi -dmenu -i -no-custom -p "Select Category:" -matching normal) || return 0
+            category_choice_ids=$(printf '%s\0' "${PROMPT_CATEGORIES[@]}" | python3 -c '
+import base64, json, sys
+items = [value.decode("utf-8") for value in sys.stdin.buffer.read().split(b"\0") if value]
+print(base64.b64encode(json.dumps(items, ensure_ascii=False).encode("utf-8")).decode("ascii"))
+') || { report_prompt_error "Could not prepare existing category choices."; return 1; }
+            category=$(printf '%s\n' "${PROMPT_CATEGORIES[@]}" | rofi -dmenu -i -no-custom \
+                -choice-ids "$category_choice_ids" -p "Select Category:" -matching normal) || return 0
             local valid=0
             for existing in "${PROMPT_CATEGORIES[@]}"; do [[ "$category" == "$existing" ]] && valid=1 && break; done
-            ((valid)) || return 0
+            if (( ! valid )); then
+                report_prompt_error "The selected existing category is unavailable. Select an existing category again."
+                return 1
+            fi
             ;;
         "New Category")
             category=$(rofi -dmenu -i -p "Category Name:" -matching normal </dev/null) || return 0
@@ -2859,6 +2855,28 @@ add_custom_prompt() {
         reference_source=$(printf '%s\n' FILEPATH.md Theory_Guide_Sections.md Both | rofi -dmenu -i -no-custom -p "Reference Source:" -matching normal) || return 0
         case "$reference_source" in FILEPATH.md|Theory_Guide_Sections.md|Both) ;; *) return 0 ;; esac
     fi
+    collect_prompt_order_candidates "$category" || return 1
+    prompt_count=${#PROMPT_ORDER_CANDIDATE_IDS[@]}
+    order_mode=$(printf '%s\n' First Last Position | rofi -dmenu -i -no-custom \
+        -p "Order in Category:" -matching normal) || return 0
+    case "$order_mode" in
+        First|Last) order_position=1 ;;
+        Position)
+            for ((index = 1; index <= prompt_count + 1; index++)); do
+                position_choices+=("$index")
+            done
+            order_position=$(printf '%s\n' "${position_choices[@]}" | rofi -dmenu -i -no-custom \
+                -p "Position in Category (1-$((prompt_count + 1))):" -matching normal) || return 0
+            [[ "$order_position" =~ ^[0-9]+$ ]] || {
+                report_prompt_error "Select a valid one-based position in the category."
+                return 1
+            }
+            ;;
+        *)
+            report_prompt_error "Select First, Last, or a position for the new prompt."
+            return 1
+            ;;
+    esac
     encoded_category=$(printf '%s' "$category" | base64 -w 0) && encoded_name=$(printf '%s' "$name" | base64 -w 0) && encoded_body=$(printf '%s' "$body" | base64 -w 0) || { report_prompt_error "Could not encode saved prompt."; return 1; }
     (umask 077; mkdir -p -- "$CUSTOM_PROMPT_DIR") || { report_prompt_error "Could not create custom prompt configuration directory."; return 1; }
     exec {lock_fd}>"$CUSTOM_PROMPT_DIR/.lock" || { report_prompt_error "Could not lock custom prompts."; return 1; }
@@ -2872,6 +2890,10 @@ add_custom_prompt() {
     if { [[ ! -e "$CUSTOM_PROMPT_DB" ]] || awk -F '\t' 'BEGIN { OFS="\t" } NF == 7 { print $1, "SW1wb3J0ZWQ=", $2, $3, $4, $5, $6, $7; next } NF == 8 { print; next } { exit 1 }' "$CUSTOM_PROMPT_DB"; } > "$temporary" &&
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$identifier" "$encoded_category" "$encoded_name" "$has_targets" "$target_source" "$has_references" "$reference_source" "$encoded_body" >> "$temporary" &&
         mv -f -- "$temporary" "$CUSTOM_PROMPT_DB"; then
+        if ! save_prompt_order custom "$identifier" "$category" "$order_mode" "$order_position"; then
+            exec {lock_fd}>&-
+            return 1
+        fi
         exec {lock_fd}>&-
         return 2
     else
