@@ -1918,6 +1918,7 @@ builtin_active_prompt_ids() {
 
 delete_prompt_record() {
     local kind="$1" id="$2" existing_id line temporary lock_fd matches=0
+    local deleted_category
     local order_temp="" override_temp="" saved_kind saved_id extra
     custom_prompt_storage || return 1
     case "$kind" in
@@ -1936,6 +1937,7 @@ delete_prompt_record() {
             [[ "${CUSTOM_IDS[custom_index]}" == "$id" ]] && found_custom=1 && break
         done
         ((found_custom)) || { exec {lock_fd}>&-; report_prompt_error "The custom prompt no longer exists."; return 1; }
+        deleted_category="${CUSTOM_CATEGORIES[custom_index]}"
         temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.prompt-delete.XXXXXXXXXXXX") || {
             exec {lock_fd}>&-; report_prompt_error "Could not create temporary prompt record."; return 1;
         }
@@ -1963,6 +1965,11 @@ delete_prompt_record() {
             [[ "${BUILTIN_ACTIVE_IDS[builtin_index]}" == "$id" ]] && found_builtin=1 && break
         done
         ((found_builtin)) || { exec {lock_fd}>&-; report_prompt_error "The built-in prompt no longer exists."; return 1; }
+        builtin_prompt_definition "$id" && apply_builtin_prompt_override "$id" || {
+            exec {lock_fd}>&-
+            return 1
+        }
+        deleted_category="$PROMPT_DEF_CATEGORY"
         temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.prompt-delete.XXXXXXXXXXXX") || {
             exec {lock_fd}>&-; report_prompt_error "Could not create temporary prompt record."; return 1;
         }
@@ -2052,10 +2059,15 @@ delete_prompt_record() {
             rm -f -- "$order_temp" "$PROMPT_ORDER_DB" || { exec {lock_fd}>&-; report_prompt_error "Could not save prompt ordering."; return 1; }
         fi
     fi
-    load_custom_prompts && list_prompt_categories && save_category_order '' '' '' || {
+    load_custom_prompts && list_prompt_categories || {
         exec {lock_fd}>&-
         return 1
     }
+    if (( ${PROMPT_CATEGORY_CUSTOM_COUNTS["$deleted_category"]:-0} == 0 &&
+          ${PROMPT_CATEGORY_BUILTIN_COUNTS["$deleted_category"]:-0} == 0 )); then
+        remove_prompt_category_from_list "$deleted_category"
+    fi
+    save_category_order '' '' '' || { exec {lock_fd}>&-; return 1; }
     exec {lock_fd}>&-
     return 0
 }
@@ -2340,7 +2352,11 @@ apply_saved_category_order() {
             found=1
             break
         done
-        ((found)) || continue
+        if (( ! found )); then
+            PROMPT_CATEGORY_CUSTOM_COUNTS["$category"]=0
+            PROMPT_CATEGORY_BUILTIN_COUNTS["$category"]=0
+            ordered+=("$category")
+        fi
     done
     for current_index in "${!PROMPT_CATEGORIES[@]}"; do
         found=0
@@ -2409,6 +2425,68 @@ save_category_order() {
     return 1
 }
 
+remove_prompt_category_from_list() {
+    local removed_category="$1" category
+    local -a remaining=()
+    for category in "${PROMPT_CATEGORIES[@]}"; do
+        [[ "$category" == "$removed_category" ]] || remaining+=("$category")
+    done
+    PROMPT_CATEGORIES=("${remaining[@]}")
+}
+
+add_prompt_category() {
+    local category64="$1" mode="$2" requested_position="$3"
+    local category existing category_clean existing_clean lock_fd
+    category=$(printf '%s' "$category64" | base64 -d 2>/dev/null) || {
+        report_prompt_error "Invalid category name encoding."
+        return 1
+    }
+    category=$(trim_input "$category")
+    category_clean=$(clean_category_name "$category")
+    [[ -n "$category_clean" && "$category" != *[[:cntrl:]]* ]] || {
+        report_prompt_error "Category Name must be a non-empty single-line value."
+        return 1
+    }
+    [[ "${category_clean,,}" != 'add category' ]] || {
+        report_prompt_error "That category name is reserved for a Prompts action."
+        return 1
+    }
+    [[ "$mode" == First || "$mode" == Last || "$mode" == Position ]] || {
+        report_prompt_error "Invalid category ordering choice."
+        return 1
+    }
+    custom_prompt_storage || return 1
+    (umask 077; mkdir -p -- "$CUSTOM_PROMPT_DIR") || {
+        report_prompt_error "Could not create prompt configuration directory."
+        return 1
+    }
+    exec {lock_fd}>"$CUSTOM_PROMPT_DIR/.lock" || {
+        report_prompt_error "Could not lock prompt storage."
+        return 1
+    }
+    flock -x "$lock_fd" || {
+        exec {lock_fd}>&-
+        report_prompt_error "Could not lock prompt storage."
+        return 1
+    }
+    load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
+    for existing in "${PROMPT_CATEGORIES[@]}"; do
+        existing_clean=$(clean_category_name "$existing")
+        if [[ "${existing_clean,,}" == "${category_clean,,}" ]]; then
+            exec {lock_fd}>&-
+            report_prompt_error "A category with that name already exists."
+            return 1
+        fi
+    done
+    PROMPT_CATEGORIES+=("$category")
+    save_category_order "$category" "$mode" "$requested_position" || {
+        exec {lock_fd}>&-
+        return 1
+    }
+    exec {lock_fd}>&-
+    return 0
+}
+
 append_prompt_edit_record_fields() {
     PROMPT_EDIT_RECORD_FIELDS+=("$@")
 }
@@ -2422,6 +2500,7 @@ save_prompt_edit() {
     local target_placement="${17:-$PROMPT_REFERENCE_PLACEMENT_DEFAULT}"
     local source_placement="${18:-$PROMPT_REFERENCE_PLACEMENT_DEFAULT}"
     local category name body input_prompt_label input_placeholder record existing_id temporary lock_fd index
+    local identifier id_temp found_id found_category
     category=$(printf '%s' "$category64" | base64 -d 2>/dev/null) || { report_prompt_error "Invalid prompt category encoding."; return 1; }
     name=$(printf '%s' "$name64" | base64 -d 2>/dev/null) || { report_prompt_error "Invalid prompt name encoding."; return 1; }
     if [[ "$name" =~ ^[0-9]+[.][[:space:]]*(.*)$ ]]; then
@@ -2490,7 +2569,56 @@ save_prompt_edit() {
         return 1
     }
 
-    if [[ "$kind" == custom ]]; then
+    if [[ "$kind" == new ]]; then
+        load_custom_prompts && list_prompt_categories || {
+            rm -f -- "$temporary"; exec {lock_fd}>&-
+            return 1
+        }
+        found_category=0
+        for existing_id in "${PROMPT_CATEGORIES[@]}"; do
+            [[ "$existing_id" == "$category" ]] && found_category=1 && break
+        done
+        ((found_category)) || {
+            rm -f -- "$temporary"; exec {lock_fd}>&-
+            report_prompt_error "The selected category no longer exists."
+            return 1
+        }
+        while true; do
+            id_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.custom-prompt.XXXXXXXXXXXX") || {
+                rm -f -- "$temporary"; exec {lock_fd}>&-
+                report_prompt_error "Could not create a custom prompt ID."
+                return 1
+            }
+            identifier=${id_temp##*.custom-prompt.}
+            rm -f -- "$id_temp"
+            found_id=0
+            for existing_id in "${CUSTOM_IDS[@]}"; do
+                [[ "$existing_id" == "$identifier" ]] && found_id=1 && break
+            done
+            ((found_id)) || break
+        done
+        record="$identifier"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$source_placement"
+        for existing_record in "${CUSTOM_RECORDS[@]}"; do
+            printf '%s\n' "$existing_record" >> "$temporary" || {
+                rm -f -- "$temporary"; exec {lock_fd}>&-
+                report_prompt_error "Could not preserve existing custom prompts."
+                return 1
+            }
+        done
+        printf '%s\n' "$record" >> "$temporary" || {
+            rm -f -- "$temporary"; exec {lock_fd}>&-
+            report_prompt_error "Could not write custom prompt."
+            return 1
+        }
+        if mv -f -- "$temporary" "$CUSTOM_PROMPT_DB"; then
+            if ! save_prompt_order custom "$identifier" "$category" "$order_mode" "$order_position"; then
+                exec {lock_fd}>&-
+                return 1
+            fi
+            exec {lock_fd}>&-
+            return 0
+        fi
+    elif [[ "$kind" == custom ]]; then
         load_custom_prompts || { rm -f -- "$temporary"; exec {lock_fd}>&-; return 1; }
         local found_custom=0
         for index in "${!CUSTOM_IDS[@]}"; do
@@ -2649,7 +2777,7 @@ rename_prompt_category() {
         report_prompt_error "Category Name must be a non-empty single-line value."
         return 1
     }
-    if [[ "${new_category,,}" == 'add prompt' ]]; then
+    if [[ "${new_category,,}" == 'add category' ]]; then
         report_prompt_error "That category name is reserved for a Prompts action."
         return 1
     fi
@@ -2799,6 +2927,8 @@ rename_prompt_category() {
         exec {lock_fd}>&-; report_prompt_error "Could not save renamed prompt ordering."; return 1
     fi
     load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
+    [[ "$old_category" == "$new_category" ]] ||
+        remove_prompt_category_from_list "$old_category"
     save_category_order "$new_category" "$mode" "$requested_position" || {
         exec {lock_fd}>&-; return 1;
     }
@@ -2936,6 +3066,7 @@ delete_prompt_category() {
         fi
     fi
     load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
+    remove_prompt_category_from_list "$category"
     save_category_order '' '' '' || { exec {lock_fd}>&-; return 1; }
     exec {lock_fd}>&-
     return 0
@@ -2945,175 +3076,6 @@ count_category_prompts() {
     local category="$1"
     printf '%s\t%s' "${PROMPT_CATEGORY_CUSTOM_COUNTS[$category]:-0}" \
         "${PROMPT_CATEGORY_BUILTIN_COUNTS[$category]:-0}"
-}
-
-add_custom_prompt() {
-    local name body category placement existing category_label has_targets=No has_references=No target_source=- reference_source=-
-    local requires_user_input=No input_prompt_label="$PROMPT_INPUT_LABEL_DEFAULT"
-    local input_placeholder="$PROMPT_INPUT_PLACEHOLDER_DEFAULT"
-    local input_placement=top
-    local target_placement=top
-    local source_placement=top
-    local encoded_category encoded_name encoded_body encoded_input_label encoded_input_placeholder
-    local temporary identifier lock_fd category_choice_ids
-    local order_mode order_position prompt_count index
-    local -a position_choices=()
-    load_custom_prompts || return 1
-    list_prompt_categories || return 1
-    placement=$(printf '%s\n' "Existing Category" "New Category" | rofi -dmenu -i -no-custom -p "Category Placement:" -matching normal) || return 0
-    case "$placement" in
-        "Existing Category")
-            category_choice_ids=$(printf '%s\0' "${PROMPT_CATEGORIES[@]}" | python3 -c '
-import base64, json, sys
-items = [value.decode("utf-8") for value in sys.stdin.buffer.read().split(b"\0") if value]
-print(base64.b64encode(json.dumps(items, ensure_ascii=False).encode("utf-8")).decode("ascii"))
-') || { report_prompt_error "Could not prepare existing category choices."; return 1; }
-            category=$(printf '%s\n' "${PROMPT_CATEGORIES[@]}" | rofi -dmenu -i -no-custom \
-                -choice-ids "$category_choice_ids" -p "Select Category:" -matching normal) || return 0
-            local valid=0
-            for existing in "${PROMPT_CATEGORIES[@]}"; do [[ "$category" == "$existing" ]] && valid=1 && break; done
-            if (( ! valid )); then
-                report_prompt_error "The selected existing category is unavailable. Select an existing category again."
-                return 1
-            fi
-            ;;
-        "New Category")
-            category=$(rofi -dmenu -i -p "Category Name:" -matching normal </dev/null) || return 0
-            category=$(trim_input "$category")
-            if [[ -z "$category" || "$category" == *[[:cntrl:]]* || "${category,,}" == "add prompt" ]]; then
-                report_prompt_error "Category Name must be non-empty and contain no control characters."
-                return 0
-            fi
-            for existing in "${PROMPT_CATEGORIES[@]}"; do
-                category_label="$existing"
-                [[ "$existing" == [0-9]*'. '* ]] && category_label="${existing#*. }"
-                if [[ "${category,,}" == "${existing,,}" || "${category,,}" == "${category_label,,}" ]]; then
-                    report_prompt_error "That category already exists; select Existing Category."
-                    return 0
-                fi
-            done
-            ;;
-        *) return 0 ;;
-    esac
-    name=$(rofi -dmenu -i -p "Prompt Name:" -matching normal </dev/null) || return 0
-    [[ -n "$(trim_input "$name")" && "$name" != *$'\n'* ]] || { report_prompt_error "Prompt Name is required and must be one line."; return 0; }
-    has_targets=$(printf '%s\n' Yes No | rofi -dmenu -i -no-custom -p "Has Targets?:" -matching normal) || return 0
-    case "$has_targets" in Yes|No) ;; *) return 0 ;; esac
-    if [[ "$has_targets" == Yes ]]; then
-        target_source=$(printf '%s\n' FILEPATH.md Theory_Guide_Sections.md Both | rofi -dmenu -i -no-custom -p "Target Source:" -matching normal) || return 0
-        case "$target_source" in FILEPATH.md|Theory_Guide_Sections.md|Both) ;; *) return 0 ;; esac
-    fi
-    has_references=$(printf '%s\n' Yes No | rofi -dmenu -i -no-custom -p "Has References?:" -matching normal) || return 0
-    case "$has_references" in Yes|No) ;; *) return 0 ;; esac
-    if [[ "$has_references" == Yes ]]; then
-        reference_source=$(printf '%s\n' FILEPATH.md Theory_Guide_Sections.md Both | rofi -dmenu -i -no-custom -p "Reference Source:" -matching normal) || return 0
-        case "$reference_source" in FILEPATH.md|Theory_Guide_Sections.md|Both) ;; *) return 0 ;; esac
-    fi
-    requires_user_input=$(printf '%s\n' Yes No | rofi -dmenu -i -no-custom \
-        -p "Requires custom text input at runtime? (Yes / No)" -matching normal) || return 0
-    case "$requires_user_input" in Yes|No) ;; *) return 0 ;; esac
-    if [[ "$requires_user_input" == Yes ]]; then
-        input_prompt_label=$(printf '%s\n' "$PROMPT_INPUT_LABEL_DEFAULT" | rofi -dmenu -i \
-            -p "Input Dialog Title / Prompt Label:" -matching normal) || return 0
-        input_prompt_label="${input_prompt_label:-$PROMPT_INPUT_LABEL_DEFAULT}"
-        input_placeholder=$(printf '%s\n' "$PROMPT_INPUT_PLACEHOLDER_DEFAULT" | rofi -dmenu -i \
-            -p "Input Placeholder Token:" -matching normal) || return 0
-        input_placeholder="${input_placeholder:-$PROMPT_INPUT_PLACEHOLDER_DEFAULT}"
-    fi
-    [[ "$input_prompt_label" != *[[:cntrl:]]* && "$input_placeholder" != *[[:cntrl:]]* ]] || {
-        report_prompt_error "Input prompt labels and placeholders must be single-line values."
-        return 0
-    }
-    body=$(rofi -dmenu -multiline -prompt-body-context \
-        "$has_targets" "$target_source" "$has_references" "$reference_source" \
-        "$requires_user_input" "$input_prompt_label" "$input_placeholder" "$input_placement" \
-        "$target_placement" "$source_placement" \
-        -p "Prompt Body:" </dev/null && printf '\034') || return 0
-    [[ "$body" == *$'\034' ]] || return 0
-    body="${body%$'\034'}"
-    # The menu client adds one newline after its response.
-    [[ "$body" == *$'\n' ]] || return 0
-    body="${body%$'\n'}"
-    if [[ "$body" == $'\036PICKER_BODY_V2\036'* ]]; then
-        local body_payload body_encoded
-        body_payload="${body#*$'\036'}"
-        body_payload="${body_payload#PICKER_BODY_V2$'\036'}"
-        IFS=: read -r input_placement target_placement source_placement body_encoded <<< "$body_payload"
-        [[ ( "$input_placement" == bottom || "$input_placement" == top ) &&
-           ( "$target_placement" == bottom || "$target_placement" == top ) &&
-           ( "$source_placement" == bottom || "$source_placement" == top ) &&
-           -n "$body_encoded" ]] || {
-            report_prompt_error "Invalid fallback placement settings from the prompt editor."
-            return 0
-        }
-        body=$(printf '%s' "$body_encoded" | base64 -d 2>/dev/null && printf '\034') || {
-            report_prompt_error "Could not decode the composed prompt body."
-            return 0
-        }
-        body="${body%$'\034'}"
-    elif [[ "$body" == $'\036PICKER_BODY_V1\036'* ]]; then
-        local body_payload body_encoded
-        body_payload="${body#*$'\036'}"
-        body_payload="${body_payload#PICKER_BODY_V1$'\036'}"
-        IFS=: read -r input_placement body_encoded <<< "$body_payload"
-        [[ "$input_placement" == bottom || "$input_placement" == top ]] || {
-            report_prompt_error "Invalid runtime input fallback placement."
-            return 0
-        }
-        body=$(printf '%s' "$body_encoded" | base64 -d 2>/dev/null && printf '\034') || {
-            report_prompt_error "Could not decode the composed prompt body."
-            return 0
-        }
-        body="${body%$'\034'}"
-    fi
-    [[ -n "$(trim_input "$body")" ]] || { report_prompt_error "Prompt Body is required."; return 0; }
-    collect_prompt_order_candidates "$category" || return 1
-    prompt_count=${#PROMPT_ORDER_CANDIDATE_IDS[@]}
-    order_mode=$(printf '%s\n' First Last Position | rofi -dmenu -i -no-custom \
-        -p "Order in Category:" -matching normal) || return 0
-    case "$order_mode" in
-        First|Last) order_position=1 ;;
-        Position)
-            for ((index = 1; index <= prompt_count + 1; index++)); do
-                position_choices+=("$index")
-            done
-            order_position=$(printf '%s\n' "${position_choices[@]}" | rofi -dmenu -i -no-custom \
-                -p "Position in Category (1-$((prompt_count + 1))):" -matching normal) || return 0
-            [[ "$order_position" =~ ^[0-9]+$ ]] || {
-                report_prompt_error "Select a valid one-based position in the category."
-                return 1
-            }
-            ;;
-        *)
-            report_prompt_error "Select First, Last, or a position for the new prompt."
-            return 1
-            ;;
-    esac
-    encoded_category=$(printf '%s' "$category" | base64 -w 0) && encoded_name=$(printf '%s' "$name" | base64 -w 0) && encoded_body=$(printf '%s' "$body" | base64 -w 0) && encoded_input_label=$(printf '%s' "$input_prompt_label" | base64 -w 0) && encoded_input_placeholder=$(printf '%s' "$input_placeholder" | base64 -w 0) || { report_prompt_error "Could not encode saved prompt."; return 1; }
-    (umask 077; mkdir -p -- "$CUSTOM_PROMPT_DIR") || { report_prompt_error "Could not create custom prompt configuration directory."; return 1; }
-    exec {lock_fd}>"$CUSTOM_PROMPT_DIR/.lock" || { report_prompt_error "Could not lock custom prompts."; return 1; }
-    flock -x "$lock_fd" || { exec {lock_fd}>&-; report_prompt_error "Could not lock custom prompts."; return 1; }
-    while true; do
-        temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.custom-prompt.XXXXXXXXXXXX") || { exec {lock_fd}>&-; report_prompt_error "Could not create temporary custom prompt file."; return 1; }
-        identifier=${temporary##*.custom-prompt.}
-        if [[ ! -f "$CUSTOM_PROMPT_DB" ]] || ! awk -F '\t' -v id="$identifier" '$1 == id { found=1 } END { exit !found }' "$CUSTOM_PROMPT_DB"; then break; fi
-        rm -f -- "$temporary"
-    done
-    if { [[ ! -e "$CUSTOM_PROMPT_DB" ]] || awk -F '\t' 'BEGIN { OFS="\t" } NF == 7 { print $1, "SW1wb3J0ZWQ=", $2, $3, $4, $5, $6, $7; next } NF == 8 || NF == 11 || NF == 12 || NF == 14 { print; next } { exit 1 }' "$CUSTOM_PROMPT_DB"; } > "$temporary" &&
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$identifier" "$encoded_category" "$encoded_name" "$has_targets" "$target_source" "$has_references" "$reference_source" "$encoded_body" "$requires_user_input" "$encoded_input_label" "$encoded_input_placeholder" "$input_placement" "$target_placement" "$source_placement" >> "$temporary" &&
-        mv -f -- "$temporary" "$CUSTOM_PROMPT_DB"; then
-        if ! save_prompt_order custom "$identifier" "$category" "$order_mode" "$order_position"; then
-            exec {lock_fd}>&-
-            return 1
-        fi
-        exec {lock_fd}>&-
-        return 2
-    else
-        rm -f -- "$temporary"
-        exec {lock_fd}>&-
-        report_prompt_error "Could not save custom prompt."
-        return 1
-    fi
 }
 
 select_custom_entities() {
@@ -3671,13 +3633,18 @@ show_prompts_menu() {
     local file_path
     local category_records category_custom_count category_builtin_count
     local category_index category edit_payload edit_old64 edit_new64 edit_mode edit_position edit_extra
-    local category_delete64 category_delete_extra
+    local category_delete64 category_delete_extra add_category_payload add_category64
+    local add_category_mode add_category_position create_payload create_extra
+    local create_category64 create_name64 create_targets create_target_source
+    local create_references create_reference_source create_body64 create_order_mode create_order_position
+    local create_requires_input create_input_label64 create_input_placeholder64
+    local create_input_placement create_target_placement create_source_placement
     local -a menu_options=() category_record_fields=()
 
     while true; do
         load_custom_prompts || return 0
         list_prompt_categories || return 0
-        menu_options=("${PROMPT_CATEGORIES[@]}" "Add Prompt")
+        menu_options=("${PROMPT_CATEGORIES[@]}" "Add Category")
         category_records=""; category_record_fields=()
         for category_index in "${!PROMPT_CATEGORIES[@]}"; do
             category="${PROMPT_CATEGORIES[category_index]}"
@@ -3696,6 +3663,43 @@ show_prompts_menu() {
                     -p "Prompts:" -matching fuzzy
         ) || return 0
         [[ -n "$chosen_action" ]] || return 0
+        if [[ "$chosen_action" == $'\034CATEGORY_ADD\034'* ]]; then
+            add_category_payload="${chosen_action#$'\034CATEGORY_ADD\034'}"
+            IFS=$'\t' read -r add_category64 add_category_mode add_category_position category_delete_extra <<< "$add_category_payload"
+            if [[ -n "$category_delete_extra" || -z "$add_category64" ||
+                  -z "$add_category_mode" || -z "$add_category_position" ]]; then
+                report_prompt_error "Invalid category creation request."
+                continue
+            fi
+            add_prompt_category "$add_category64" "$add_category_mode" "$add_category_position" || true
+            continue
+        fi
+        if [[ "$chosen_action" == $'\034CREATE_PROMPT\034'* ]]; then
+            create_payload="${chosen_action#$'\034CREATE_PROMPT\034'}"
+            IFS=$'\t' read -r create_category64 create_name64 create_targets create_target_source \
+                create_references create_reference_source create_body64 create_order_mode \
+                create_order_position create_requires_input create_input_label64 \
+                create_input_placeholder64 create_input_placement create_target_placement \
+                create_source_placement create_extra <<< "$create_payload"
+            if [[ -n "$create_extra" || -z "$create_category64" || -z "$create_name64" ||
+                  -z "$create_targets" || -z "$create_target_source" ||
+                  -z "$create_references" || -z "$create_reference_source" ||
+                  -z "$create_body64" || -z "$create_order_mode" ||
+                  -z "$create_order_position" || -z "$create_requires_input" ||
+                  -z "$create_input_label64" || -z "$create_input_placeholder64" ||
+                  -z "$create_input_placement" || -z "$create_target_placement" ||
+                  -z "$create_source_placement" ]]; then
+                report_prompt_error "Invalid prompt creation request."
+                continue
+            fi
+            save_prompt_edit new "" "$create_category64" "$create_name64" \
+                "$create_targets" "$create_target_source" "$create_references" \
+                "$create_reference_source" "$create_body64" Save "$create_order_mode" \
+                "$create_order_position" "$create_requires_input" "$create_input_label64" \
+                "$create_input_placeholder64" "$create_input_placement" \
+                "$create_target_placement" "$create_source_placement" || true
+            continue
+        fi
         if [[ "$chosen_action" == $'\034CATEGORY_EDIT\034'* ]]; then
             edit_payload="${chosen_action#$'\034CATEGORY_EDIT\034'}"
             IFS=$'\t' read -r edit_old64 edit_new64 edit_mode edit_position edit_extra <<< "$edit_payload"
@@ -3726,11 +3730,6 @@ show_prompts_menu() {
             continue
         fi
         PROMPT_CATEGORY="$chosen_action"
-        if [[ "$chosen_action" == "Add Prompt" ]]; then
-            add_custom_prompt
-            [[ "$?" -eq 2 ]] && return 0
-            continue
-        fi
         if [[ "$chosen_action" == "$GIT_PROMPTS_ACTION" ]]; then
             show_git_prompts_menu
             [[ "$?" -eq 2 ]] && return 0

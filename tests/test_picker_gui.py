@@ -120,7 +120,7 @@ class PickerGuiTests(unittest.TestCase):
         time.sleep(.3)
         geometry = self.xdo('getwindowgeometry', '--shell', self.win).stdout
         values = dict(line.split('=', 1) for line in geometry.splitlines() if '=' in line)
-        x_offset = 128 if action == 'Edit' else 42
+        x_offset = {'Add Prompt': 206, 'Edit': 128, 'Delete': 42}[action]
         self.xdo('mousemove', '--window', self.win,
                  str(int(values['WIDTH']) - x_offset), '110')
         self.xdo('click', '1')
@@ -434,6 +434,100 @@ class PickerGuiTests(unittest.TestCase):
         self.keys('Escape')
         output, _ = self.app.communicate(timeout=5)
         self.assertEqual(output, '')
+
+    def test_category_add_prompt_opens_scoped_editor_and_cancel_preserves_storage(self):
+        store = self.root / 'config' / 'prompt-picker'
+        store.mkdir(parents=True)
+        database = store / 'custom-prompts.tsv'
+        original = self.custom_prompt_record(
+            'gui-create-seed', 'GUI Create Category', 'Existing Prompt', 'existing body')
+        database.write_text(original + '\n')
+
+        self.type_text('alpha')
+        self.keys('Return')
+        self.wait_menu('MENU 1 Select File or Action:', 1)
+        self.type_text('1. Prompts')
+        self.keys('Return')
+        self.wait_menu('MENU 2 Prompts:', 1)
+        original_storage = {path.name: path.read_bytes() for path in store.iterdir()}
+        self.type_text('GUI Create Category')
+        self.click_prompt_action('Add Prompt')
+        self.wait_dialog('Add Prompt: GUI Create Category')
+        self.keys('Escape')
+        self.assertEqual({path.name: path.read_bytes() for path in store.iterdir()},
+                         original_storage)
+
+        self.keys('ctrl+a')
+        self.type_text('Add Category')
+        self.keys('Return')
+        self.wait_dialog('Add Category')
+        self.keys('Escape')
+        self.assertEqual({path.name: path.read_bytes() for path in store.iterdir()},
+                         original_storage)
+
+    def test_category_add_prompt_saves_new_blank_definition_at_selected_category_order(self):
+        store = self.root / 'config' / 'prompt-picker'
+        store.mkdir(parents=True)
+        database = store / 'custom-prompts.tsv'
+        seed = self.custom_prompt_record(
+            'gui-create-seed', 'GUI Create Category', 'Existing Prompt', 'existing body')
+        database.write_text(seed + '\n')
+
+        self.type_text('alpha')
+        self.keys('Return')
+        self.wait_menu('MENU 1 Select File or Action:', 1)
+        self.type_text('1. Prompts')
+        self.keys('Return')
+        self.wait_menu('MENU 2 Prompts:', 1)
+        self.type_text('GUI Create Category')
+        self.click_prompt_action('Add Prompt')
+        dialog = self.wait_dialog('Add Prompt: GUI Create Category')
+        self.type_text('GUI Created Prompt')
+        self.xdo('mousemove', '--window', dialog, '420', '650')
+        self.xdo('click', '1')
+        self.type_text('Review selected category.')
+        self.keys('ctrl+Return')
+        self.wait_menu('MENU 2 Prompts:', 2)
+
+        records = [row.split('\t') for row in database.read_text().splitlines()]
+        created = next(row for row in records
+                       if base64.b64decode(row[2]).decode() == 'GUI Created Prompt')
+        self.assertEqual(base64.b64decode(created[1]).decode(), 'GUI Create Category')
+        self.assertEqual(base64.b64decode(created[7]).decode(),
+                         'Review selected category.')
+        self.assertEqual((created[3], created[4], created[5], created[6], created[8]),
+                         ('No', '-', 'No', '-', 'No'))
+        self.assertEqual(created[11:14], ['top', 'top', 'top'])
+        ordering = [row.split('\t') for row in
+                    (store / 'prompt-order.tsv').read_text().splitlines()]
+        category_order = [row[2] for row in ordering
+                          if base64.b64decode(row[0]).decode() == 'GUI Create Category']
+        self.assertEqual(category_order, ['gui-create-seed', created[0]])
+
+    def test_add_category_creates_empty_category_at_selected_position(self):
+        store = self.root / 'config' / 'prompt-picker'
+
+        self.type_text('alpha')
+        self.keys('Return')
+        self.wait_menu('MENU 1 Select File or Action:', 1)
+        self.type_text('1. Prompts')
+        self.keys('Return')
+        self.wait_menu('MENU 2 Prompts:', 1)
+        self.type_text('Add Category')
+        self.keys('Return')
+        self.wait_dialog('Add Category')
+        self.type_text('GUI New Category')
+        self.keys('Tab', 'End', 'Tab', 'ctrl+a')
+        self.type_text('1')
+        self.keys('Tab', 'Tab', 'Return')
+        self.wait_menu('MENU 2 Prompts:', 2)
+
+        saved_categories = [base64.b64decode(row).decode() for row in
+                            (store / 'category-order.tsv').read_text().splitlines()]
+        self.assertEqual(saved_categories[0], 'GUI New Category')
+        self.assertFalse((store / 'custom-prompts.tsv').exists())
+        latest_menu = self.log_path.read_text().split('MENU 2 Prompts:')[-1]
+        self.assertIn('GUI New Category', latest_menu)
 
     def test_prompt_controls_survive_root_switches_and_use_current_prompt_ids(self):
         store = self.root / 'config' / 'prompt-picker'

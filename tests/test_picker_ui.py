@@ -344,6 +344,10 @@ class FallbackSelectorStateTests(unittest.TestCase):
 
 
 class CategoryActionUITests(unittest.TestCase):
+    @staticmethod
+    def encoded(value):
+        return base64.b64encode(value.encode()).decode()
+
     def setUp(self):
         self.record = {
             'row': 2, 'category': '2. Review', 'position': 3,
@@ -385,6 +389,27 @@ class CategoryActionUITests(unittest.TestCase):
         self.assertEqual(base64.b64decode(
             delete.split('\x1cCATEGORY_DELETE\x1c', 1)[1]).decode(), '2. Review')
 
+    def test_category_add_and_prompt_creation_payloads_keep_the_selected_category(self):
+        category_payload = picker.category_add_action_payload(
+            'New Category', 'Position', 4)
+        self.assertEqual(category_payload.split('\x1cCATEGORY_ADD\x1c', 1)[1].split('\t'), [
+            self.encoded('New Category'), 'Position', '4'])
+        prompt_payload = picker.prompt_creation_action_payload([
+            'New Category', 'New Prompt', 'Yes', 'Both', 'No', '-',
+            'Review {{TASK}}.', 'Position', 3, 'Yes', 'Task details:',
+            '{{TASK}}', 'top', 'bottom', 'top',
+        ])
+        fields = prompt_payload.split('\x1cCREATE_PROMPT\x1c', 1)[1].split('\t')
+        self.assertEqual(base64.b64decode(fields[0]).decode(), 'New Category')
+        self.assertEqual(base64.b64decode(fields[1]).decode(), 'New Prompt')
+        self.assertEqual(fields[2:10], [
+            'Yes', 'Both', 'No', '-', self.encoded('Review {{TASK}}.'),
+            'Position', '3', 'Yes',
+        ])
+        self.assertEqual(base64.b64decode(fields[10]).decode(), 'Task details:')
+        self.assertEqual(base64.b64decode(fields[11]).decode(), '{{TASK}}')
+        self.assertEqual(fields[12:], ['top', 'bottom', 'top'])
+
     def test_category_order_control_is_bounded_by_the_category_count(self):
         grid = Mock()
         gtk = Mock()
@@ -408,6 +433,17 @@ class CategoryActionUITests(unittest.TestCase):
         spin.set_value.assert_called_once_with(4)
         self.assertEqual(grid.attach.call_args_list[0][0][1:], (0, 1, 1, 1))
         self.assertEqual(grid.attach.call_args_list[1][0][1:], (1, 1, 1, 1))
+
+    def test_new_category_order_control_includes_its_insertion_slot(self):
+        gtk = Mock()
+        gtk.ComboBoxText.return_value = Mock()
+        gtk.SpinButton.new_with_range.return_value = Mock()
+        gtk.Box.return_value = Mock()
+        gtk.Orientation.HORIZONTAL = 'horizontal'
+        picker.attach_category_order_controls(Mock(), gtk, 6, 5, adding=True)
+        gtk.ComboBoxText.return_value.set_active.assert_called_once_with(1)
+        gtk.SpinButton.new_with_range.assert_called_once_with(1, 6, 1)
+        gtk.SpinButton.new_with_range.return_value.set_value.assert_called_once_with(6)
 
 
 class PromptNameAndOrderUITests(unittest.TestCase):
@@ -811,52 +847,55 @@ class PromptDeleteFlowTests(unittest.TestCase):
                        input_placeholder='{{USER_INPUT}}',
                        input_placement='top', target_placement='top',
                        source_placement='top'):
-        state = {'started': False}
+        state = {'created_category': False, 'created_prompt': False}
+        encoded_body = base64.b64encode(body.encode()).decode()
+        encoded_label = base64.b64encode(
+            (input_prompt_label or 'Enter your input:').encode()).decode()
+        encoded_placeholder = base64.b64encode(
+            (input_placeholder or '{{USER_INPUT}}').encode()).decode()
+        create_payload = '\x1cCREATE_PROMPT\x1c' + '\t'.join((
+            self.encoded(category), self.encoded(name), targets,
+            target_source if targets == 'Yes' else '-', references,
+            reference_source if references == 'Yes' else '-', encoded_body,
+            order_mode, str(position), requires_user_input, encoded_label,
+            encoded_placeholder, input_placement, target_placement, source_placement))
 
         def choose(request_data, _index):
             title = self.menu_title(request_data)
             if title == 'No file list found:':
                 return '1. Prompts'
             if title == 'Prompts:':
-                if state['started']:
-                    return None
-                state['started'] = True
-                return 'Add Prompt'
-            if title == 'Category Placement:':
-                return placement
-            if title == 'Select Category:':
-                if category in request_data['items']:
-                    return stable_answer(request_data, category)
-                return category
-            if title == 'Category Name:':
-                return category
-            if title == 'Prompt Name:':
-                return name
-            if title == 'Prompt Body:':
-                packed_body = base64.b64encode(body.encode()).decode()
-                return (f'\x1ePICKER_BODY_V2\x1e{input_placement}:{target_placement}:'
-                        f'{source_placement}:{packed_body}')
-            if title == 'Has Targets?:':
-                return targets
-            if title == 'Target Source:':
-                return target_source
-            if title == 'Has References?:':
-                return references
-            if title == 'Reference Source:':
-                return reference_source
-            if title == 'Requires custom text input at runtime? (Yes / No)':
-                return requires_user_input
-            if title == 'Input Dialog Title / Prompt Label:':
-                return input_prompt_label
-            if title == 'Input Placeholder Token:':
-                return input_placeholder
-            if title == 'Order in Category:':
-                return order_mode
-            if title.startswith('Position in Category ('):
-                return position
+                self.assertIn('Add Category', request_data['items'])
+                self.assertNotIn('Add Prompt', request_data['items'])
+                if placement == 'New Category' and not state['created_category']:
+                    state['created_category'] = True
+                    return ('\x1cCATEGORY_ADD\x1c' + '\t'.join((
+                        self.encoded(category), 'Last',
+                        str(len(request_data['items'])))))
+                if not state['created_prompt']:
+                    state['created_prompt'] = True
+                    return create_payload
             return None
 
         return self.run_picker(config_home, choose)
+
+    def run_add_category(self, config_home, name, mode, position):
+        state = {'added': False, 'visible': None}
+
+        def choose(request_data, _index):
+            title = self.menu_title(request_data)
+            if title == 'No file list found:':
+                return '1. Prompts'
+            if title == 'Prompts:' and not state['added']:
+                state['added'] = True
+                return '\x1cCATEGORY_ADD\x1c' + '\t'.join((
+                    self.encoded(name), mode, str(position)))
+            if title == 'Prompts:':
+                state['visible'] = request_data['items']
+            return None
+
+        requests, process = self.run_picker(config_home, choose)
+        return requests, process, state['visible']
 
     def make_no_list_config(self):
         return tempfile.TemporaryDirectory(prefix='picker-delete-config-')
@@ -1240,37 +1279,24 @@ class PromptDeleteFlowTests(unittest.TestCase):
             references='Yes', reference_source='FILEPATH.md', order_mode='Last')
 
         self.assertEqual(process.stdout, '')
-        self.assertEqual(db.read_text().splitlines()[0], existing)
         saved_records = [line.split('\t') for line in db.read_text().splitlines()]
         self.assertEqual(len(saved_records), 2)
+        preserved = next(record for record in saved_records if record[0] == 'existing-1')
+        self.assertEqual(base64.b64decode(preserved[2]).decode(), 'Keep This Prompt')
+        self.assertEqual(base64.b64decode(preserved[7]).decode(), 'existing body')
         new_record = next(record for record in saved_records if record[0] != 'existing-1')
         self.assertEqual(base64.b64decode(new_record[1]).decode(), '2. AGENTS.md')
         self.assertEqual(base64.b64decode(new_record[2]).decode(), 'Added Review Prompt')
         self.assertEqual((new_record[3], new_record[4], new_record[5], new_record[6]),
                          ('Yes', 'Both', 'Yes', 'FILEPATH.md'))
         self.assertEqual(base64.b64decode(new_record[7]).decode(), body)
-        category_choices = picker.choice_ids(next(
-            item for item in requests if self.menu_title(item) == 'Select Category:'))
-        self.assertIn('2. AGENTS.md', category_choices)
-        self.assertEqual(len(category_choices), len(set(category_choices)))
         titles = [self.menu_title(item) for item in requests]
-        body_index = titles.index('Prompt Body:')
-        self.assertLess(titles.index('Has Targets?:'), body_index)
-        self.assertLess(titles.index('Has References?:'), body_index)
-        self.assertLess(titles.index('Requires custom text input at runtime? (Yes / No)'),
-                        body_index)
-        self.assertGreater(titles.index('Order in Category:'), body_index)
-        body_request = requests[body_index]
-        self.assertEqual(picker.prompt_body_context(body_request['arguments']), {
-            'targets': 'Yes', 'target_source': 'Both',
-            'references': 'Yes', 'reference_source': 'FILEPATH.md',
-            'requires_user_input': 'No', 'input_prompt_label': 'Enter your input:',
-            'input_placeholder': '{{USER_INPUT}}', 'input_placement': 'top',
-            'target_placement': 'top', 'source_placement': 'top',
-        })
-        self.assertEqual(
-            [self.menu_title(item) for item in requests if '-multiline' in item['arguments']],
-            ['Prompt Body:'])
+        self.assertIn('Add Category', next(
+            item['items'] for item in requests if self.menu_title(item) == 'Prompts:'))
+        self.assertFalse(any(title in {
+            'Category Placement:', 'Select Category:', 'Has Targets?:',
+            'Has References?:', 'Prompt Body:', 'Order in Category:',
+        } for title in titles))
 
         # The category remains one exact entry on the next menu request.
         def inspect_categories(request_data, _index):
@@ -1311,8 +1337,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(fields[10]).decode(), '{{USER_INPUT}}')
         self.assertEqual(fields[11], 'top')
         self.assertEqual(fields[12:14], ['top', 'top'])
-        self.assertIn('Requires custom text input at runtime? (Yes / No)',
-                      [self.menu_title(item) for item in requests])
+        self.assertFalse(any(self.menu_title(item) == 'Requires custom text input at runtime? (Yes / No)'
+                             for item in requests))
 
         def inspect_loaded_record(request_data, _index):
             title = self.menu_title(request_data)
@@ -1348,15 +1374,10 @@ class PromptDeleteFlowTests(unittest.TestCase):
             target_placement='top', source_placement='bottom')
         self.assertEqual(process.stdout, '')
         titles = [self.menu_title(item) for item in requests]
-        expected_steps = (
-            'Category Name:', 'Prompt Name:', 'Has Targets?:', 'Target Source:',
-            'Has References?:', 'Reference Source:',
-            'Requires custom text input at runtime? (Yes / No)',
-            'Input Dialog Title / Prompt Label:', 'Input Placeholder Token:',
-            'Prompt Body:', 'Order in Category:',
-        )
-        step_positions = [titles.index(step) for step in expected_steps]
-        self.assertEqual(step_positions, sorted(step_positions))
+        self.assertFalse(any(title in {
+            'Category Placement:', 'Prompt Name:', 'Has Targets?:',
+            'Requires custom text input at runtime? (Yes / No)', 'Prompt Body:',
+        } for title in titles))
         database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
         fields = database.read_text().strip().split('\t')
         self.assertEqual((fields[3], fields[4], fields[5], fields[6], fields[8]),
@@ -1424,12 +1445,6 @@ class PromptDeleteFlowTests(unittest.TestCase):
                     config.name, placement='Existing Category', category='Ordering',
                     name='Added', body='added body', order_mode=mode, position=position)
 
-                self.assertIn('Order in Category:', [self.menu_title(item) for item in requests])
-                if mode == 'Position':
-                    position_request = next(item for item in requests
-                                             if self.menu_title(item).startswith(
-                                                 'Position in Category ('))
-                    self.assertEqual(position_request['items'], ['1', '2', '3'])
                 stored = [line.split('\t') for line in
                           (store / 'custom-prompts.tsv').read_text().splitlines()]
                 added_id = next(row[0] for row in stored
@@ -1456,7 +1471,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                 ])
                 self.assertEqual(visible['Other'], ['1. Y', '2. X'])
 
-    def test_add_prompt_creates_a_category_only_after_new_category_choice(self):
+    def test_add_prompt_from_category_saves_prompt_and_category_order(self):
         config = self.make_no_list_config()
         self.addCleanup(config.cleanup)
         requests, _process = self.run_add_prompt(
@@ -1468,25 +1483,81 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(len(stored), 1)
         self.assertEqual(base64.b64decode(stored[0][1]).decode(), 'Created Category')
         self.assertEqual(base64.b64decode(stored[0][2]).decode(), 'New Category Prompt')
-        placement_request = next(item for item in requests
-                                 if self.menu_title(item) == 'Category Placement:')
-        self.assertEqual(placement_request['items'], ['Existing Category', 'New Category'])
         order = (Path(config.name) / 'prompt-picker' / 'prompt-order.tsv').read_text().splitlines()
         self.assertEqual(len(order), 1)
         self.assertEqual(base64.b64decode(order[0].split('\t')[0]).decode(), 'Created Category')
+        category_order = (Path(config.name) / 'prompt-picker' / 'category-order.tsv').read_text()
+        self.assertIn(self.encoded('Created Category'), category_order.splitlines())
+        category_menu = [item for item in requests if self.menu_title(item) == 'Prompts:'][-1]
+        self.assertIn('Created Category', category_menu['items'])
 
-    def test_invalid_existing_category_selection_fails_without_creating_data(self):
+    def test_add_category_saves_requested_name_and_position_and_survives_restart(self):
         config = self.make_no_list_config()
         self.addCleanup(config.cleanup)
-        requests, process = self.run_add_prompt(
-            config.name, placement='Existing Category', category='missing-category')
-
-        self.assertIn('Select Category:', [self.menu_title(item) for item in requests])
-        self.assertNotIn('Prompt Name:', [self.menu_title(item) for item in requests])
-        self.assertIn('selected existing category is unavailable', process.stderr)
         store = Path(config.name) / 'prompt-picker'
-        self.assertFalse((store / 'custom-prompts.tsv').exists())
-        self.assertFalse((store / 'prompt-order.tsv').exists())
+        store.mkdir()
+        categories = ('Category Alpha', 'Category Beta')
+        (store / 'custom-prompts.tsv').write_text('\n'.join(
+            self.custom_record(f'category-{index}', category, f'Prompt {index}', 'body')
+            for index, category in enumerate(categories)) + '\n')
+        (store / 'category-order.tsv').write_text(''.join(
+            self.encoded(category) + '\n' for category in categories))
+
+        requests, process, visible = self.run_add_category(
+            config.name, 'Created Empty Category', 'Position', 2)
+        self.assertEqual(process.stdout, '')
+        self.assertEqual(visible[:3], [
+            'Category Alpha', 'Created Empty Category', 'Category Beta'])
+        saved_order = [base64.b64decode(row).decode() for row in
+                       (store / 'category-order.tsv').read_text().splitlines()]
+        self.assertEqual(saved_order[:3], [
+            'Category Alpha', 'Created Empty Category', 'Category Beta'])
+        prompts_request = next(
+            item for item in requests
+            if self.menu_title(item) == 'Prompts:' and
+            'Created Empty Category' in item['items'])
+        args = prompts_request['arguments']
+        descriptors = picker.decode_category_edit_records(
+            args[args.index('-category-edit-records') + 1])
+        empty_category = next(
+            item for item in descriptors if item['category'] == 'Created Empty Category')
+        self.assertEqual((empty_category['custom_count'], empty_category['builtin_count']),
+                         (0, 0))
+        self.assertEqual(prompts_request['items'][empty_category['row']],
+                         'Created Empty Category')
+        stored_prompts = (store / 'custom-prompts.tsv').read_text().splitlines()
+        self.assertEqual(len(stored_prompts), 2)
+        self.assertNotIn(self.encoded('Created Empty Category'),
+                         [row.split('\t')[1] for row in stored_prompts])
+
+        def inspect_saved_categories(request_data, _index):
+            if self.menu_title(request_data) == 'No file list found:':
+                return '1. Prompts'
+            return None
+
+        loaded_requests, _process = self.run_picker(config.name, inspect_saved_categories)
+        reloaded = next(item['items'] for item in loaded_requests
+                        if self.menu_title(item) == 'Prompts:')
+        self.assertEqual(reloaded[:3], [
+            'Category Alpha', 'Created Empty Category', 'Category Beta'])
+
+    def test_prompts_menu_replaces_standalone_add_prompt_with_add_category(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+
+        def choose(request_data, _index):
+            if self.menu_title(request_data) == 'No file list found:':
+                return '1. Prompts'
+            return None
+
+        requests, process = self.run_picker(config.name, choose)
+        self.assertEqual(process.stdout, '')
+        prompts = next(item for item in requests if self.menu_title(item) == 'Prompts:')
+        self.assertEqual(prompts['items'][-1], 'Add Category')
+        self.assertNotIn('Add Prompt', prompts['items'])
+        self.assertFalse(any(self.menu_title(item) in {
+            'Category Placement:', 'Category Name:', 'Prompt Name:', 'Prompt Body:',
+        } for item in requests))
 
     def test_custom_edit_replaces_only_the_record_with_its_stable_id(self):
         config = self.make_no_list_config()

@@ -472,12 +472,12 @@ def clean_legacy_prompt_name(name):
     return re.sub(r'^[0-9]+\.\s*', '', name, count=1)
 
 
-def attach_prompt_order_controls(grid, Gtk, position, row=2):
+def attach_prompt_order_controls(grid, Gtk, position, row=2, initial_mode='Position'):
     """Add the order selector to the prompt editor and return its controls."""
     order_combo = Gtk.ComboBoxText()
     for option in ('First', 'Last', 'Position'):
         order_combo.append_text(option)
-    order_combo.set_active(2)
+    order_combo.set_active(('First', 'Last', 'Position').index(initial_mode))
     order_position = Gtk.SpinButton.new_with_range(1, 10000, 1)
     order_position.set_value(max(1, position))
     order_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -584,14 +584,36 @@ def category_action_payload(action, record, name=None, mode=None, position=None)
     return None
 
 
-def attach_category_order_controls(grid, Gtk, position, count):
+def category_add_action_payload(name, mode, position):
+    """Build a request to create a named category at its selected position."""
+    if not name or mode not in ('First', 'Last', 'Position'):
+        return None
+    name64 = base64.b64encode(name.encode()).decode('ascii')
+    return '\x1cCATEGORY_ADD\x1c' + '\t'.join((name64, mode, str(position)))
+
+
+def prompt_creation_action_payload(fields):
+    """Encode the existing prompt editor values for a new custom prompt."""
+    category, name, targets, target_source, references, reference_source, body, mode, position, requires_input, input_label, input_placeholder, input_placement, target_placement, source_placement = fields
+    encoded = (base64.b64encode(category.encode()).decode('ascii'),
+               base64.b64encode(name.encode()).decode('ascii'), targets, target_source,
+               references, reference_source,
+               base64.b64encode(body.encode()).decode('ascii') or '-', mode, str(position),
+               requires_input, base64.b64encode(input_label.encode()).decode('ascii'),
+               base64.b64encode(input_placeholder.encode()).decode('ascii'),
+               input_placement, target_placement, source_placement)
+    return '\x1cCREATE_PROMPT\x1c' + '\t'.join(encoded)
+
+
+def attach_category_order_controls(grid, Gtk, position, count, adding=False):
     """Add a bounded order selector to the category editor."""
     order_combo = Gtk.ComboBoxText()
     for option in ('First', 'Last', 'Position'):
         order_combo.append_text(option)
-    order_combo.set_active(2)
-    order_position = Gtk.SpinButton.new_with_range(1, max(1, count), 1)
-    order_position.set_value(min(max(1, position), max(1, count)))
+    order_combo.set_active(1 if adding else 2)
+    order_count = count + (1 if adding else 0)
+    order_position = Gtk.SpinButton.new_with_range(1, max(1, order_count), 1)
+    order_position.set_value(min(max(1, position), max(1, order_count)))
     order_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
     order_row.pack_start(order_combo, False, False, 0)
     order_row.pack_start(order_position, False, False, 0)
@@ -734,13 +756,20 @@ def run_window(script):
             # row from an earlier menu.  A large project inventory can then
             # push prompt actions beyond the visible viewport after a root
             # switch, so size the prompt column from the current model.
-            self.model = Gtk.ListStore(str, int, str, str, str, str, str)
+            self.model = Gtk.ListStore(str, int, str, str, str, str, str, str)
             self.view = Gtk.TreeView(model=self.model)
             self.view.set_headers_visible(False)
             self.prompt_column = Gtk.TreeViewColumn('', Gtk.CellRendererText(), text=0)
             self.prompt_column.set_sizing(Gtk.TreeViewColumnSizing.AUTOSIZE)
             self.prompt_column.set_expand(True)
             self.view.append_column(self.prompt_column)
+            add_prompt_renderer = Gtk.CellRendererText()
+            add_prompt_renderer.set_property('foreground', '#2e7d32')
+            add_prompt_renderer.set_padding(5, 2)
+            self.add_prompt_column = Gtk.TreeViewColumn('', add_prompt_renderer, text=7)
+            self.add_prompt_column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+            self.add_prompt_column.set_fixed_width(112)
+            self.view.append_column(self.add_prompt_column)
             edit_renderer = Gtk.CellRendererText()
             edit_renderer.set_property('foreground', '#3465a4')
             edit_renderer.set_padding(5, 2)
@@ -1260,6 +1289,7 @@ def run_window(script):
                 } & set(self.prompt_edit_records_by_row)
             show_prompt_actions = bool(self.prompt_action_rows or
                                        self.category_action_records_by_row)
+            self.add_prompt_column.set_visible(bool(self.category_action_records_by_row))
             self.edit_column.set_visible(show_prompt_actions)
             self.delete_column.set_visible(show_prompt_actions)
             self.prompt_action_press = None
@@ -1337,6 +1367,7 @@ def run_window(script):
                     record['id'] if record else (category_record['category'] if category_record else ''),
                     (self.choice_item_ids[index] if self.choice_item_ids is not None
                      else str(index)),
+                    '[Add Prompt]' if category_record else '',
                 ])
                 value = str(index) if self.by_index else item
                 identity = (self.choice_item_ids[index] if self.choice_item_ids is not None
@@ -1392,7 +1423,9 @@ def run_window(script):
             if not hit:
                 return None
             path, column, _cell_x, _cell_y = hit
-            if column == self.edit_column:
+            if column == self.add_prompt_column:
+                action = 'Add Prompt'
+            elif column == self.edit_column:
                 action = 'Edit'
             elif column == self.delete_column:
                 action = 'Delete'
@@ -1400,6 +1433,8 @@ def run_window(script):
                 return None
             model_iter = self.model.get_iter(path)
             kind, prompt_id = self.model[model_iter][4], self.model[model_iter][5]
+            if action == 'Add Prompt' and kind != 'category':
+                return None
             identity = (kind, prompt_id)
             if (not kind or not prompt_id or
                     (identity not in self.prompt_edit_records and
@@ -1433,6 +1468,9 @@ def run_window(script):
         def show_prompt_action(self, action, identity):
             if identity[0] == 'category':
                 record = self.category_action_records.get(identity[1])
+                if action == 'Add Prompt' and record:
+                    self.add_prompt_dialog(record)
+                    return
                 if action == 'Edit' and record:
                     self.edit_category_dialog(record)
                     return
@@ -1523,7 +1561,7 @@ def run_window(script):
                                    for character in name):
                     error_label.set_text('Category Name must be non-empty and fit on one line.')
                     continue
-                if name.casefold() == 'add prompt':
+                if name.casefold() == 'add category':
                     error_label.set_text('That name is reserved for a Prompts action.')
                     continue
                 duplicate = any(
@@ -1536,6 +1574,59 @@ def run_window(script):
                 payload = category_action_payload(
                     'Edit', record, name=name, mode=order_combo.get_active_text(),
                     position=order_position.get_value_as_int())
+                dialog.destroy()
+                if payload is not None:
+                    self.reply_prompt_menu_action(payload)
+                return
+
+        def add_category_dialog(self):
+            dialog = Gtk.Dialog(title='Add Category', transient_for=self,
+                                flags=Gtk.DialogFlags.MODAL)
+            dialog.set_default_size(560, 180)
+            dialog.set_default_response(Gtk.ResponseType.OK)
+            dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
+            dialog.add_button('Create', Gtk.ResponseType.OK)
+            content = dialog.get_content_area()
+            content.set_border_width(12)
+            content.set_spacing(8)
+            grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+            content.pack_start(grid, True, True, 0)
+            name_entry = Gtk.Entry()
+            grid.attach(Gtk.Label(label='Category Name:', xalign=0), 0, 0, 1, 1)
+            grid.attach(name_entry, 1, 0, 1, 1)
+            category_count = len(self.category_edit_categories)
+            order_combo, order_position = attach_category_order_controls(
+                grid, Gtk, category_count + 1, category_count, adding=True)
+            error_label = Gtk.Label(xalign=0)
+            error_label.set_line_wrap(True)
+            content.pack_start(error_label, False, False, 0)
+            dialog.show_all()
+            order_position.set_sensitive(order_combo.get_active_text() == 'Position')
+            def focus_category_name():
+                name_entry.grab_focus()
+                return False
+            GLib.idle_add(focus_category_name)
+            while True:
+                response = dialog.run()
+                if response != Gtk.ResponseType.OK:
+                    dialog.destroy()
+                    return
+                name = name_entry.get_text().strip()
+                if not name or any(ord(character) < 32 or ord(character) == 127
+                                   for character in name):
+                    error_label.set_text('Category Name must be non-empty and fit on one line.')
+                    continue
+                if name.casefold() == 'add category':
+                    error_label.set_text('That name is reserved for a Prompts action.')
+                    continue
+                duplicate = any(
+                    clean_legacy_category_name(category).casefold() == name.casefold()
+                    for category in self.category_edit_categories)
+                if duplicate:
+                    error_label.set_text('A category with that name already exists.')
+                    continue
+                payload = category_add_action_payload(
+                    name, order_combo.get_active_text(), order_position.get_value_as_int())
                 dialog.destroy()
                 if payload is not None:
                     self.reply_prompt_menu_action(payload)
@@ -1573,8 +1664,38 @@ def run_window(script):
             self.reply(conn, value)
 
         def edit_prompt_dialog(self, record):
+            self.prompt_editor_dialog(record, create=False)
+
+        def add_prompt_dialog(self, category_record):
+            category = category_record['category']
+            record = {
+                'kind': 'new', 'id': '', 'category': category, 'name': '',
+                'targets': 'No', 'target_source': 'FILEPATH.md',
+                'references': 'No', 'reference_source': 'FILEPATH.md', 'body': '',
+                'overridden': False,
+                'position': category_record['custom_count'] +
+                            category_record['builtin_count'] + 1,
+                'requires_user_input': 'No',
+                'input_prompt_label': DEFAULT_INPUT_PROMPT_LABEL,
+                'input_placeholder': DEFAULT_INPUT_PLACEHOLDER,
+                'input_placement': 'top', 'target_placement': 'top',
+                'source_placement': 'top',
+                'default_category': category, 'default_name': '',
+                'default_targets': 'No', 'default_target_source': 'FILEPATH.md',
+                'default_references': 'No', 'default_reference_source': 'FILEPATH.md',
+                'default_body': '', 'default_requires_user_input': 'No',
+                'default_input_prompt_label': DEFAULT_INPUT_PROMPT_LABEL,
+                'default_input_placeholder': DEFAULT_INPUT_PLACEHOLDER,
+                'default_input_placement': 'top',
+                'default_target_placement': 'top', 'default_source_placement': 'top',
+            }
+            self.prompt_editor_dialog(record, create=True)
+
+        def prompt_editor_dialog(self, record, create=False):
             prompt_name = clean_legacy_prompt_name(record['name'])
-            dialog = Gtk.Dialog(title=f"Edit Prompt: {prompt_name}",
+            dialog_title = (f"Add Prompt: {clean_legacy_category_name(record['category'])}"
+                            if create else f"Edit Prompt: {prompt_name}")
+            dialog = Gtk.Dialog(title=dialog_title,
                                 transient_for=self, flags=Gtk.DialogFlags.MODAL)
             dialog.set_default_size(1180, 900)
             dialog.set_resizable(True)
@@ -1601,6 +1722,9 @@ def run_window(script):
                 category_combo.append_text(category)
             category_entry = category_combo.get_child()
             category_entry.set_text(record['category'])
+            if create:
+                category_entry.set_editable(False)
+                category_combo.set_sensitive(False)
             grid.attach(Gtk.Label(label='Category:', xalign=0), 0, 1, 1, 1)
             grid.attach(category_combo, 1, 1, 1, 1)
 
@@ -1727,7 +1851,8 @@ def run_window(script):
             grid.attach(body_panes, 0, 12, 2, 1)
 
             order_combo, order_position = attach_prompt_order_controls(
-                grid, Gtk, record.get('position', 1), row=13)
+                grid, Gtk, record.get('position', 1), row=13,
+                initial_mode='Last' if create else 'Position')
 
             def refresh_edit_preview(*_args):
                 context = {
@@ -1788,6 +1913,11 @@ def run_window(script):
             target_source.set_sensitive(targets_check.get_active())
             reference_source.set_sensitive(references_check.get_active())
             refresh_edit_preview()
+            if create:
+                def focus_prompt_name():
+                    name_entry.grab_focus()
+                    return False
+                GLib.idle_add(focus_prompt_name)
             while True:
                 response = dialog.run()
                 if response == Gtk.ResponseType.APPLY:
@@ -1882,8 +2012,27 @@ def run_window(script):
                           if target_placement.get_active() >= 0 else 'bottom',
                           placement_options[source_placement.get_active()]
                           if source_placement.get_active() >= 0 else 'bottom']
-                value = '\x1cEDIT\x1c' + '\t'.join(fields)
-                self.repeat_rewind = 2 if category_value != record['category'] else 1
+                if create:
+                    value = prompt_creation_action_payload([
+                        category_value, name_value,
+                        'Yes' if targets_check.get_active() else 'No',
+                        target_source.get_active_text() if targets_check.get_active() else '-',
+                        'Yes' if references_check.get_active() else 'No',
+                        reference_source.get_active_text() if references_check.get_active() else '-',
+                        body_value, order_combo.get_active_text(),
+                        order_position.get_value_as_int(),
+                        'Yes' if input_required.get_active() else 'No',
+                        input_label_value, input_placeholder_value,
+                        input_placement_value,
+                        placement_options[target_placement.get_active()]
+                        if target_placement.get_active() >= 0 else 'top',
+                        placement_options[source_placement.get_active()]
+                        if source_placement.get_active() >= 0 else 'top',
+                    ])
+                    self.repeat_rewind = 1
+                else:
+                    value = '\x1cEDIT\x1c' + '\t'.join(fields)
+                    self.repeat_rewind = 2 if category_value != record['category'] else 1
                 dialog.destroy()
                 if self.pending:
                     conn, self.pending = self.pending, None
@@ -2174,6 +2323,9 @@ def run_window(script):
                 return
             value = self.selected_value()
             if value is None:
+                return
+            if self.title == 'Prompts:' and value == 'Add Category':
+                self.add_category_dialog()
                 return
             self.commit_choice(value, value)
 
