@@ -76,12 +76,12 @@ class PromptAssemblyTests(unittest.TestCase):
             body, context, False, True, 'Describe the task:', '{{TASK}}', 'investigate'),
             expected)
 
-    def test_missing_token_fallback_precedes_appended_context(self):
+    def test_missing_token_defaults_to_top_before_the_prompt_body(self):
         result = prompt_assembly.assemble_prompt(
             'Review this project.', 'Read-only references:\n\n- File: `notes.md`',
             False, True, 'Task details', '{{MISSING}}', 'Check the failing test.')
         self.assertEqual(result, (
-            'Review this project.\n\n## Task details\nCheck the failing test.\n\n'
+            '## Task details\nCheck the failing test.\n\nReview this project.\n\n'
             'Read-only references:\n\n- File: `notes.md`'))
 
     def test_missing_token_can_prepend_input_before_the_prompt_body(self):
@@ -119,6 +119,93 @@ class PromptAssemblyTests(unittest.TestCase):
         self.assertEqual(result, 'Analyze the Challenge above: The application crashes.')
         self.assertNotIn('## Issue Summary', result)
 
+    def test_each_reference_token_replaces_only_its_matching_selected_context(self):
+        target = 'Editable targets:\n\n- File: `target.py`'
+        source = 'Read-only references:\n\n- File: `source.md`'
+        cases = (
+            ('Inspect {{TARGET_REFERENCES}}.', target, '',
+             'Inspect ' + target + '.'),
+            ('Compare {{SOURCE_REFERENCES}}.', '', source,
+             'Compare ' + source + '.'),
+        )
+        for body, target_block, source_block, expected in cases:
+            with self.subTest(body=body):
+                self.assertEqual(prompt_assembly.assemble_prompt(
+                    body, target_references=target_block,
+                    source_references=source_block), expected)
+
+    def test_reference_tokens_are_exact_and_repeated_tokens_do_not_add_fallbacks(self):
+        target = 'Editable targets:\n\n- File: `target.py`'
+        source = 'Read-only references:\n\n- File: `source.md`'
+        result = prompt_assembly.assemble_prompt(
+            'Target {{TARGET_REFERENCES}} / {{TARGET_REFERENCES}}; '
+            'source {{SOURCE_REFERENCES}}.',
+            target_references=target, source_references=source,
+            target_placement='top', source_placement='top')
+        self.assertEqual(result, (
+            'Target ' + target + ' / ' + target + '; source ' + source + '.'))
+        self.assertEqual(result.count('Editable targets:'), 2)
+        self.assertEqual(result.count('Read-only references:'), 1)
+
+    def test_reference_fallbacks_use_independent_top_and_bottom_positions(self):
+        target = 'Editable targets:\n\n- File: `target.py`'
+        source = 'Read-only references:\n\n- File: `source.md`'
+        self.assertEqual(prompt_assembly.assemble_prompt(
+            'Prompt body.', target_references=target, source_references=source,
+            target_placement='top', source_placement='bottom'),
+            target + '\n\nPrompt body.\n\n' + source)
+        self.assertEqual(prompt_assembly.assemble_prompt(
+            'Prompt body.', target_references=target, source_references=source,
+            target_placement='bottom', source_placement='top'),
+            source + '\n\nPrompt body.\n\n' + target)
+
+    def test_reference_and_input_fallback_order_is_stable_on_each_side(self):
+        target = 'Editable targets'
+        source = 'Read-only references'
+        self.assertEqual(prompt_assembly.assemble_prompt(
+            'Prompt body.', requires_user_input=True, input_label='Notes',
+            placeholder='{{NOTES}}', user_input='User notes', input_placement='top',
+            target_references=target, source_references=source,
+            target_placement='top', source_placement='top'),
+            'Editable targets\n\nRead-only references\n\n## Notes\nUser notes\n\nPrompt body.')
+        self.assertEqual(prompt_assembly.assemble_prompt(
+            'Prompt body.', requires_user_input=True, input_label='Notes',
+            placeholder='{{NOTES}}', user_input='User notes', input_placement='bottom',
+            target_references=target, source_references=source,
+            target_placement='bottom', source_placement='bottom'),
+            'Prompt body.\n\n## Notes\nUser notes\n\nEditable targets\n\nRead-only references')
+
+    def test_reference_words_are_not_tokens_and_inactive_context_adds_no_sections(self):
+        body = 'The source references and target references remain ordinary prose.'
+        self.assertEqual(prompt_assembly.assemble_prompt(body), body)
+        _guidance, preview = prompt_assembly.sample_assembly(body, {})
+        self.assertEqual(preview, body)
+
+    def test_preview_and_runtime_cli_share_reference_token_assembly(self):
+        body = ('Use {{TARGET_REFERENCES}}. Add {{USER_NOTES}}. Then cite '
+                '{{SOURCE_REFERENCES}} and {{SOURCE_REFERENCES}}.')
+        context = {
+            'targets': 'Yes', 'target_source': 'FILEPATH.md',
+            'references': 'Yes', 'reference_source': 'FILEPATH.md',
+            'requires_user_input': 'Yes', 'input_prompt_label': 'Notes:',
+            'input_placeholder': '{{USER_NOTES}}', 'input_placement': 'top',
+            'target_placement': 'top', 'source_placement': 'bottom',
+        }
+        _guidance, preview = prompt_assembly.sample_assembly(body, context)
+        target = ('Editable targets (process according to the prompt body):\n\n'
+                  '- Source: `FILEPATH.md`\n  File: `<sample-target-file.ext>`')
+        source = ('Read-only references (do not modify):\n\n'
+                  '- Source: `FILEPATH.md`\n  File: `<sample-reference.md>`')
+        fields = (body, target, source, 'No', 'No', 'Yes', 'Notes:',
+                  '{{USER_NOTES}}', '<sample user input text>', 'top', 'top', 'bottom')
+        helper = Path(__file__).resolve().parents[1] / 'prompt_assembly.py'
+        process = subprocess.run(
+            ['python3', str(helper), '--assemble'],
+            input='\0'.join(fields).encode() + b'\0', capture_output=True, check=True)
+        runtime = base64.b64decode(process.stdout).decode()
+        self.assertEqual(runtime, preview)
+        self.assertEqual(runtime.count('Read-only references (do not modify):'), 2)
+
     def test_placeholder_warning_only_applies_to_enabled_input_without_a_token(self):
         self.assertTrue(prompt_assembly.needs_placeholder_warning(
             'Review this change.', True, '{{TASK}}'))
@@ -141,12 +228,11 @@ class PromptAssemblyTests(unittest.TestCase):
             '- Source: `FILEPATH.md`\n  File: `<sample-target-file.ext>`\n\n'
             'Read-only references (do not modify):\n\n'
             '- Source: `FILEPATH.md`\n  File: `<sample-reference.md>`')
-        self.assertEqual(preview, prompt_assembly.assemble_prompt(
-            body, sample_context, False, True, 'Task notes:', '{{TASK}}',
-            '<sample user input text>'))
-        self.assertIn('Target files: Active', guidance)
-        self.assertIn('Reference files: Active', guidance)
-        self.assertIn('Runtime text: Active — Label: "Task notes:", Token: \'{{TASK}}\'.',
+        self.assertEqual(preview,
+                         sample_context + '\n\nApply this request: <sample user input text>')
+        self.assertIn('Target references: Active', guidance)
+        self.assertIn('Source references: Active', guidance)
+        self.assertIn('Runtime text: Active — Label: "Task notes:", Token: \'{{TASK}}\';',
                       guidance)
         self.assertIn("Place '{{TASK}}' anywhere in your Prompt Body", guidance)
         self.assertIn("automatically appended under '## Task notes'", guidance)
@@ -187,6 +273,47 @@ class PromptAssemblyTests(unittest.TestCase):
                 self.assertIn(expected_heading + '\n<sample user input text>', preview)
                 self.assertIn(f'under \'{expected_heading}\'', guidance)
 
+    def test_omitted_tokens_default_all_active_fallbacks_to_top(self):
+        context = {
+            'targets': 'Yes', 'references': 'Yes', 'requires_user_input': 'Yes',
+            'input_prompt_label': 'Notes:', 'input_placeholder': '{{USER_INPUT}}',
+        }
+        _guidance, preview = prompt_assembly.sample_assembly('Review this change.', context)
+        self.assertTrue(preview.startswith(
+            'Editable targets (process according to the prompt body):'))
+        self.assertIn('\n\nRead-only references (do not modify):', preview)
+        self.assertIn('\n\n## Notes\n<sample user input text>\n\nReview this change.', preview)
+        self.assertEqual(prompt_assembly.assemble_prompt(
+            'Body', requires_user_input=True, user_input='Input',
+            target_references='Targets', source_references='Sources'),
+            'Targets\n\nSources\n\n## Enter your input\nInput\n\nBody')
+
+
+class FallbackSelectorStateTests(unittest.TestCase):
+    def test_each_selector_locks_and_unlocks_as_its_token_changes(self):
+        for token in ('{{USER_INPUT}}', '{{TARGET_REFERENCES}}',
+                      '{{SOURCE_REFERENCES}}'):
+            with self.subTest(token=token):
+                selector = Mock()
+                status = Mock()
+                self.assertTrue(picker.update_fallback_selector(
+                    'Before ' + token + ' after', token, True, selector, status))
+                selector.set_sensitive.assert_called_with(False)
+                status.set_text.assert_called_with('Explicitly placed in body')
+
+                self.assertFalse(picker.update_fallback_selector(
+                    'Before after', token, True, selector, status))
+                selector.set_sensitive.assert_called_with(True)
+                status.set_text.assert_called_with('Fallback applies when token is omitted')
+
+    def test_inactive_selector_stays_disabled(self):
+        selector = Mock()
+        status = Mock()
+        self.assertFalse(picker.update_fallback_selector(
+            '{{USER_INPUT}}', '{{USER_INPUT}}', False, selector, status))
+        selector.set_sensitive.assert_called_once_with(False)
+        status.set_text.assert_called_once_with('Inactive')
+
     def test_cli_assembly_used_by_shell_returns_the_shared_result(self):
         fields = ('Review {{TASK}}.', 'Editable targets:\n\n- File: `a.py`',
                   'No', 'Yes', 'Task notes:', '{{TASK}}', 'Check the fix.')
@@ -199,7 +326,7 @@ class PromptAssemblyTests(unittest.TestCase):
                              fields[0], fields[1], fields[2] == 'Yes',
                              fields[3] == 'Yes', fields[4], fields[5], fields[6]))
 
-    def test_cli_assembly_accepts_placement_and_old_rows_default_to_bottom(self):
+    def test_cli_assembly_accepts_placement_and_omitted_placement_defaults_to_top(self):
         helper = Path(__file__).resolve().parents[1] / 'prompt_assembly.py'
         fields = ('Review this project.', '', 'No', 'Yes', 'Task notes:',
                   '{{TASK}}', 'Check it.', 'top')
@@ -213,7 +340,7 @@ class PromptAssemblyTests(unittest.TestCase):
             input='\0'.join(fields[:7]).encode() + b'\0',
             capture_output=True, check=True)
         self.assertEqual(base64.b64decode(old.stdout).decode(),
-                         'Review this project.\n\n## Task notes\nCheck it.')
+                         '## Task notes\nCheck it.\n\nReview this project.')
 
 
 class CategoryActionUITests(unittest.TestCase):
@@ -368,6 +495,26 @@ class PromptNameAndOrderUITests(unittest.TestCase):
         self.assertEqual(records[0]['input_placement'], 'top')
         self.assertEqual(records[0]['default_input_placement'], 'bottom')
 
+    def test_v4_packed_prompt_edit_records_include_independent_reference_placements(self):
+        fields = [
+            '4', 'custom', 'stable-id', 'Review', 'Prompt Name',
+            'Yes', 'Both', 'Yes', 'FILEPATH.md', 'Use both references', 'No',
+            'Review', 'Prompt Name', 'Yes', 'Both', 'Yes', 'FILEPATH.md',
+            'Use both references', '2',
+            'Yes', 'Describe the task:', '{{TASK}}', 'No',
+            'Enter your input:', '{{USER_INPUT}}', 'top', 'bottom',
+            'top', 'bottom', 'bottom', 'top',
+        ]
+        payload = base64.b64encode(('\0'.join(fields) + '\0').encode()).decode()
+
+        records = picker.decode_prompt_edit_records('v4:' + payload)
+
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]['target_placement'], 'top')
+        self.assertEqual(records[0]['default_target_placement'], 'bottom')
+        self.assertEqual(records[0]['source_placement'], 'bottom')
+        self.assertEqual(records[0]['default_source_placement'], 'top')
+
     def test_order_controls_are_attached_between_category_and_targets_and_shown(self):
         grid = Mock()
         gtk = Mock()
@@ -413,7 +560,7 @@ class PromptNameAndOrderUITests(unittest.TestCase):
         context = picker.prompt_body_context(arguments)
         self.assertEqual(context['input_prompt_label'], 'Issue Summary?')
         self.assertEqual(context['input_placeholder'], '{{ISSUE_TEXT}}')
-        self.assertEqual(context['input_placement'], 'bottom')
+        self.assertEqual(context['input_placement'], 'top')
         self.assertEqual(picker.prompt_body_context(arguments + ['top'])['input_placement'],
                          'top')
 
@@ -421,6 +568,12 @@ class PromptNameAndOrderUITests(unittest.TestCase):
             'Review the selected project.', context)
         self.assertIn("Label: \"Issue Summary?\", Token: '{{ISSUE_TEXT}}'", guidance)
         self.assertIn("## Issue Summary\n<sample user input text>", preview)
+
+        extended = arguments + ['top', 'bottom', 'top']
+        extended_context = picker.prompt_body_context(extended)
+        self.assertEqual(extended_context['target_placement'], 'bottom')
+        self.assertEqual(extended_context['source_placement'], 'top')
+        self.assertEqual(extended_context['input_placement'], 'top')
 
     def test_runtime_input_request_requires_its_multiline_marker(self):
         self.assertTrue(picker.is_runtime_input_request(
@@ -547,13 +700,14 @@ class PromptDeleteFlowTests(unittest.TestCase):
                             requires_user_input='No',
                             input_prompt_label='Enter your input:',
                             input_placeholder='{{USER_INPUT}}',
-                            input_placement='bottom'):
+                            input_placement='bottom', target_placement='bottom',
+                            source_placement='bottom'):
         fields = (
             'custom', prompt_id, self.encoded(category), self.encoded(name),
             'No', '-', 'No', '-', self.encoded(body), 'Save',
             order_mode, str(order_position), requires_user_input,
             self.encoded(input_prompt_label), self.encoded(input_placeholder),
-            input_placement,
+            input_placement, target_placement, source_placement,
         )
         return '\x1cEDIT\x1c' + '\t'.join(fields)
 
@@ -655,7 +809,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
                        order_mode='Last', position='1', requires_user_input='No',
                        input_prompt_label='Enter your input:',
                        input_placeholder='{{USER_INPUT}}',
-                       input_placement='bottom'):
+                       input_placement='top', target_placement='top',
+                       source_placement='top'):
         state = {'started': False}
 
         def choose(request_data, _index):
@@ -678,10 +833,9 @@ class PromptDeleteFlowTests(unittest.TestCase):
             if title == 'Prompt Name:':
                 return name
             if title == 'Prompt Body:':
-                if requires_user_input == 'Yes':
-                    packed_body = base64.b64encode(body.encode()).decode()
-                    return f'\x1ePICKER_BODY_V1\x1e{input_placement}:{packed_body}'
-                return body
+                packed_body = base64.b64encode(body.encode()).decode()
+                return (f'\x1ePICKER_BODY_V2\x1e{input_placement}:{target_placement}:'
+                        f'{source_placement}:{packed_body}')
             if title == 'Has Targets?:':
                 return targets
             if title == 'Target Source:':
@@ -869,7 +1023,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                         record['references'], record['reference_source'], self.encoded(record['body']),
                         'Save', 'Position', '1', 'Yes', self.encoded('Branch context:'),
                         self.encoded('{{BRANCH_CONTEXT}}'),
-                        'top',
+                        'top', 'top', 'bottom',
                     )
                     return '\x1cEDIT\x1c' + '\t'.join(fields)
                 state['loaded'] = record
@@ -883,10 +1037,45 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(row[9]).decode(), 'Branch context:')
         self.assertEqual(base64.b64decode(row[10]).decode(), '{{BRANCH_CONTEXT}}')
         self.assertEqual(row[11], 'top')
+        self.assertEqual(row[12:14], ['top', 'bottom'])
         self.assertIsNotNone(state['loaded'])
         self.assertEqual(state['loaded']['requires_user_input'], 'Yes')
         self.assertEqual(state['loaded']['input_placeholder'], '{{BRANCH_CONTEXT}}')
         self.assertEqual(state['loaded']['input_placement'], 'top')
+        self.assertEqual(state['loaded']['target_placement'], 'top')
+        self.assertEqual(state['loaded']['source_placement'], 'bottom')
+
+    def test_legacy_custom_and_builtin_records_default_reference_placements_to_bottom(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        store = Path(config.name) / 'prompt-picker'
+        store.mkdir()
+        (store / 'custom-prompts.tsv').write_text(self.custom_record(
+            'legacy-targets', '2. AGENTS.md', 'Legacy target prompt', 'target body') + '\n')
+        (store / 'builtin-overrides.tsv').write_text(self.builtin_override(
+            'agents.update', '2. AGENTS.md', 'Edited AGENTS', 'agents body') + '\n')
+        state = {'opened': False, 'records': None}
+
+        def choose(request_data, _index):
+            title = self.menu_title(request_data)
+            if title == 'No file list found:':
+                return '1. Prompts'
+            if title == 'Prompts:' and not state['opened']:
+                state['opened'] = True
+                return '2. AGENTS.md'
+            if title == 'AGENTS.md:':
+                arguments = request_data['arguments']
+                state['records'] = picker.decode_prompt_edit_records(
+                    arguments[arguments.index('-prompt-edit-records') + 1])
+            return None
+
+        self.run_picker(config.name, choose)
+
+        self.assertEqual({record['id']: (record['target_placement'], record['source_placement'])
+                          for record in state['records']}, {
+                              'legacy-targets': ('bottom', 'bottom'),
+                              'agents.update': ('bottom', 'bottom'),
+                          })
 
     def test_git_is_first_prompt_category_and_generates_original_commit_prompt(self):
         config = self.make_no_list_config()
@@ -1076,7 +1265,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
             'targets': 'Yes', 'target_source': 'Both',
             'references': 'Yes', 'reference_source': 'FILEPATH.md',
             'requires_user_input': 'No', 'input_prompt_label': 'Enter your input:',
-            'input_placeholder': '{{USER_INPUT}}', 'input_placement': 'bottom',
+            'input_placeholder': '{{USER_INPUT}}', 'input_placement': 'top',
+            'target_placement': 'top', 'source_placement': 'top',
         })
         self.assertEqual(
             [self.menu_title(item) for item in requests if '-multiline' in item['arguments']],
@@ -1115,11 +1305,12 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(process.stdout, '')
         database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
         fields = database.read_text().strip().split('\t')
-        self.assertEqual(len(fields), 12)
+        self.assertEqual(len(fields), 14)
         self.assertEqual(fields[8], 'Yes')
         self.assertEqual(base64.b64decode(fields[9]).decode(), 'Enter your input:')
         self.assertEqual(base64.b64decode(fields[10]).decode(), '{{USER_INPUT}}')
-        self.assertEqual(fields[11], 'bottom')
+        self.assertEqual(fields[11], 'top')
+        self.assertEqual(fields[12:14], ['top', 'top'])
         self.assertIn('Requires custom text input at runtime? (Yes / No)',
                       [self.menu_title(item) for item in requests])
 
@@ -1142,7 +1333,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(loaded['requires_user_input'], 'Yes')
         self.assertEqual(loaded['input_prompt_label'], 'Enter your input:')
         self.assertEqual(loaded['input_placeholder'], '{{USER_INPUT}}')
-        self.assertEqual(loaded['input_placement'], 'bottom')
+        self.assertEqual(loaded['input_placement'], 'top')
 
     def test_add_prompt_persists_structure_input_body_and_order_after_preview_step(self):
         config = self.make_no_list_config()
@@ -1153,7 +1344,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
             target_source='Both', references='Yes',
             reference_source='Theory_Guide_Sections.md', order_mode='Last',
             requires_user_input='Yes', input_prompt_label='Change details:',
-            input_placeholder='{{DETAILS}}', input_placement='top')
+            input_placeholder='{{DETAILS}}', input_placement='top',
+            target_placement='top', source_placement='bottom')
         self.assertEqual(process.stdout, '')
         titles = [self.menu_title(item) for item in requests]
         expected_steps = (
@@ -1174,8 +1366,30 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(fields[9]).decode(), 'Change details:')
         self.assertEqual(base64.b64decode(fields[10]).decode(), '{{DETAILS}}')
         self.assertEqual(fields[11], 'top')
+        self.assertEqual(fields[12:14], ['top', 'bottom'])
         order_rows = (Path(config.name) / 'prompt-picker' / 'prompt-order.tsv').read_text()
         self.assertIn('\tcustom\t', order_rows)
+
+        loaded_state = {'opened': False, 'record': None}
+
+        def inspect_saved_placements(request_data, _index):
+            title = self.menu_title(request_data)
+            if title == 'No file list found:':
+                return '1. Prompts'
+            if title == 'Prompts:' and not loaded_state['opened']:
+                loaded_state['opened'] = True
+                return 'Complete Prompt'
+            if title == 'Complete Prompt:':
+                args = request_data['arguments']
+                records = picker.decode_prompt_edit_records(
+                    args[args.index('-prompt-edit-records') + 1])
+                loaded_state['record'] = next(
+                    record for record in records if record['name'] == 'Review Change')
+            return None
+
+        self.run_picker(config.name, inspect_saved_placements)
+        self.assertEqual((loaded_state['record']['target_placement'],
+                          loaded_state['record']['source_placement']), ('top', 'bottom'))
 
     def test_add_prompt_order_first_last_and_position_preserve_other_categories(self):
         changes = (
@@ -1309,7 +1523,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(menus[-1]['items'], ['1. Renamed Prompt', '2. Sibling Prompt'])
         updated = self.custom_record(
             'custom-1', 'Test Category', 'Renamed Prompt', 'updated body') + '\tNo\t' + \
-            self.encoded('Enter your input:') + '\t' + self.encoded('{{USER_INPUT}}') + '\tbottom'
+            self.encoded('Enter your input:') + '\t' + self.encoded('{{USER_INPUT}}') + \
+            '\tbottom\tbottom\tbottom'
         self.assertCountEqual(db.read_text().splitlines(), [updated, sibling])
 
     def test_custom_edit_persists_runtime_input_metadata(self):
@@ -1322,7 +1537,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
         payload = self.prompt_edit_payload(
             'custom-runtime', 'Runtime Input', 'Task Prompt', 'Do {{TASK}}.',
             requires_user_input='Yes', input_prompt_label='Describe the task:',
-            input_placeholder='{{TASK}}', input_placement='top')
+            input_placeholder='{{TASK}}', input_placement='top',
+            target_placement='top', source_placement='bottom')
 
         self.run_prompt_order_flow(config.name, 'Runtime Input', payload)
 
@@ -1331,6 +1547,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(row[9]).decode(), 'Describe the task:')
         self.assertEqual(base64.b64decode(row[10]).decode(), '{{TASK}}')
         self.assertEqual(row[11], 'top')
+        self.assertEqual(row[12:14], ['top', 'bottom'])
 
     def test_custom_delete_preserves_sibling_and_refreshes_menu(self):
         config = self.make_no_list_config()
@@ -1654,7 +1871,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertIn('state.create', rows)
         self.assertEqual(overrides.read_text().splitlines(), [
             other + '\tNo\t' + self.encoded('Enter your input:') + '\t' +
-            self.encoded('{{USER_INPUT}}') + '\tbottom',
+            self.encoded('{{USER_INPUT}}') + '\tbottom\tbottom\tbottom',
         ])
         self.assertFalse(hidden.exists())
 
@@ -2784,7 +3001,8 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
         return base64.b64encode(value.encode()).decode()
 
     def run_saved_prompt(self, body, user_input=None, placeholder='{{TASK}}',
-                         targets=False, input_placement='bottom'):
+                         targets=False, references=False, input_placement='bottom',
+                         target_placement=None, source_placement=None):
         with tempfile.TemporaryDirectory(prefix='picker-runtime-input-') as directory:
             root = Path(directory)
             (root / 'FILEPATH.md').write_text('PY | Target | src.py\n', encoding='utf-8')
@@ -2798,11 +3016,15 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             record_fields = [
                 'runtime-prompt', self.encoded('Runtime Input'), self.encoded('Task Prompt'),
                 'Yes' if targets else 'No', 'FILEPATH.md' if targets else '-',
-                'No', '-', self.encoded(body), 'Yes', self.encoded('Describe the task:'),
+                'Yes' if references else 'No', 'FILEPATH.md' if references else '-',
+                self.encoded(body), 'Yes', self.encoded('Describe the task:'),
                 self.encoded(placeholder),
             ]
-            if input_placement is not None:
-                record_fields.append(input_placement)
+            if (input_placement is not None or target_placement is not None or
+                    source_placement is not None):
+                record_fields.append(input_placement or 'bottom')
+            if target_placement is not None or source_placement is not None:
+                record_fields.extend((target_placement or 'bottom', source_placement or 'bottom'))
             record = '\t'.join(record_fields)
             database = config / 'custom-prompts.tsv'
             database.write_text(record + '\n', encoding='utf-8')
@@ -2820,10 +3042,9 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             stopped = threading.Event()
             requests = []
             errors = []
-            target_chooser_count = 0
+            chooser_counts = {'targets': 0, 'references': 0}
 
             def serve():
-                nonlocal target_chooser_count
                 while not stopped.is_set():
                     try:
                         connection, _ = server.accept()
@@ -2836,11 +3057,13 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                         requests.append(request_data)
                         args = request_data['arguments']
                         title = args[args.index('-p') + 1]
-                        if title == 'Select targets type:':
-                            target_chooser_count += 1
-                            answer = ('Done' if target_chooser_count > 1 else
+                        if title in ('Select targets type:', 'Select references type:'):
+                            role = 'targets' if 'targets' in title else 'references'
+                            chooser_counts[role] += 1
+                            answer = ('Done' if chooser_counts[role] > 1 else
                                       request_data['items'][0])
-                        elif title == 'Select targets file or Done:':
+                        elif title in ('Select targets file or Done:',
+                                       'Select references file or Done:'):
                             answer = request_data['items'][0]
                         elif title == 'Describe the task:':
                             answer = user_input
@@ -2922,6 +3145,29 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
 
         self.assertIn('Start Issue summary and Issue summary end.', output)
         self.assertNotIn('## Describe the task', output)
+
+    def test_runtime_replaces_repeated_target_and_source_tokens_without_fallback_duplicates(self):
+        body = ('{{TARGET_REFERENCES}}\n{{SOURCE_REFERENCES}}\n'
+                '{{SOURCE_REFERENCES}}\n{{TASK}}')
+        output, _requests, _clipboard, _database, _record = self.run_saved_prompt(
+            body, 'Runtime notes', targets=True, references=True,
+            target_placement='top', source_placement='top')
+
+        self.assertEqual(output.count('Editable targets (process according to the prompt body):'), 1)
+        self.assertEqual(output.count('Read-only references (do not modify):'), 2)
+        self.assertIn('Runtime notes', output)
+        self.assertNotIn('{{TARGET_REFERENCES}}', output)
+        self.assertNotIn('{{SOURCE_REFERENCES}}', output)
+
+    def test_runtime_keeps_target_and_source_reference_fallbacks_independent(self):
+        output, _requests, _clipboard, _database, _record = self.run_saved_prompt(
+            'Prompt body.', 'Runtime notes', targets=True, references=True,
+            target_placement='top', source_placement='bottom')
+
+        self.assertLess(output.index('Editable targets'), output.index('Prompt body.'))
+        self.assertLess(output.index('Prompt body.'), output.index('## Describe the task'))
+        self.assertLess(output.index('## Describe the task'),
+                        output.index('Read-only references'))
 
     def test_cancelled_runtime_input_skips_confirmation_and_clipboard(self):
         output, requests, clipboard, database_contents, record = self.run_saved_prompt(
