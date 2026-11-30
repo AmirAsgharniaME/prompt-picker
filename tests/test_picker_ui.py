@@ -823,12 +823,12 @@ class PromptDeleteFlowTests(unittest.TestCase):
             thread = threading.Thread(target=serve, daemon=True)
             thread.start()
             environment = os.environ.copy()
-            environment.update(PICKER_TEST_MODE='1', PICKER_WORKER='1', PICKER_ACTIVE_WIN='',
+            environment.update(PICKER_TEST_MODE='1', PICKER_ACTIVE_WIN='',
                                PICKER_SOCKET=socket_path, PICKER_GENERATION='delete-test',
                                XDG_CONFIG_HOME=str(config_home),
                                PATH=str(bindir) + ':' + environment['PATH'])
             try:
-                process = subprocess.run(['bash', str(script_copy)], cwd=root,
+                process = subprocess.run(['bash', str(script_copy), '--worker'], cwd=root,
                                          env=environment, capture_output=True, text=True,
                                          timeout=10)
             finally:
@@ -1947,15 +1947,15 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertFalse(hidden.exists())
 
     def assert_stale_prompt_cannot_run(self, config_home, invocation, error):
-        marker = '\nif [[ -z "$FILE_PATH" ]]; then\n'
+        marker = '\nshow_prompts_menu || exit 1\n'
         source = self.script.read_text().split(marker, 1)[0]
         with tempfile.TemporaryDirectory(prefix='picker-delete-resolve-') as directory:
             root = Path(directory)
             (root / 'prompt_picker.sh').write_text(source + '\n' + invocation + '\n')
             environment = os.environ.copy()
-            environment.update(PICKER_TEST_MODE='1', PICKER_WORKER='1', PICKER_ACTIVE_WIN='',
+            environment.update(PICKER_TEST_MODE='1', PICKER_ACTIVE_WIN='',
                                XDG_CONFIG_HOME=str(config_home))
-            result = subprocess.run(['bash', str(root / 'prompt_picker.sh')], cwd=root,
+            result = subprocess.run(['bash', str(root / 'prompt_picker.sh'), '--worker'], cwd=root,
                                     env=environment, capture_output=True, text=True,
                                     timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -2229,11 +2229,7 @@ class TheoryTargetFlowTests(unittest.TestCase):
                         requests.append(request)
                         args = request['arguments']
                         title = args[args.index('-p') + 1]
-                        if title == 'Select project inventory:':
-                            answer = '0'
-                        elif title == 'Select File or Action:':
-                            answer = '1. Prompts'
-                        elif title == 'Select target type:':
+                        if title == 'Select target type:':
                             if target == 'theory':
                                 answer = 'Theory Guide Sections' if not selected_sources else 'Done'
                             elif target == 'multiple':
@@ -2289,11 +2285,11 @@ class TheoryTargetFlowTests(unittest.TestCase):
             thread = threading.Thread(target=serve, daemon=True)
             thread.start()
             environment = os.environ.copy()
-            environment.update(PICKER_TEST_MODE='1', PICKER_WORKER='1', PICKER_ACTIVE_WIN='', PICKER_SOCKET=server_path,
+            environment.update(PICKER_TEST_MODE='1', PICKER_ACTIVE_WIN='', PICKER_SOCKET=server_path,
                                PICKER_GENERATION='theory-flow', XDG_CONFIG_HOME=str(root / 'config'),
                                PATH=str(bindir) + ':' + environment['PATH'])
             try:
-                process = subprocess.run(['bash', str(tool / 'prompt_picker.sh')], cwd=project,
+                process = subprocess.run(['bash', str(tool / 'prompt_picker.sh'), '--worker'], cwd=project,
                                          env=environment, capture_output=True, text=True, timeout=10)
             finally:
                 stop.set()
@@ -2306,12 +2302,11 @@ class TheoryTargetFlowTests(unittest.TestCase):
     def test_theory_target_opens_sections_without_file_selection(self):
         requests, output = self.run_flow(True, 'theory')
         titles = [request['arguments'][request['arguments'].index('-p') + 1] for request in requests]
-        self.assertEqual(titles, ['Select project inventory:', 'Select File or Action:',
-                                  'Prompts:', 'Markdown:', 'Select target type:',
+        self.assertEqual(titles, ['Prompts:', 'Markdown:', 'Select target type:',
                                   'Select section(s) or Done:', 'Select target type:',
                                   'Prompt action:'])
-        self.assertNotIn('Theory Guide Sections', requests[1]['items'])
-        self.assertFalse(any('Transport' in item for item in requests[1]['items']))
+        self.assertNotIn('Theory Guide Sections', requests[0]['items'])
+        self.assertFalse(any('Transport' in item for item in requests[0]['items']))
         source_choice = next(request for request in requests
                              if 'Select target type:' in request['arguments'])
         self.assertEqual(source_choice['items'],
@@ -2421,7 +2416,7 @@ class PromptOutputTests(unittest.TestCase):
         except OSError as error:
             raise unittest.SkipTest(f'local Unix sockets are unavailable: {error}')
 
-    def run_prompt(self, action, groups=(), with_inventory=True, root_files=None,
+    def run_prompt(self, action, groups=(), with_inventory=True,
                    clipboard_fails=False, expected_return=0, expected_error=None):
         with tempfile.TemporaryDirectory(prefix='picker-output-test-') as tmp:
             root = Path(tmp)
@@ -2462,12 +2457,7 @@ class PromptOutputTests(unittest.TestCase):
                         seen.append(request)
                         args = request['arguments']
                         title = args[args.index('-p') + 1] if '-p' in args else ''
-                        if title == 'No file list found:':
-                            answer = '1. Prompts'
-                        elif title == 'Select File or Action:':
-                            answer = ('\n'.join(root_files) if root_files is not None
-                                      else '1. Prompts')
-                        elif title == 'Action for target:':
+                        if title == 'Action for target:':
                             answer = action
                         elif title == 'Prompts:':
                             if prompt_selected:
@@ -2514,12 +2504,12 @@ class PromptOutputTests(unittest.TestCase):
             thread = threading.Thread(target=serve, daemon=True)
             thread.start()
             environment = os.environ.copy()
-            environment.update(PICKER_TEST_MODE='1', PICKER_WORKER='1', PICKER_ACTIVE_WIN='', PICKER_SOCKET=server_path,
+            environment.update(PICKER_TEST_MODE='1', PICKER_ACTIVE_WIN='', PICKER_SOCKET=server_path,
                                PICKER_GENERATION='output-test', XDG_CONFIG_HOME=str(root / 'config'),
                                PATH=str(bindir) + ':' + environment['PATH'])
             process = None
             try:
-                process = subprocess.run(['bash', str(script_copy)], cwd=root, env=environment,
+                process = subprocess.run(['bash', str(script_copy), '--worker'], cwd=root, env=environment,
                                          capture_output=True, text=True, timeout=10)
             finally:
                 stop.set()
@@ -2528,27 +2518,16 @@ class PromptOutputTests(unittest.TestCase):
             self.assertFalse(server_errors, server_errors)
             self.assertIsNotNone(process)
             self.assertEqual(process.returncode, expected_return, process.stderr)
-            if root_files is not None:
-                root_request = next(request for request in seen
-                                    if request['arguments'][request['arguments'].index('-p') + 1]
-                                    == 'Select File or Action:')
-                self.assertIn('-multi-select', root_request['arguments'])
-                self.assertIn('-multi-start', root_request['arguments'])
-                self.assertEqual(root_request['arguments'][
-                    root_request['arguments'].index('-multi-start') + 1], '1')
-                self.assertEqual(
-                    picker.source_management_root(root_request['arguments']),
-                    str(root.resolve()))
             self.assertTrue(process.stdout.strip(), 'prompt output must be non-empty')
             if expected_error:
                 self.assertIn(expected_error, process.stderr)
-            if root_files is not None:
-                titles = [request['arguments'][request['arguments'].index('-p') + 1]
-                          for request in seen]
-                self.assertEqual(titles, ['Select File or Action:', 'Prompt action:'])
-            else:
-                self.assertEqual(seen[-1]['arguments'][seen[-1]['arguments'].index('-p') + 1],
-                                 'Prompt action:')
+            titles = [request['arguments'][request['arguments'].index('-p') + 1]
+                      for request in seen]
+            self.assertEqual(titles[0], 'Prompts:')
+            self.assertNotIn('Select project inventory:', titles)
+            self.assertNotIn('Select File or Action:', titles)
+            self.assertNotIn('No file list found:', titles)
+            self.assertEqual(titles[-1], 'Prompt action:')
             return process.stdout
 
     def test_no_file_prompt_is_printed(self):
@@ -2565,18 +2544,6 @@ class PromptOutputTests(unittest.TestCase):
             'MD | Readme | README.md', 'PY | Picker UI | picker_ui.py']])
         self.assertIn('Target file:\nREADME.md', output)
         self.assertIn('Target file:\npicker_ui.py', output)
-
-    def test_root_inventory_uses_shared_multi_select_and_commits_multiple_files(self):
-        root_files = ['MD | Readme | README.md',
-                      'PY | Picker UI | picker_ui.py']
-        output = self.run_prompt('', root_files=root_files)
-        self.assertIn('Selected files:', output)
-        self.assertIn('README.md', output)
-        self.assertIn('picker_ui.py', output)
-
-    def test_root_inventory_single_file_commits_without_another_menu(self):
-        output = self.run_prompt('', root_files=['MD | Readme | README.md'])
-        self.assertIn('Selected files: Readme file in the path: `README.md`.', output)
 
     def test_clipboard_failure_still_prints_prompt_and_reports_error(self):
         output = self.run_prompt('Create', with_inventory=False,
@@ -2676,9 +2643,7 @@ class SyncFlowTests(unittest.TestCase):
                         request = json.loads(connection.makefile('rb').readline())
                         requests.append(request)
                         title = self.menu_title(request)
-                        if title == 'Select File or Action:':
-                            answer = '1. Prompts'
-                        elif title == 'Prompts:':
+                        if title == 'Prompts:':
                             state['prompts'] += 1
                             answer = '10. File Operations' if state['prompts'] == 1 else ''
                         elif title == 'File Operations:':
@@ -2723,12 +2688,12 @@ class SyncFlowTests(unittest.TestCase):
             thread = threading.Thread(target=serve, daemon=True)
             thread.start()
             environment = os.environ.copy()
-            environment.update(PICKER_TEST_MODE='1', PICKER_WORKER='1', PICKER_ACTIVE_WIN='', PICKER_SOCKET=socket_path,
+            environment.update(PICKER_TEST_MODE='1', PICKER_ACTIVE_WIN='', PICKER_SOCKET=socket_path,
                                PICKER_GENERATION='sync-test', XDG_CONFIG_HOME=str(root / 'config'),
                                NOTIFY_LOG=str(notify_log),
                                PATH=str(bindir) + ':' + environment['PATH'])
             try:
-                process = subprocess.run(['bash', str(root / 'prompt_picker.sh')], cwd=root,
+                process = subprocess.run(['bash', str(root / 'prompt_picker.sh'), '--worker'], cwd=root,
                                          env=environment, capture_output=True, text=True, timeout=10)
             finally:
                 stopped.set()
@@ -2968,8 +2933,10 @@ class SavedPromptRootSourceTests(unittest.TestCase):
             shutil.copyfile(self.script.with_name('source_catalog.py'), root / 'source_catalog.py')
             shutil.copyfile(self.script.with_name('prompt_assembly.py'), root / 'prompt_assembly.py')
             prefix = self.script.read_text(encoding='utf-8').split(
-                '\nif [[ -z "$FILE_PATH" ]]; then\n', 1)[0]
+                '\nshow_prompts_menu || exit 1\n', 1)[0]
             suffix = (
+                f'\nPICKER_PROJECT_ROOT={str(root)!r}\n'
+                f'FILE_PATH={str(root / "FILEPATH.md")!r}\n'
                 '\nSOURCE_CATALOG_JSON=$(python3 "$SCRIPT_DIR/source_catalog.py" '
                 '--root "$(dirname -- "$FILE_PATH")") || exit 20\n'
                 'catalog_load_items || exit 21\n'
@@ -3035,12 +3002,12 @@ class SavedPromptRootSourceTests(unittest.TestCase):
             thread = threading.Thread(target=serve, daemon=True)
             thread.start()
             environment = os.environ.copy()
-            environment.update(PICKER_TEST_MODE='1', PICKER_WORKER='1', PICKER_ACTIVE_WIN='',
+            environment.update(PICKER_TEST_MODE='1', PICKER_ACTIVE_WIN='',
                                PICKER_SOCKET=socket_path, PICKER_GENERATION='saved-root-test',
                                XDG_CONFIG_HOME=str(root / 'config'),
                                PATH=str(bindir) + ':' + environment['PATH'])
             try:
-                process = subprocess.run(['bash', str(root / 'run_saved.sh')], cwd=root,
+                process = subprocess.run(['bash', str(root / 'run_saved.sh'), '--worker'], cwd=root,
                                          env=environment, capture_output=True, text=True, timeout=10)
             finally:
                 stopped.set()
@@ -3153,7 +3120,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             thread = threading.Thread(target=serve, daemon=True)
             thread.start()
             prefix = self.script.read_text(encoding='utf-8').split(
-                '\nif [[ -z "$FILE_PATH" ]]; then\n', 1)[0]
+                '\nshow_prompts_menu || exit 1\n', 1)[0]
             suffix = (
                 f'\nFILE_PATH={str(root / "FILEPATH.md")!r}\n'
                 f'SOURCE_CATALOG_JSON=$(python3 "$SCRIPT_DIR/source_catalog.py" --root {str(root)!r}) || exit 20\n'
@@ -3165,12 +3132,12 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             script.write_text(prefix + suffix, encoding='utf-8')
             environment = os.environ.copy()
             environment.update(
-                PICKER_TEST_MODE='1', PICKER_WORKER='1', PICKER_ACTIVE_WIN='',
+                PICKER_TEST_MODE='1', PICKER_ACTIVE_WIN='',
                 PICKER_SOCKET=socket_path, PICKER_GENERATION='runtime-input-test',
                 XDG_CONFIG_HOME=str(root / 'config'), CLIPBOARD_LOG=str(clipboard_log),
                 PATH=str(bindir) + ':' + environment['PATH'])
             try:
-                process = subprocess.run(['bash', str(script)], cwd=root, env=environment,
+                process = subprocess.run(['bash', str(script), '--worker'], cwd=root, env=environment,
                                          capture_output=True, text=True, timeout=10)
             finally:
                 stopped.set()

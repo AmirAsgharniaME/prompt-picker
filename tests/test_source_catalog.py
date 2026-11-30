@@ -764,7 +764,7 @@ done
                              ['--wait Prompt Picker error once -i dialog-error'])
 
 
-class RootDiscoveryTests(unittest.TestCase):
+class DirectPromptLaunchTests(unittest.TestCase):
     script = Path(__file__).resolve().parents[1] / 'prompt_picker.sh'
     ui = script.with_name('picker_ui.py')
     catalog = script.with_name('source_catalog.py')
@@ -802,7 +802,7 @@ class RootDiscoveryTests(unittest.TestCase):
             'done\n'
             'input=$(cat)\n'
             'printf "TITLE=%s\\n%s\\n--REQUEST--\\n" "$title" "$input" >> "$MENU_LOG"\n'
-            'if [[ "$title" == "Select project inventory:" ]]; then printf "0\\n"; fi\n',
+            'if [[ "$title" == "Prompts:" ]]; then printf "\\n"; fi\n',
             encoding='utf-8')
         python_stub.chmod(0o755)
         xdotool_stub = bindir / 'xdotool'
@@ -819,13 +819,13 @@ class RootDiscoveryTests(unittest.TestCase):
         log.unlink(missing_ok=True)
         env = os.environ.copy()
         env.update({
-            'PICKER_TEST_MODE': '1', 'PICKER_WORKER': '1',
+            'PICKER_TEST_MODE': '1',
             'PICKER_ACTIVE_WIN': 'test-window' if active_pid else '',
             'TEST_WINDOW_PID': active_pid, 'REAL_PYTHON': str(real_python),
             'MENU_LOG': str(log), 'PATH': str(bindir) + os.pathsep + env.get('PATH', ''),
             'XDG_CONFIG_HOME': str(base / 'config'),
         })
-        result = subprocess.run(['bash', str(tool / 'prompt_picker.sh')], cwd=cwd,
+        result = subprocess.run(['bash', str(tool / 'prompt_picker.sh'), '--worker'], cwd=cwd,
                                 env=env, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         records = []
@@ -837,37 +837,32 @@ class RootDiscoveryTests(unittest.TestCase):
                 records.append((title.removeprefix('TITLE='), items.rstrip('\n')))
         return records
 
-    def test_exact_name_is_required_in_cwd_process_tree_and_script_directory(self):
-        with tempfile.TemporaryDirectory(prefix='picker-root-discovery-') as tmp:
+    def test_prompts_are_the_first_menu_without_any_inventory(self):
+        with tempfile.TemporaryDirectory(prefix='picker-direct-prompt-') as tmp:
             base = Path(tmp)
             tool, cwd, process_root, bindir, real_python = self.make_environment(base)
             sleeper = subprocess.Popen(['sleep', '30'], cwd=process_root)
             self.addCleanup(lambda: (sleeper.terminate(), sleeper.wait()))
 
-            for origin in ('cwd', 'process', 'script'):
-                with self.subTest(origin=origin):
-                    for candidate_directory in (cwd, process_root, tool):
-                        (candidate_directory / 'FILEPATH.md').unlink(missing_ok=True)
-                    directory = {'cwd': cwd, 'process': process_root, 'script': tool}[origin]
-                    active_pid = str(sleeper.pid) if origin == 'process' else ''
-                    missing = self.run_picker(base, tool, cwd, bindir, real_python, active_pid)
-                    self.assertNotIn('Select File or Action:', [title for title, _ in missing])
-                    self.assertIn('No file list found:', [title for title, _ in missing])
+            records = self.run_picker(base, tool, cwd, bindir, real_python,
+                                      str(sleeper.pid))
 
-                    self.add_inventory(directory, origin)
-                    found = self.run_picker(base, tool, cwd, bindir, real_python, active_pid)
-                    self.assertIn('Select File or Action:', [title for title, _ in found])
+            self.assertEqual([title for title, _ in records], ['Prompts:'])
+            self.assertEqual(records[0][1].splitlines()[0], '1. Git')
 
-    def test_multiple_exact_inventories_keep_the_existing_root_choice(self):
-        with tempfile.TemporaryDirectory(prefix='picker-root-choice-') as tmp:
+    def test_inventory_files_do_not_add_a_selection_screen(self):
+        with tempfile.TemporaryDirectory(prefix='picker-no-inventory-choice-') as tmp:
             base = Path(tmp)
             tool, cwd, _, bindir, real_python = self.make_environment(base)
             self.add_inventory(cwd, 'Current')
             self.add_inventory(tool, 'Tool')
             records = self.run_picker(base, tool, cwd, bindir, real_python)
-            choice = next(items for title, items in records if title == 'Select project inventory:')
-            self.assertIn(str(cwd / 'FILEPATH.md'), choice)
-            self.assertIn(str(tool / 'FILEPATH.md'), choice)
+
+            titles = [title for title, _ in records]
+            self.assertEqual(titles, ['Prompts:'])
+            self.assertNotIn('Select project inventory:', titles)
+            self.assertNotIn('Select File or Action:', titles)
+            self.assertNotIn('No file list found:', titles)
 
 
 if __name__ == '__main__':

@@ -16,9 +16,11 @@ SH | Prompt Picker | prompt_picker.sh
 
 # Python Script
 PY | Picker Ui | picker_ui.py
+PY | Project Context | project_context.py
 PY | Source Catalog | source_catalog.py
 PY | Prompt Assembly | prompt_assembly.py
 PY | Test Git Remove | tests/test_git_remove.py
 PY | Test Picker Gui | tests/test_picker_gui.py
 PY | Test Picker Ui | tests/test_picker_ui.py
+PY | Test Project Context | tests/test_project_context.py
 PY | Test Source Catalog | tests/test_source_catalog.py

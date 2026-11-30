@@ -4,19 +4,37 @@
 # Dynamic action selection (Syntax, Logic, Refactor, Rewrite, Sync, None)
 # Standalone use: chmod +x prompt_picker.sh && ./prompt_picker.sh
 
-TARGET_FILE="FILEPATH.md"
 SCRIPT_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")" || exit 1
 SCRIPT_DIR="$(dirname -- "$SCRIPT_PATH")"
 
-# Capture the target window once, before opening the persistent GTK window.
-if [[ -z "${PICKER_WORKER:-}" ]]; then
-    export PICKER_ACTIVE_WIN
+# Capture the active window on every external launch, before opening GTK.
+if [[ "${1:-}" != "--worker" ]]; then
     PICKER_ACTIVE_WIN=$(xdotool getactivewindow 2>/dev/null || true)
+    PICKER_ACTIVE_TITLE=""
+    PICKER_ACTIVE_PID=""
+    if [[ -n "$PICKER_ACTIVE_WIN" ]]; then
+        PICKER_ACTIVE_TITLE=$(xdotool getwindowname "$PICKER_ACTIVE_WIN" 2>/dev/null || true)
+        PICKER_ACTIVE_PID=$(xdotool getwindowpid "$PICKER_ACTIVE_WIN" 2>/dev/null || true)
+    fi
+    PICKER_PROJECT_ROOT=$(python3 "$SCRIPT_DIR/project_context.py" \
+        --window-pid "$PICKER_ACTIVE_PID" --window-title "$PICKER_ACTIVE_TITLE" \
+        --fallback-cwd "$PWD" 2>/dev/null || true)
+    if [[ -z "$PICKER_PROJECT_ROOT" ]]; then
+        PICKER_PROJECT_ROOT=$(pwd -P 2>/dev/null || true)
+    fi
+    export PICKER_ACTIVE_WIN PICKER_ACTIVE_TITLE PICKER_ACTIVE_PID PICKER_PROJECT_ROOT
     exec python3 "$SCRIPT_DIR/picker_ui.py" "$SCRIPT_PATH"
 fi
+shift
 ACTIVE_WIN="${PICKER_ACTIVE_WIN:-}"
+PICKER_PROJECT_ROOT="${PICKER_PROJECT_ROOT:-$PWD}"
+if [[ -n "$PICKER_PROJECT_ROOT" && -d "$PICKER_PROJECT_ROOT" ]]; then
+    cd -- "$PICKER_PROJECT_ROOT" || true
+fi
 
 FILE_PATH=""
+FILE_MENU_LIST=""
+PROJECT_CATALOG_LOADED=0
 
 # Send each menu request to the persistent window. The UI replays earlier
 # answers when navigating backward, stopping before any prompt is generated.
@@ -71,83 +89,6 @@ trim_input() {
     value="${value%"${value##*[![:space:]]}"}"
     printf '%s' "$value"
 }
-
-# Collect one preferred inventory per directory and deduplicate resolved paths.
-declare -a INVENTORIES=()
-declare -A SEEN_INVENTORIES=() VISITED_PIDS=()
-
-find_target_in_dir() {
-    local dir="$1" candidate resolved
-
-    [[ -n "$dir" && -d "$dir" ]] || return 0
-    candidate="$dir/$TARGET_FILE"
-    if [[ -f "$candidate" ]]; then
-        resolved=$(readlink -f -- "$candidate" 2>/dev/null) || return 0
-        if [[ -z "${SEEN_INVENTORIES[$resolved]+x}" ]]; then
-            SEEN_INVENTORIES["$resolved"]=1
-            INVENTORIES+=("$resolved")
-        fi
-    fi
-}
-
-search_pid_tree_for_targets() {
-    local pid="$1" cwd child children_file
-    local -a children=() child_batch=()
-
-    [[ "$pid" =~ ^[0-9]+$ && -d "/proc/$pid" ]] || return 0
-    [[ -z "${VISITED_PIDS[$pid]+x}" ]] || return 0
-    VISITED_PIDS["$pid"]=1
-
-    cwd=$(readlink -f "/proc/$pid/cwd" 2>/dev/null || true)
-    find_target_in_dir "$cwd"
-
-    if [[ -r "/proc/$pid/task/$pid/children" ]]; then
-        for children_file in /proc/"$pid"/task/*/children; do
-            child_batch=()
-            { read -r -a child_batch < "$children_file"; } 2>/dev/null || true
-            children+=("${child_batch[@]}")
-        done
-    else
-        mapfile -t children < <(pgrep -P "$pid" 2>/dev/null || true)
-    fi
-
-    for child in "${children[@]}"; do
-        search_pid_tree_for_targets "$child"
-    done
-}
-
-if [[ -n "${PICKER_CACHED_INVENTORIES64:-}" ]]; then
-    while IFS= read -r -d '' inventory; do
-        [[ -f "$inventory" ]] || continue
-        resolved=$(readlink -f -- "$inventory" 2>/dev/null) || continue
-        if [[ -z "${SEEN_INVENTORIES[$resolved]+x}" ]]; then
-            SEEN_INVENTORIES["$resolved"]=1
-            INVENTORIES+=("$resolved")
-        fi
-    done < <(printf '%s' "$PICKER_CACHED_INVENTORIES64" | base64 -d 2>/dev/null)
-else
-    find_target_in_dir "$PWD"
-    if [[ -n "$ACTIVE_WIN" ]]; then
-        WINDOW_PID=$(xdotool getwindowpid "$ACTIVE_WIN" 2>/dev/null || true)
-        search_pid_tree_for_targets "$WINDOW_PID"
-    fi
-    find_target_in_dir "$SCRIPT_DIR"
-fi
-
-if ((${#INVENTORIES[@]} == 1)); then
-    FILE_PATH="${INVENTORIES[0]}"
-elif ((${#INVENTORIES[@]} > 1)); then
-    # The menu returns the original row index, including when filtered.
-    INVENTORY_INDEX=$(
-        for inventory in "${INVENTORIES[@]}"; do
-            printf '%s — %s\n' "$(basename -- "$(dirname -- "$inventory")")" "$inventory"
-        done | rofi -dmenu -i -no-custom -format i -p "Select project inventory:" \
-            -matching normal -inventory-roots "$(printf '%s\0' "${INVENTORIES[@]}" | base64 -w 0)"
-    ) || exit 0
-    [[ "$INVENTORY_INDEX" =~ ^[0-9]+$ ]] || exit 0
-    ((INVENTORY_INDEX < ${#INVENTORIES[@]})) || exit 0
-    FILE_PATH="${INVENTORIES[INVENTORY_INDEX]}"
-fi
 
 GIT_PROMPTS_ACTION="1. Git"
 GIT_COMMIT_CFD_ACTION="Commit Changes (CFD)"
@@ -714,6 +655,7 @@ report_prompt_error() {
 
 catalog_load_items() {
     local rows row source_token source_label64 item_token item_label64 roles record64 legacy_theory
+    local catalog_root="${PICKER_PROJECT_ROOT:-}"
     CATALOG_SOURCE_ORDER=()
     CATALOG_ITEM_ORDER=()
     CATALOG_SOURCE_ID=()
@@ -770,7 +712,7 @@ for source in catalog.get("sources", []):
             "1" if legacy_theory else "0",
         )
         print("\t".join(fields))
-' "$(dirname -- "$FILE_PATH")") || return 1
+    ' "${catalog_root:-$(dirname -- "$FILE_PATH")}") || return 1
 
     while IFS=$'\t' read -r source_token source_id64 source_label64 item_token item_label64 roles record64 legacy_theory; do
         [[ -n "$item_token" ]] || continue
@@ -786,6 +728,38 @@ for source in catalog.get("sources", []):
         CATALOG_ITEM_ROLES["$item_token"]="$roles"
         CATALOG_ITEM_JSON["$item_token"]=$(printf '%s' "$record64" | base64 -d 2>/dev/null) || continue
     done <<< "$rows"
+}
+
+load_project_catalog() {
+    local project_root="${PICKER_PROJECT_ROOT:-}"
+    ((PROJECT_CATALOG_LOADED)) && return 0
+    PROJECT_CATALOG_LOADED=1
+
+    if [[ -z "$project_root" && -n "$FILE_PATH" ]]; then
+        project_root=$(dirname -- "$FILE_PATH")
+    fi
+    [[ -n "$project_root" && -d "$project_root" ]] || return 0
+
+    # Project inventories and manifests are consulted only after a selected
+    # prompt asks for target or reference context. They never gate startup.
+    FILE_PATH=""
+    if [[ -f "$project_root/FILEPATH.md" ]]; then
+        FILE_PATH=$(readlink -f -- "$project_root/FILEPATH.md" 2>/dev/null || true)
+        if [[ -n "$FILE_PATH" ]]; then
+            FILE_MENU_LIST=$(get_file_menu_list)
+        fi
+    fi
+
+    if ! SOURCE_CATALOG_JSON=$(python3 "$SCRIPT_DIR/source_catalog.py" --root "$project_root"); then
+        report_prompt_error "Could not load the source catalog for $project_root."
+        return 1
+    fi
+    if ! catalog_load_items; then
+        report_prompt_error "Could not prepare source items for $project_root."
+        return 1
+    fi
+    THEORY_GUIDE_INDEX="$project_root/Theory_Guide_Sections.md"
+    [[ -f "$THEORY_GUIDE_INDEX" && -f "$project_root/Theory_Guide.md" ]] || THEORY_GUIDE_INDEX=""
 }
 
 picker_choice_ids_argument() {
@@ -1387,26 +1361,29 @@ select_prompt_target_files() {
         SELECTED_SOURCE_FILE_PATHS=""
     fi
 
-    if [[ -n "$FILE_PATH" && "$selection_role" == target ]]; then
+    if [[ "$selection_role" == target ]]; then
+        load_project_catalog || return 1
         local catalog_chooser=0 section_ids
         catalog_choice_rows target Both 0
-        ((${#CATALOG_CHOICE_SOURCE_TOKENS[@]} > 1)) && catalog_chooser=1
-        [[ -n "$THEORY_GUIDE_INDEX" ]] && catalog_chooser=1
-        [[ "${SYNC_SELECTION:-0}" == 1 ]] && catalog_chooser=1
-        catalog_select_entities target "$selection_label" Both "$catalog_chooser" \
-            "${SYNC_SELECTION:+1}" "${SYNC_SELECTION_HEADER:-Select target type:}" || return 1
-        SELECTED_TARGET_ITEM_IDS="$CATALOG_SELECTED_ITEMS"
-        SELECTED_TARGET_FILE_PATHS=$(catalog_selection_file_paths "$SELECTED_TARGET_ITEM_IDS")
-        SELECTED_TARGET_FILES=$(printf '%s\n' "$SELECTED_TARGET_FILE_PATHS" |
-            awk 'NF { if (out) out = out " And "; out = out $0 } END { print out }')
-        section_ids=$(catalog_selection_ids_of_kind "$SELECTED_TARGET_ITEM_IDS" section)
-        if [[ -n "$section_ids" ]]; then
-            SELECTED_THEORY_SECTIONS_BLOCK=$(make_catalog_entity_block \
-                "Selected section targets (ranges in their identified content files):" target "$section_ids")
-            SELECTED_THEORY_SECTION_LINES="$section_ids"
+        if ((${#CATALOG_CHOICE_SOURCE_TOKENS[@]})); then
+            ((${#CATALOG_CHOICE_SOURCE_TOKENS[@]} > 1)) && catalog_chooser=1
+            [[ -n "$THEORY_GUIDE_INDEX" ]] && catalog_chooser=1
+            [[ "${SYNC_SELECTION:-0}" == 1 ]] && catalog_chooser=1
+            catalog_select_entities target "$selection_label" Both "$catalog_chooser" \
+                "${SYNC_SELECTION:+1}" "${SYNC_SELECTION_HEADER:-Select target type:}" || return 1
+            SELECTED_TARGET_ITEM_IDS="$CATALOG_SELECTED_ITEMS"
+            SELECTED_TARGET_FILE_PATHS=$(catalog_selection_file_paths "$SELECTED_TARGET_ITEM_IDS")
+            SELECTED_TARGET_FILES=$(printf '%s\n' "$SELECTED_TARGET_FILE_PATHS" |
+                awk 'NF { if (out) out = out " And "; out = out $0 } END { print out }')
+            section_ids=$(catalog_selection_ids_of_kind "$SELECTED_TARGET_ITEM_IDS" section)
+            if [[ -n "$section_ids" ]]; then
+                SELECTED_THEORY_SECTIONS_BLOCK=$(make_catalog_entity_block \
+                    "Selected section targets (ranges in their identified content files):" target "$section_ids")
+                SELECTED_THEORY_SECTION_LINES="$section_ids"
+            fi
+            [[ -n "$SELECTED_TARGET_FILES$SELECTED_THEORY_SECTIONS_BLOCK" ]] || return 1
+            return 0
         fi
-        [[ -n "$SELECTED_TARGET_FILES$SELECTED_THEORY_SECTIONS_BLOCK" ]] || return 1
-        return 0
     fi
 
     if [[ "$selection_role" == "target" && ( -n "$THEORY_GUIDE_INDEX" || "${SYNC_SELECTION:-0}" == 1 ) ]]; then
@@ -1496,6 +1473,7 @@ select_prompt_target_files() {
 
 select_sync_entities() {
     local chooser_title="$1" selection_label="${2:-target}" role="${3:-target}"
+    load_project_catalog || return 1
     catalog_select_entities "$role" "$selection_label" Both 1 1 "$chooser_title" || return 1
     SYNC_SELECTED_ITEM_IDS="$CATALOG_SELECTED_ITEMS"
     SYNC_SELECTED_FILES=$(catalog_selection_file_paths "$SYNC_SELECTED_ITEM_IDS")
@@ -3082,19 +3060,23 @@ select_custom_entities() {
     local role="$1" configured="$2" options choice raw line type label path status
     local SELECTED_TARGET_FILES="" SELECTED_TARGET_FILE_PATHS="" SELECTED_THEORY_SECTIONS_BLOCK="" SELECTED_THEORY_SECTION_LINES=""
     local files=""
-    if [[ -n "$FILE_PATH" ]]; then
+    if [[ -n "$PICKER_PROJECT_ROOT" || -n "$FILE_PATH" ]]; then
+        load_project_catalog || return 1
         local catalog_role
         case "$role" in
             targets) catalog_role=target ;;
             references) catalog_role=reference ;;
             *) report_prompt_error "Unknown saved-prompt selection role: $role."; return 1 ;;
         esac
-        catalog_select_entities "$catalog_role" "$role" "$configured" 1 0 \
-            "Select $role type:" || return 1
-        CUSTOM_SELECTED_ITEM_IDS="$CATALOG_SELECTED_ITEMS"
-        CUSTOM_SELECTED_FILES=$(catalog_selection_file_paths "$CUSTOM_SELECTED_ITEM_IDS")
-        CUSTOM_SELECTED_SECTIONS=$(catalog_selection_ids_of_kind "$CUSTOM_SELECTED_ITEM_IDS" section)
-        return 0
+        catalog_choice_rows "$catalog_role" "$configured" 0
+        if ((${#CATALOG_CHOICE_SOURCE_TOKENS[@]})); then
+            catalog_select_entities "$catalog_role" "$role" "$configured" 1 0 \
+                "Select $role type:" || return 1
+            CUSTOM_SELECTED_ITEM_IDS="$CATALOG_SELECTED_ITEMS"
+            CUSTOM_SELECTED_FILES=$(catalog_selection_file_paths "$CUSTOM_SELECTED_ITEM_IDS")
+            CUSTOM_SELECTED_SECTIONS=$(catalog_selection_ids_of_kind "$CUSTOM_SELECTED_ITEM_IDS" section)
+            return 0
+        fi
     fi
     while true; do
         options=""
@@ -3639,7 +3621,14 @@ show_prompts_menu() {
     local create_references create_reference_source create_body64 create_order_mode create_order_position
     local create_requires_input create_input_label64 create_input_placeholder64
     local create_input_placement create_target_placement create_source_placement
+    local source_root64=""
+    local -a source_management_args=()
     local -a menu_options=() category_record_fields=()
+
+    if [[ -n "${PICKER_PROJECT_ROOT:-}" && -d "$PICKER_PROJECT_ROOT" ]]; then
+        source_root64=$(printf '%s' "$PICKER_PROJECT_ROOT" | base64 -w 0)
+        source_management_args=(-source-management-root "$source_root64")
+    fi
 
     while true; do
         load_custom_prompts || return 0
@@ -3660,7 +3649,7 @@ show_prompts_menu() {
             printf '%s\n' "${menu_options[@]}" |
                 rofi -dmenu -i -no-custom -category-edit-records "$category_records" \
                     -category-edit-categories "$(printf '%s\n' "${PROMPT_CATEGORIES[@]}" | base64 -w 0)" \
-                    -p "Prompts:" -matching fuzzy
+                    -p "Prompts:" -matching fuzzy "${source_management_args[@]}"
         ) || return 0
         [[ -n "$chosen_action" ]] || return 0
         if [[ "$chosen_action" == $'\034CATEGORY_ADD\034'* ]]; then
@@ -3896,6 +3885,7 @@ show_rename_prompt() {
     local selected_line current_desc target_path new_name rename_desc=""
     local next_action selected_type selected_label
 
+    load_project_catalog || return 1
     while true; do
         if [[ -n "$FILE_PATH" ]]; then
             selected_line=$(
@@ -3942,6 +3932,7 @@ show_move_prompt() {
     local selected_line current_desc target_path new_path move_desc=""
     local next_action selected_type selected_label
 
+    load_project_catalog || return 1
     while true; do
         if [[ -n "$FILE_PATH" ]]; then
             selected_line=$(
@@ -3984,94 +3975,8 @@ show_move_prompt() {
     copy_and_paste_prompt "$MOVE_MESSAGE"
 }
 
-if [[ -z "$FILE_PATH" ]]; then
-
-    CHOSEN_NO_LIST_ACTION=$(
-        printf '%s\n' "$PROMPTS_ACTION" |
-            rofi -dmenu -i -no-custom -p "No file list found:" -matching fuzzy
-    )
-    case "$CHOSEN_NO_LIST_ACTION" in
-        "$PROMPTS_ACTION") show_prompts_menu || exit 1 ;;
-        *) exit 0 ;;
-    esac
-    [[ "$PIPELINE_SELECTED" -eq 1 ]] || exit 0
-fi
-
-# Normalize the file list once and reuse the same snapshot in every menu.
-# A new invocation reloads the list after project-list updates.
-if [[ -n "$FILE_PATH" ]]; then
-    FILE_MENU_LIST=$(get_file_menu_list)
-else
-    FILE_MENU_LIST=""
-fi
-select_root_files() {
-    local -a items=()
-    local -a manager_args=()
-    local manager_root64=""
-    items+=("$PROMPTS_ACTION")
-    if [[ -n "$FILE_PATH" ]]; then
-        manager_root64=$(printf '%s' "$(dirname -- "$FILE_PATH")" | base64 -w 0)
-        manager_args=(-source-management-root "$manager_root64")
-    fi
-    while IFS= read -r line; do
-        [[ -n "$line" ]] && items+=("$line")
-    done <<< "$FILE_MENU_LIST"
-
-    printf '%s\n' "${items[@]}" |
-        rofi -dmenu -i -no-custom -multi-select -multi-start 1 \
-            -group "root files" -p "Select File or Action:" -matching normal \
-            "${manager_args[@]}"
-}
-
-# The initial mixed menu uses the shared multi-selection controller for file
-# rows while Prompts remains an ordinary single-choice row.
-SELECTED_LINES=$(select_root_files) || exit 0
-[[ -n "$SELECTED_LINES" ]] || exit 0
-
-source_catalog_marker=$'\n\034PICKER_SOURCE_CATALOG\034\n'
-source_diagnostics_marker=$'\n\034PICKER_SOURCE_DIAGNOSTICS\034'
-if [[ "$SELECTED_LINES" == *"$source_catalog_marker"* ]]; then
-    source_catalog_payload="${SELECTED_LINES#*"$source_catalog_marker"}"
-    SOURCE_CATALOG_DIAGNOSTICS="${source_catalog_payload#*"$source_diagnostics_marker"}"
-    SOURCE_CATALOG_JSON="${source_catalog_payload%%"$source_diagnostics_marker"*}"
-    SELECTED_LINES="${SELECTED_LINES%%"$source_catalog_marker"*}"
-    while IFS= read -r diagnostic; do
-        [[ -n "$diagnostic" ]] && printf 'Prompt Picker source catalog: %s\n' "$diagnostic" >&2
-    done <<< "$SOURCE_CATALOG_DIAGNOSTICS"
-fi
-
-# The source manager can update the selected root while the root action menu
-# remains open. Load the catalog only after that menu returns so prompt flows
-# always see the latest manifest.
-if [[ -n "$FILE_PATH" ]]; then
-    if [[ -z "${SOURCE_CATALOG_JSON:-}" ]]; then
-        if ! SOURCE_CATALOG_JSON=$(python3 "$SCRIPT_DIR/source_catalog.py" --root "$(dirname -- "$FILE_PATH")"); then
-            report_prompt_error "Could not load the source catalog for $(dirname -- "$FILE_PATH")."
-            exit 0
-        fi
-    fi
-    if ! catalog_load_items; then
-        report_prompt_error "Could not prepare source items for $(dirname -- "$FILE_PATH")."
-        exit 0
-    fi
-    THEORY_GUIDE_INDEX="$(dirname -- "$FILE_PATH")/Theory_Guide_Sections.md"
-    [[ -f "$THEORY_GUIDE_INDEX" && -f "$(dirname -- "$FILE_PATH")/Theory_Guide.md" ]] || THEORY_GUIDE_INDEX=""
-fi
-
-if [[ "$SELECTED_LINES" == "$PROMPTS_ACTION" ]]; then
-    show_prompts_menu || exit 1
-    [[ "$PIPELINE_SELECTED" -eq 1 ]] || exit 0
-else
-    while IFS= read -r SELECTED_LINE; do
-        [[ -n "$SELECTED_LINE" ]] || continue
-        CURRENT_DESC=$(describe_menu_line "$SELECTED_LINE")
-        if [[ -n "$TARGET_DESC" ]]; then TARGET_DESC+=" And $CURRENT_DESC"; else TARGET_DESC="$CURRENT_DESC"; fi
-        ((SELECTED_COUNT += 1))
-    done <<< "$SELECTED_LINES"
-    FINAL_PROMPT="Selected files: $TARGET_DESC."
-    copy_and_paste_prompt "$FINAL_PROMPT" 0 || exit 1
-    exit 0
-fi
+show_prompts_menu || exit 1
+[[ "$PIPELINE_SELECTED" -eq 1 ]] || exit 0
 
 FINAL_PROMPT=""
 

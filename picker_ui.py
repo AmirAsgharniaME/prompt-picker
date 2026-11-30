@@ -20,6 +20,14 @@ DEFAULT_INPUT_PROMPT_LABEL = prompt_assembly.DEFAULT_INPUT_PROMPT_LABEL
 DEFAULT_INPUT_PLACEHOLDER = prompt_assembly.DEFAULT_INPUT_PLACEHOLDER
 
 
+def project_context_title(project_root):
+    """Format the resolved project folder for the GTK window title."""
+    if not project_root:
+        return 'Prompt Picker — Context unavailable'
+    label = os.path.basename(os.path.normpath(project_root)) or project_root
+    return 'Prompt Picker — ' + label
+
+
 def menu_client(arguments):
     request = {'arguments': arguments, 'items': sys.stdin.read().splitlines(),
                'generation': os.environ['PICKER_GENERATION']}
@@ -648,7 +656,7 @@ def delete_prompt_action_payload(record, response, affirmative_response):
 
 
 def source_management_root(arguments):
-    """Decode the selected inventory root attached to the root action menu."""
+    """Decode the active project root attached to the Prompts menu."""
     if '-source-management-root' not in arguments:
         return None
     index = arguments.index('-source-management-root') + 1
@@ -708,7 +716,8 @@ def run_window(script):
 
     class PickerWindow(Gtk.Window):
         def __init__(self):
-            super().__init__(title='Prompt Picker')
+            project_root = os.environ.get('PICKER_PROJECT_ROOT', '')
+            super().__init__(title=project_context_title(project_root))
             self.set_default_size(760, 500)
             self.set_position(Gtk.WindowPosition.CENTER)
             self.set_type_hint(Gdk.WindowTypeHint.NORMAL)
@@ -722,7 +731,6 @@ def run_window(script):
             self.worker_current = -1
             self.worker_request = None
             self.repeat_rewind = 0
-            self.inventory_roots64 = ''
             self.queued_prompt_action = None
             self.prompt_action_rows = set()
             self.prompt_action_press = None
@@ -851,13 +859,9 @@ def run_window(script):
             self.worker_request = None
             self.pending = None
             environment = os.environ.copy()
-            environment.update(PICKER_WORKER='1', PICKER_SOCKET=self.socket_path,
+            environment.update(PICKER_SOCKET=self.socket_path,
                                PICKER_GENERATION=str(self.generation))
-            if self.inventory_roots64:
-                environment['PICKER_CACHED_INVENTORIES64'] = self.inventory_roots64
-            else:
-                environment.pop('PICKER_CACHED_INVENTORIES64', None)
-            self.process = subprocess.Popen(['bash', script], env=environment,
+            self.process = subprocess.Popen(['bash', script, '--worker'], env=environment,
                                             start_new_session=True)
             generation, process = self.generation, self.process
             threading.Thread(target=self.watch_worker, args=(generation, process), daemon=True).start()
@@ -903,14 +907,9 @@ def run_window(script):
             except (OSError, ValueError):
                 conn.close()
 
-        def reply(self, conn, value, include_source_catalog=False):
+        def reply(self, conn, value):
             try:
                 response = {'value': value}
-                if include_source_catalog and self.source_management_root:
-                    catalog = source_catalog.load_source_catalog(self.source_management_root)
-                    response['source_catalog_json'] = json.dumps(
-                        catalog.to_dict(), ensure_ascii=False, separators=(',', ':'))
-                    response['source_catalog_diagnostics'] = '\n'.join(catalog.diagnostics)
                 conn.sendall((json.dumps(response) + '\n').encode())
             except OSError:
                 pass
@@ -1187,24 +1186,10 @@ def run_window(script):
                     return False
             self.title = args[args.index('-p') + 1] if '-p' in args else 'Select:'
             self.source_management_root = source_management_root(args)
-            if self.source_management_root and self.title == 'Select File or Action:':
+            if self.source_management_root and self.title == 'Prompts:':
                 self.sources_button.show()
-                if not self.inventory_roots64:
-                    selected_inventory = os.fsencode(os.path.join(
-                        self.source_management_root, 'FILEPATH.md')) + b'\0'
-                    self.inventory_roots64 = base64.b64encode(
-                        selected_inventory).decode('ascii')
             else:
                 self.sources_button.hide()
-            if '-inventory-roots' in args:
-                roots_index = args.index('-inventory-roots') + 1
-                if roots_index < len(args):
-                    try:
-                        base64.b64decode(args[roots_index].encode('ascii'),
-                                         validate=True).decode('utf-8')
-                        self.inventory_roots64 = args[roots_index]
-                    except (ValueError, UnicodeDecodeError):
-                        pass
             if os.environ.get('PICKER_DEBUG'):
                 print('MENU', index, self.title, request['items'], file=sys.stderr, flush=True)
             self.by_index = '-format' in args and args[args.index('-format') + 1] == 'i'
@@ -2356,11 +2341,7 @@ def run_window(script):
             if index != self.worker_current or not self.pending:
                 return
             conn, self.pending = self.pending, None
-            include_catalog = ('-multiline' not in self.request.get('arguments', []) and
-                               self.title == 'Select File or Action:' and
-                               reply_value == '1. Prompts' and
-                               self.source_management_root is not None)
-            self.reply(conn, reply_value, include_source_catalog=include_catalog)
+            self.reply(conn, reply_value)
 
         def back(self):
             if self.pending and self.current > 0:
