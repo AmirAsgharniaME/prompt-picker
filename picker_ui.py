@@ -15,6 +15,9 @@ import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import source_catalog
 
+DEFAULT_INPUT_PROMPT_LABEL = 'Enter your input:'
+DEFAULT_INPUT_PLACEHOLDER = '{{USER_INPUT}}'
+
 
 def menu_client(arguments):
     request = {'arguments': arguments, 'items': sys.stdin.read().splitlines(),
@@ -88,11 +91,11 @@ def menu_stream_client():
 
 def append_prompt_edit_record_fields(values):
     """Decode a packed set of raw edit records from the Bash worker."""
-    if len(values) != 19:
+    if len(values) not in (19, 25):
         return None
     try:
         row, kind, prompt_id, category, name = values[:5]
-        return {
+        record = {
             'row': int(row), 'kind': kind, 'id': prompt_id,
             'category': category,
             'name': clean_legacy_prompt_name(name),
@@ -106,13 +109,29 @@ def append_prompt_edit_record_fields(values):
             'default_reference_source': values[16],
             'default_body': values[17], 'position': int(values[18]),
         }
+        if len(values) == 25:
+            (record['requires_user_input'], record['input_prompt_label'],
+             record['input_placeholder'], record['default_requires_user_input'],
+             record['default_input_prompt_label'], record['default_input_placeholder']) = values[19:25]
+        else:
+            record.update(
+                requires_user_input='No', input_prompt_label=DEFAULT_INPUT_PROMPT_LABEL,
+                input_placeholder=DEFAULT_INPUT_PLACEHOLDER,
+                default_requires_user_input='No',
+                default_input_prompt_label=DEFAULT_INPUT_PROMPT_LABEL,
+                default_input_placeholder=DEFAULT_INPUT_PLACEHOLDER)
+        if (record['requires_user_input'] not in ('Yes', 'No') or
+                record['default_requires_user_input'] not in ('Yes', 'No')):
+            return None
+        return record
     except (ValueError, IndexError):
         return None
 
 
 def decode_prompt_edit_records(records_text):
     """Decode packed edit rows, retaining support for the original row format."""
-    if not records_text.startswith('v1:'):
+    version = records_text[:3]
+    if version not in ('v1:', 'v2:'):
         return [record for record in
                 (decode_prompt_edit_record(line) for line in records_text.splitlines())
                 if record]
@@ -123,11 +142,12 @@ def decode_prompt_edit_records(records_text):
         return []
     if fields and fields[-1] == '':
         fields.pop()
-    if not fields or len(fields) % 19:
+    width = 19 if version == 'v1:' else 25
+    if not fields or len(fields) % width:
         return []
     records = []
-    for offset in range(0, len(fields), 19):
-        record = append_prompt_edit_record_fields(fields[offset:offset + 19])
+    for offset in range(0, len(fields), width):
+        record = append_prompt_edit_record_fields(fields[offset:offset + width])
         if record:
             records.append(record)
     return records
@@ -170,6 +190,11 @@ def is_prompt_body_request(arguments):
         return False
     prompt_index = arguments.index('-p') + 1 if '-p' in arguments else len(arguments)
     return prompt_index < len(arguments) and arguments[prompt_index] == 'Prompt Body:'
+
+
+def is_runtime_input_request(arguments):
+    """Recognize the multiline request used to collect prompt-specific text."""
+    return '-multiline' in arguments and '-runtime-input' in arguments
 
 
 def choice_ids(request):
@@ -309,7 +334,7 @@ def menu_row_value(items, row_index, by_index=False, multi=False):
 def decode_prompt_edit_record(record):
     """Decode one shell-provided prompt descriptor for the Edit dialog."""
     fields = record.split('\t')
-    if len(fields) not in (18, 19):
+    if len(fields) not in (18, 19, 25):
         return None
 
     def decoded(value):
@@ -317,7 +342,7 @@ def decode_prompt_edit_record(record):
 
     try:
         name = clean_legacy_prompt_name(decoded(fields[4]))
-        return {
+        decoded_record = {
             'row': int(fields[0]), 'kind': fields[1], 'id': fields[2],
             'category': decoded(fields[3]), 'name': name,
             'targets': fields[5], 'target_source': fields[6],
@@ -329,8 +354,24 @@ def decode_prompt_edit_record(record):
             'default_targets': fields[13], 'default_target_source': fields[14],
             'default_references': fields[15], 'default_reference_source': fields[16],
             'default_body': decoded(fields[17]),
-            'position': int(fields[18]) if len(fields) == 19 else 1,
+            'position': int(fields[18]) if len(fields) >= 19 else 1,
         }
+        if len(fields) == 25:
+            (decoded_record['requires_user_input'], decoded_record['input_prompt_label'],
+             decoded_record['input_placeholder'], decoded_record['default_requires_user_input'],
+             decoded_record['default_input_prompt_label'],
+             decoded_record['default_input_placeholder']) = fields[19:25]
+        else:
+            decoded_record.update(
+                requires_user_input='No', input_prompt_label=DEFAULT_INPUT_PROMPT_LABEL,
+                input_placeholder=DEFAULT_INPUT_PLACEHOLDER,
+                default_requires_user_input='No',
+                default_input_prompt_label=DEFAULT_INPUT_PROMPT_LABEL,
+                default_input_placeholder=DEFAULT_INPUT_PLACEHOLDER)
+        if (decoded_record['requires_user_input'] not in ('Yes', 'No') or
+                decoded_record['default_requires_user_input'] not in ('Yes', 'No')):
+            return None
+        return decoded_record
     except (ValueError, UnicodeDecodeError):
         return None
 
@@ -340,7 +381,7 @@ def clean_legacy_prompt_name(name):
     return re.sub(r'^[0-9]+\.\s*', '', name, count=1)
 
 
-def attach_prompt_order_controls(grid, Gtk, position):
+def attach_prompt_order_controls(grid, Gtk, position, row=2):
     """Add the order selector to the prompt editor and return its controls."""
     order_combo = Gtk.ComboBoxText()
     for option in ('First', 'Last', 'Position'):
@@ -351,8 +392,8 @@ def attach_prompt_order_controls(grid, Gtk, position):
     order_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
     order_row.pack_start(order_combo, False, False, 0)
     order_row.pack_start(order_position, False, False, 0)
-    grid.attach(Gtk.Label(label='Order in Category:', xalign=0), 0, 2, 1, 1)
-    grid.attach(order_row, 1, 2, 1, 1)
+    grid.attach(Gtk.Label(label='Order in Category:', xalign=0), 0, row, 1, 1)
+    grid.attach(order_row, 1, row, 1, 1)
     order_row.show_all()
     order_combo.connect(
         'changed',
@@ -755,8 +796,9 @@ def run_window(script):
                 pass
             conn.close()
 
-        def receive_prompt_body(self, previous_value=None):
-            dialog = Gtk.Dialog(title='Prompt Body',
+        def receive_prompt_body(self, previous_value=None, prompt_label='Prompt Body:',
+                                runtime_input=False):
+            dialog = Gtk.Dialog(title=prompt_label.rstrip(':'),
                                 transient_for=self, flags=Gtk.DialogFlags.MODAL)
             dialog.set_default_size(1000, 700)
             dialog.set_resizable(True)
@@ -764,11 +806,21 @@ def run_window(script):
             dialog.add_button('OK', Gtk.ResponseType.OK)
             content = dialog.get_content_area()
             content.set_border_width(12)
+            if runtime_input:
+                content.pack_start(Gtk.Label(label=prompt_label, xalign=0), False, False, 0)
             view = Gtk.TextView()
             view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
             view.set_vexpand(True)
             view.set_hexpand(True)
             view.get_buffer().set_text(previous_value or '')
+            def confirm_multiline_on_ctrl_enter(_view, event):
+                if (event.state & Gdk.ModifierType.CONTROL_MASK and
+                        event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter)):
+                    dialog.response(Gtk.ResponseType.OK)
+                    return True
+                return False
+
+            view.connect('key-press-event', confirm_multiline_on_ctrl_enter)
             scroller = Gtk.ScrolledWindow()
             scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
             scroller.add(view)
@@ -780,7 +832,16 @@ def run_window(script):
                 value = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
             dialog.destroy()
             if response != Gtk.ResponseType.OK:
-                self.close_window()
+                if runtime_input:
+                    conn, self.pending = self.pending, None
+                    if conn:
+                        try:
+                            conn.sendall(b'{"cancel":true}\n')
+                        except OSError:
+                            pass
+                        conn.close()
+                else:
+                    self.close_window()
             else:
                 self.commit_choice(value, value)
             return False
@@ -823,11 +884,17 @@ def run_window(script):
             self.request = request
             args = request['arguments']
             if '-multiline' in args:
-                if not is_prompt_body_request(args):
+                if is_runtime_input_request(args):
+                    prompt_index = args.index('-p') + 1 if '-p' in args else len(args)
+                    self.title = args[prompt_index] if prompt_index < len(args) else 'Enter your input:'
+                    return self.receive_prompt_body(
+                        previous.get('value'), self.title, runtime_input=True)
+                if is_prompt_body_request(args):
+                    self.title = 'Prompt Body:'
+                    return self.receive_prompt_body(previous.get('value'))
+                else:
                     self.close_window()
                     return False
-                self.title = 'Prompt Body:'
-                return self.receive_prompt_body(previous.get('value'))
             self.title = args[args.index('-p') + 1] if '-p' in args else 'Select:'
             self.source_management_root = source_management_root(args)
             if self.source_management_root and self.title == 'Select File or Action:':
@@ -1276,9 +1343,6 @@ def run_window(script):
             grid.attach(Gtk.Label(label='Category:', xalign=0), 0, 1, 1, 1)
             grid.attach(category_combo, 1, 1, 1, 1)
 
-            order_combo, order_position = attach_prompt_order_controls(
-                grid, Gtk, record.get('position', 1))
-
             source_options = ('FILEPATH.md', 'Theory_Guide_Sections.md', 'Both')
             targets_check = Gtk.CheckButton(label='Has Targets?')
             targets_check.set_active(record['targets'] == 'Yes')
@@ -1290,8 +1354,8 @@ def run_window(script):
             target_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
             target_row.pack_start(targets_check, False, False, 0)
             target_row.pack_start(target_source, True, True, 0)
-            grid.attach(Gtk.Label(label='Targets:', xalign=0), 0, 3, 1, 1)
-            grid.attach(target_row, 1, 3, 1, 1)
+            grid.attach(Gtk.Label(label='Targets:', xalign=0), 0, 2, 1, 1)
+            grid.attach(target_row, 1, 2, 1, 1)
             target_source.set_sensitive(targets_check.get_active())
             targets_check.connect('toggled',
                                   lambda check: target_source.set_sensitive(check.get_active()))
@@ -1306,14 +1370,36 @@ def run_window(script):
             reference_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
             reference_row.pack_start(references_check, False, False, 0)
             reference_row.pack_start(reference_source, True, True, 0)
-            grid.attach(Gtk.Label(label='References:', xalign=0), 0, 4, 1, 1)
-            grid.attach(reference_row, 1, 4, 1, 1)
+            grid.attach(Gtk.Label(label='References:', xalign=0), 0, 3, 1, 1)
+            grid.attach(reference_row, 1, 3, 1, 1)
             reference_source.set_sensitive(references_check.get_active())
             references_check.connect('toggled',
                                      lambda check: reference_source.set_sensitive(check.get_active()))
 
-            grid.attach(Gtk.Label(label='Prompt Body:', xalign=0, valign=Gtk.Align.START),
+            input_required = Gtk.CheckButton(label='Requires custom text input at runtime?')
+            input_required.set_active(record['requires_user_input'] == 'Yes')
+            grid.attach(input_required, 1, 4, 1, 1)
+            input_label_entry = Gtk.Entry()
+            input_label_entry.set_text(record['input_prompt_label'])
+            grid.attach(Gtk.Label(label='Input Dialog Title / Prompt Label:', xalign=0),
                         0, 5, 1, 1)
+            grid.attach(input_label_entry, 1, 5, 1, 1)
+            input_placeholder_entry = Gtk.Entry()
+            input_placeholder_entry.set_text(record['input_placeholder'])
+            grid.attach(Gtk.Label(label='Input Placeholder Token:', xalign=0), 0, 6, 1, 1)
+            grid.attach(input_placeholder_entry, 1, 6, 1, 1)
+            input_label_entry.set_sensitive(input_required.get_active())
+            input_placeholder_entry.set_sensitive(input_required.get_active())
+            input_required.connect(
+                'toggled',
+                lambda check: (input_label_entry.set_sensitive(check.get_active()),
+                               input_placeholder_entry.set_sensitive(check.get_active())))
+
+            order_combo, order_position = attach_prompt_order_controls(
+                grid, Gtk, record.get('position', 1), row=7)
+
+            grid.attach(Gtk.Label(label='Prompt Body:', xalign=0, valign=Gtk.Align.START),
+                        0, 8, 1, 1)
             body_view = Gtk.TextView()
             body_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
             body_view.get_buffer().set_text(record['body'])
@@ -1323,7 +1409,7 @@ def run_window(script):
             body_scroller.set_hexpand(True)
             body_scroller.set_vexpand(True)
             body_scroller.add(body_view)
-            grid.attach(body_scroller, 1, 5, 1, 1)
+            grid.attach(body_scroller, 1, 8, 1, 1)
 
             error_label = Gtk.Label(xalign=0)
             error_label.set_line_wrap(True)
@@ -1344,6 +1430,9 @@ def run_window(script):
                     references_check.set_active(record['default_references'] == 'Yes')
                     reference_source.set_active(source_options.index(record['default_reference_source'])
                                                 if record['default_reference_source'] in source_options else 0)
+                    input_required.set_active(record['default_requires_user_input'] == 'Yes')
+                    input_label_entry.set_text(record['default_input_prompt_label'])
+                    input_placeholder_entry.set_text(record['default_input_placeholder'])
                     body_view.get_buffer().set_text(record['default_body'])
                     reset_selected = True
                     error_label.set_text('Defaults shown. Save to restore the default definition.')
@@ -1362,6 +1451,10 @@ def run_window(script):
                     continue
                 buffer = body_view.get_buffer()
                 body_value = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+                input_label_value = (input_label_entry.get_text() or
+                                     DEFAULT_INPUT_PROMPT_LABEL)
+                input_placeholder_value = (input_placeholder_entry.get_text() or
+                                           DEFAULT_INPUT_PLACEHOLDER)
                 reset_to_default = (reset_selected and
                                     name_value == record['default_name'] and
                                     category_value == record['default_category'] and
@@ -1369,6 +1462,9 @@ def run_window(script):
                                     (target_source.get_active_text() if targets_check.get_active() else '-') == record['default_target_source'] and
                                     references_check.get_active() == (record['default_references'] == 'Yes') and
                                     (reference_source.get_active_text() if references_check.get_active() else '-') == record['default_reference_source'] and
+                                    input_required.get_active() == (record['default_requires_user_input'] == 'Yes') and
+                                    input_label_value == record['default_input_prompt_label'] and
+                                    input_placeholder_value == record['default_input_placeholder'] and
                                     body_value == record['default_body'])
                 fields = [record['kind'], record['id'],
                           base64.b64encode(category_value.encode()).decode('ascii'),
@@ -1379,7 +1475,10 @@ def run_window(script):
                           reference_source.get_active_text() if references_check.get_active() else '-',
                           base64.b64encode(body_value.encode()).decode('ascii') or '-',
                           'Reset' if reset_to_default else 'Save',
-                          order_combo.get_active_text(), str(order_position.get_value_as_int())]
+                          order_combo.get_active_text(), str(order_position.get_value_as_int()),
+                          'Yes' if input_required.get_active() else 'No',
+                          base64.b64encode(input_label_value.encode()).decode('ascii'),
+                          base64.b64encode(input_placeholder_value.encode()).decode('ascii')]
                 value = '\x1cEDIT\x1c' + '\t'.join(fields)
                 self.repeat_rewind = 2 if category_value != record['category'] else 1
                 dialog.destroy()
@@ -1702,7 +1801,8 @@ def run_window(script):
             if index != self.worker_current or not self.pending:
                 return
             conn, self.pending = self.pending, None
-            include_catalog = (self.title == 'Select File or Action:' and
+            include_catalog = ('-multiline' not in self.request.get('arguments', []) and
+                               self.title == 'Select File or Action:' and
                                reply_value == '1. Prompts' and
                                self.source_management_root is not None)
             self.reply(conn, reply_value, include_source_catalog=include_catalog)

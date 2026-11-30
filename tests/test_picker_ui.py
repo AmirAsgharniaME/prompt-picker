@@ -178,6 +178,27 @@ class PromptNameAndOrderUITests(unittest.TestCase):
         self.assertEqual(records[0]['body'], 'line one\twith tab\nline two')
         self.assertEqual(records[0]['default_body'], 'default\nbody')
         self.assertEqual(records[0]['position'], 2)
+        self.assertEqual(records[0]['requires_user_input'], 'No')
+        self.assertEqual(records[0]['input_placeholder'], '{{USER_INPUT}}')
+
+    def test_v2_packed_prompt_edit_records_include_runtime_input_metadata(self):
+        fields = [
+            '4', 'custom', 'stable-id', 'Review', 'Prompt Name',
+            'No', '-', 'No', '-', 'Use {{TASK}}', 'No',
+            'Review', 'Prompt Name', 'No', '-', 'No', '-', 'Use {{TASK}}', '2',
+            'Yes', 'Describe the task:', '{{TASK}}', 'No',
+            'Enter your input:', '{{USER_INPUT}}',
+        ]
+        payload = base64.b64encode(('\0'.join(fields) + '\0').encode()).decode()
+
+        records = picker.decode_prompt_edit_records('v2:' + payload)
+
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]['requires_user_input'], 'Yes')
+        self.assertEqual(records[0]['input_prompt_label'], 'Describe the task:')
+        self.assertEqual(records[0]['input_placeholder'], '{{TASK}}')
+        self.assertEqual(records[0]['default_requires_user_input'], 'No')
+        self.assertEqual(records[0]['default_input_placeholder'], '{{USER_INPUT}}')
 
     def test_order_controls_are_attached_between_category_and_targets_and_shown(self):
         grid = Mock()
@@ -214,6 +235,14 @@ class PromptNameAndOrderUITests(unittest.TestCase):
             ['-dmenu', '-p', 'Prompt Name:']))
         self.assertFalse(picker.is_prompt_body_request(
             ['-dmenu', '-multiline', '-p', 'Other input:']))
+
+    def test_runtime_input_request_requires_its_multiline_marker(self):
+        self.assertTrue(picker.is_runtime_input_request(
+            ['-dmenu', '-multiline', '-runtime-input', '-p', 'Task notes:']))
+        self.assertFalse(picker.is_runtime_input_request(
+            ['-dmenu', '-multiline', '-p', 'Task notes:']))
+        self.assertFalse(picker.is_runtime_input_request(
+            ['-dmenu', '-runtime-input', '-p', 'Task notes:']))
 
 
 class PromptLauncherPathTests(unittest.TestCase):
@@ -328,11 +357,15 @@ class PromptDeleteFlowTests(unittest.TestCase):
         return self.custom_record(prompt_id, category, name, body)
 
     def prompt_edit_payload(self, prompt_id, category, name, body,
-                            order_mode='Position', order_position=1):
+                            order_mode='Position', order_position=1,
+                            requires_user_input='No',
+                            input_prompt_label='Enter your input:',
+                            input_placeholder='{{USER_INPUT}}'):
         fields = (
             'custom', prompt_id, self.encoded(category), self.encoded(name),
             'No', '-', 'No', '-', self.encoded(body), 'Save',
-            order_mode, str(order_position),
+            order_mode, str(order_position), requires_user_input,
+            self.encoded(input_prompt_label), self.encoded(input_placeholder),
         )
         return '\x1cEDIT\x1c' + '\t'.join(fields)
 
@@ -429,7 +462,9 @@ class PromptDeleteFlowTests(unittest.TestCase):
     def run_add_prompt(self, config_home, *, placement, category, name='Added Prompt',
                        body='Added body', targets='No', target_source='FILEPATH.md',
                        references='No', reference_source='FILEPATH.md',
-                       order_mode='Last', position='1'):
+                       order_mode='Last', position='1', requires_user_input='No',
+                       input_prompt_label='Enter your input:',
+                       input_placeholder='{{USER_INPUT}}'):
         state = {'started': False}
 
         def choose(request_data, _index):
@@ -461,6 +496,12 @@ class PromptDeleteFlowTests(unittest.TestCase):
                 return references
             if title == 'Reference Source:':
                 return reference_source
+            if title == 'Requires custom text input at runtime? (Yes / No)':
+                return requires_user_input
+            if title == 'Input Dialog Title / Prompt Label:':
+                return input_prompt_label
+            if title == 'Input Placeholder Token:':
+                return input_placeholder
             if title == 'Order in Category:':
                 return order_mode
             if title.startswith('Position in Category ('):
@@ -608,6 +649,47 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(record[2]).decode(), 'Push Commits')
         order = (store / 'prompt-order.tsv').read_text().splitlines()
         self.assertEqual(order[0].split('\t')[1:], ['builtin', 'git.push_commits'])
+
+    def test_builtin_edit_persists_runtime_input_metadata(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        state = {'opened': False, 'edited': False, 'loaded': None}
+
+        def choose(request_data, _index):
+            title = self.menu_title(request_data)
+            if title == 'No file list found:':
+                return '1. Prompts'
+            if title == 'Prompts:' and not state['opened']:
+                state['opened'] = True
+                return '1. Git'
+            if title == '1. Git:':
+                arguments = request_data['arguments']
+                records = picker.decode_prompt_edit_records(
+                    arguments[arguments.index('-prompt-edit-records') + 1])
+                record = next(row for row in records if row['id'] == 'git.push_commits')
+                if not state['edited']:
+                    state['edited'] = True
+                    fields = (
+                        'builtin', record['id'], self.encoded(record['category']),
+                        self.encoded(record['name']), record['targets'], record['target_source'],
+                        record['references'], record['reference_source'], self.encoded(record['body']),
+                        'Save', 'Position', '1', 'Yes', self.encoded('Branch context:'),
+                        self.encoded('{{BRANCH_CONTEXT}}'),
+                    )
+                    return '\x1cEDIT\x1c' + '\t'.join(fields)
+                state['loaded'] = record
+            return None
+
+        self.run_picker(config.name, choose)
+
+        override = (Path(config.name) / 'prompt-picker' / 'builtin-overrides.tsv').read_text().splitlines()
+        row = next(line.split('\t') for line in override if line.startswith('git.push_commits\t'))
+        self.assertEqual(row[8], 'Yes')
+        self.assertEqual(base64.b64decode(row[9]).decode(), 'Branch context:')
+        self.assertEqual(base64.b64decode(row[10]).decode(), '{{BRANCH_CONTEXT}}')
+        self.assertIsNotNone(state['loaded'])
+        self.assertEqual(state['loaded']['requires_user_input'], 'Yes')
+        self.assertEqual(state['loaded']['input_placeholder'], '{{BRANCH_CONTEXT}}')
 
     def test_git_is_first_prompt_category_and_generates_original_commit_prompt(self):
         config = self.make_no_list_config()
@@ -812,6 +894,43 @@ class PromptDeleteFlowTests(unittest.TestCase):
             ('2. AGENTS.md', 'custom'),
         ])
 
+    def test_add_prompt_stores_runtime_input_defaults_and_loads_them_for_editing(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        requests, process = self.run_add_prompt(
+            config.name, placement='New Category', category='Runtime Input',
+            name='Task Prompt', body='Do {{USER_INPUT}}.', requires_user_input='Yes',
+            input_prompt_label='', input_placeholder='')
+        self.assertEqual(process.stdout, '')
+        database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
+        fields = database.read_text().strip().split('\t')
+        self.assertEqual(len(fields), 11)
+        self.assertEqual(fields[8], 'Yes')
+        self.assertEqual(base64.b64decode(fields[9]).decode(), 'Enter your input:')
+        self.assertEqual(base64.b64decode(fields[10]).decode(), '{{USER_INPUT}}')
+        self.assertIn('Requires custom text input at runtime? (Yes / No)',
+                      [self.menu_title(item) for item in requests])
+
+        def inspect_loaded_record(request_data, _index):
+            title = self.menu_title(request_data)
+            if title == 'Prompts:' and not state['opened']:
+                state['opened'] = True
+                return 'Runtime Input'
+            if title == 'No file list found:':
+                return '1. Prompts'
+            return None
+
+        state = {'opened': False}
+        loaded_requests, _process = self.run_picker(config.name, inspect_loaded_record)
+        submenu = next(item for item in loaded_requests
+                       if self.menu_title(item) == 'Runtime Input:')
+        encoded_records = submenu['arguments'][
+            submenu['arguments'].index('-prompt-edit-records') + 1]
+        loaded = picker.decode_prompt_edit_records(encoded_records)[0]
+        self.assertEqual(loaded['requires_user_input'], 'Yes')
+        self.assertEqual(loaded['input_prompt_label'], 'Enter your input:')
+        self.assertEqual(loaded['input_placeholder'], '{{USER_INPUT}}')
+
     def test_add_prompt_order_first_last_and_position_preserve_other_categories(self):
         changes = (
             ('First', '1', ['added', 'order-b', 'order-a']),
@@ -942,8 +1061,29 @@ class PromptDeleteFlowTests(unittest.TestCase):
         menus = [item for item in requests if self.menu_title(item) == 'Test Category:']
         self.assertEqual(len(menus), 2)
         self.assertEqual(menus[-1]['items'], ['1. Renamed Prompt', '2. Sibling Prompt'])
-        self.assertCountEqual(db.read_text().splitlines(), [self.custom_record(
-            'custom-1', 'Test Category', 'Renamed Prompt', 'updated body'), sibling])
+        updated = self.custom_record(
+            'custom-1', 'Test Category', 'Renamed Prompt', 'updated body') + '\tNo\t' + \
+            self.encoded('Enter your input:') + '\t' + self.encoded('{{USER_INPUT}}')
+        self.assertCountEqual(db.read_text().splitlines(), [updated, sibling])
+
+    def test_custom_edit_persists_runtime_input_metadata(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        db = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
+        db.parent.mkdir()
+        db.write_text(self.custom_record(
+            'custom-runtime', 'Runtime Input', 'Task Prompt', 'Do {{TASK}}.') + '\n')
+        payload = self.prompt_edit_payload(
+            'custom-runtime', 'Runtime Input', 'Task Prompt', 'Do {{TASK}}.',
+            requires_user_input='Yes', input_prompt_label='Describe the task:',
+            input_placeholder='{{TASK}}')
+
+        self.run_prompt_order_flow(config.name, 'Runtime Input', payload)
+
+        row = db.read_text().strip().split('\t')
+        self.assertEqual(row[8], 'Yes')
+        self.assertEqual(base64.b64decode(row[9]).decode(), 'Describe the task:')
+        self.assertEqual(base64.b64decode(row[10]).decode(), '{{TASK}}')
 
     def test_custom_delete_preserves_sibling_and_refreshes_menu(self):
         config = self.make_no_list_config()
@@ -1265,7 +1405,10 @@ class PromptDeleteFlowTests(unittest.TestCase):
         rows = catalog.read_text().splitlines()
         self.assertNotIn('agents.update', rows)
         self.assertIn('state.create', rows)
-        self.assertEqual(overrides.read_text().splitlines(), [other])
+        self.assertEqual(overrides.read_text().splitlines(), [
+            other + '\tNo\t' + self.encoded('Enter your input:') + '\t' +
+            self.encoded('{{USER_INPUT}}'),
+        ])
         self.assertFalse(hidden.exists())
 
     def assert_stale_prompt_cannot_run(self, config_home, invocation, error):
@@ -2380,6 +2523,147 @@ class SavedPromptRootSourceTests(unittest.TestCase):
         self.assertNotIn('beta-additional.cpp', first)
         self.assertIn('beta-additional.cpp', second)
         self.assertNotIn('alpha-additional.cpp', second)
+
+
+class SavedPromptRuntimeInputTests(unittest.TestCase):
+    script = Path(__file__).resolve().parents[1] / 'prompt_picker.sh'
+
+    @staticmethod
+    def encoded(value):
+        return base64.b64encode(value.encode()).decode()
+
+    def run_saved_prompt(self, body, user_input=None, placeholder='{{TASK}}',
+                         targets=False):
+        with tempfile.TemporaryDirectory(prefix='picker-runtime-input-') as directory:
+            root = Path(directory)
+            (root / 'FILEPATH.md').write_text('PY | Target | src.py\n', encoding='utf-8')
+            (root / 'src.py').write_text('target content', encoding='utf-8')
+            shutil.copyfile(self.script, root / 'prompt_picker.sh')
+            shutil.copyfile(self.script.with_name('picker_ui.py'), root / 'picker_ui.py')
+            shutil.copyfile(self.script.with_name('source_catalog.py'), root / 'source_catalog.py')
+            config = root / 'config' / 'prompt-picker'
+            config.mkdir(parents=True)
+            record = '\t'.join((
+                'runtime-prompt', self.encoded('Runtime Input'), self.encoded('Task Prompt'),
+                'Yes' if targets else 'No', 'FILEPATH.md' if targets else '-',
+                'No', '-', self.encoded(body), 'Yes', self.encoded('Describe the task:'),
+                self.encoded(placeholder),
+            ))
+            database = config / 'custom-prompts.tsv'
+            database.write_text(record + '\n', encoding='utf-8')
+            clipboard_log = root / 'clipboard.txt'
+            bindir = root / 'bin'
+            bindir.mkdir()
+            clipboard = bindir / 'xclip'
+            clipboard.write_text('#!/bin/sh\ncat >> "$CLIPBOARD_LOG"\n', encoding='utf-8')
+            clipboard.chmod(0o755)
+            socket_path = str(root / 'menu.sock')
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(socket_path)
+            server.listen(1)
+            server.settimeout(.2)
+            stopped = threading.Event()
+            requests = []
+            errors = []
+            target_chooser_count = 0
+
+            def serve():
+                nonlocal target_chooser_count
+                while not stopped.is_set():
+                    try:
+                        connection, _ = server.accept()
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        return
+                    with connection:
+                        request_data = json.loads(connection.makefile('rb').readline())
+                        requests.append(request_data)
+                        args = request_data['arguments']
+                        title = args[args.index('-p') + 1]
+                        if title == 'Select targets type:':
+                            target_chooser_count += 1
+                            answer = ('Done' if target_chooser_count > 1 else
+                                      request_data['items'][0])
+                        elif title == 'Select targets file or Done:':
+                            answer = request_data['items'][0]
+                        elif title == 'Describe the task:':
+                            answer = user_input
+                        elif title == 'Prompt action:':
+                            answer = 'Generate prompt'
+                        else:
+                            errors.append(f'Unexpected menu: {title}')
+                            answer = None
+                        answer = stable_answer(request_data, answer)
+                        response = ({'cancel': True} if answer is None else
+                                    {'value': answer})
+                        connection.sendall((json.dumps(response) + '\n').encode())
+                        if title == 'Prompt action:' or answer is None:
+                            return
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            prefix = self.script.read_text(encoding='utf-8').split(
+                '\nif [[ -z "$FILE_PATH" ]]; then\n', 1)[0]
+            suffix = (
+                f'\nFILE_PATH={str(root / "FILEPATH.md")!r}\n'
+                f'SOURCE_CATALOG_JSON=$(python3 "$SCRIPT_DIR/source_catalog.py" --root {str(root)!r}) || exit 20\n'
+                'catalog_load_items || exit 21\n'
+                f'THEORY_GUIDE_INDEX={str(root / "Theory_Guide_Sections.md")!r}\n'
+                'FILE_MENU_LIST=$(get_file_menu_list)\n'
+                'run_saved_prompt "runtime-prompt"\n')
+            script = root / 'run_saved.sh'
+            script.write_text(prefix + suffix, encoding='utf-8')
+            environment = os.environ.copy()
+            environment.update(
+                PICKER_TEST_MODE='1', PICKER_WORKER='1', PICKER_ACTIVE_WIN='',
+                PICKER_SOCKET=socket_path, PICKER_GENERATION='runtime-input-test',
+                XDG_CONFIG_HOME=str(root / 'config'), CLIPBOARD_LOG=str(clipboard_log),
+                PATH=str(bindir) + ':' + environment['PATH'])
+            try:
+                process = subprocess.run(['bash', str(script)], cwd=root, env=environment,
+                                         capture_output=True, text=True, timeout=10)
+            finally:
+                stopped.set()
+                server.close()
+                thread.join(timeout=1)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            self.assertFalse(errors, errors)
+            return (process.stdout, requests,
+                    clipboard_log.read_text(encoding='utf-8') if clipboard_log.exists() else None,
+                    database.read_text(encoding='utf-8'), record)
+
+    def test_runtime_text_replaces_all_placeholder_occurrences_after_target_selection(self):
+        user_input = 'First line\nSecond line'
+        output, requests, clipboard, _database, _record = self.run_saved_prompt(
+            'Start {{TASK}} and {{TASK}} end.', user_input, targets=True)
+
+        self.assertIn('Start First line\nSecond line and First line\nSecond line end.', output)
+        titles = [item['arguments'][item['arguments'].index('-p') + 1]
+                  for item in requests]
+        self.assertLess(titles.index('Select targets file or Done:'),
+                        titles.index('Describe the task:'))
+        self.assertIn('Editable targets', output)
+        self.assertIn(output.rstrip('\n'), clipboard)
+
+    def test_missing_placeholder_appends_input_under_its_label(self):
+        output, _requests, _clipboard, _database, _record = self.run_saved_prompt(
+            'Review this project.', 'Issue summary\nExpected behavior', placeholder='{{ABSENT}}')
+
+        self.assertIn('Review this project.\n\n## Describe the task:\n'
+                      'Issue summary\nExpected behavior', output)
+
+    def test_cancelled_runtime_input_skips_confirmation_and_clipboard(self):
+        output, requests, clipboard, database_contents, record = self.run_saved_prompt(
+            'Apply {{TASK}}.', user_input=None)
+
+        self.assertEqual(output, '')
+        self.assertEqual(database_contents, record + '\n')
+        self.assertIsNone(clipboard)
+        titles = [item['arguments'][item['arguments'].index('-p') + 1]
+                  for item in requests]
+        self.assertIn('Describe the task:', titles)
+        self.assertNotIn('Prompt action:', titles)
 
 
 if __name__ == '__main__':

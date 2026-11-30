@@ -47,15 +47,18 @@ class PickerGuiTests(unittest.TestCase):
             '#!/bin/bash\ncase "$1" in getactivewindow) echo 42;; '
             'getwindowpid) echo "$TEST_PARENT";; *) exit 1;; esac\n')
         (bindir / 'xclip').write_text(
-            '#!/bin/bash\nif [[ " $* " == *" -o "* ]]; then echo test; else cat >/dev/null; fi\n')
+            '#!/bin/bash\nif [[ " $* " == *" -o "* ]]; then echo test; '
+            'else cat >> "$PICKER_CLIPBOARD_LOG"; fi\n')
         for file in bindir.iterdir():
             file.chmod(0o755)
         self.log_path = self.root / 'log'
+        self.clipboard_log = self.root / 'clipboard.log'
         self.log = self.log_path.open('w+')
         env = os.environ.copy()
         env.update(PATH=str(bindir) + ':' + env['PATH'], TEST_PARENT=str(os.getpid()),
                    PICKER_TEST_MODE='1',
-                   PICKER_DEBUG='1', XDG_CONFIG_HOME=str(self.root / 'config'))
+                   PICKER_DEBUG='1', XDG_CONFIG_HOME=str(self.root / 'config'),
+                   PICKER_CLIPBOARD_LOG=str(self.clipboard_log))
         self.app = subprocess.Popen(['bash', str(ROOT / 'prompt_picker.sh')],
                                     cwd=self.root, env=env, stdout=subprocess.PIPE,
                                     stderr=self.log, text=True)
@@ -201,6 +204,54 @@ class PickerGuiTests(unittest.TestCase):
         self.keys('Escape')
         output, _ = self.app.communicate(timeout=5)
         self.assertEqual(output, '')
+
+    def test_runtime_input_escape_cancels_before_prompt_generation(self):
+        store = self.root / 'config' / 'prompt-picker'
+        store.mkdir(parents=True, exist_ok=True)
+        encode = lambda value: base64.b64encode(value.encode()).decode()
+        record = self.custom_prompt_record(
+            'runtime-input', 'Root Switch Test', 'Runtime Prompt',
+            'Apply {{USER_INPUT}}.') + '\tYes\t' + encode('Task details') + '\t' + encode('{{USER_INPUT}}')
+        (store / 'custom-prompts.tsv').write_text(record + '\n', encoding='utf-8')
+
+        self.open_project_prompt_category('alpha')
+        self.type_text('Runtime Prompt')
+        self.keys('Return')
+        self.wait_dialog('Task details')
+        self.keys('Escape')
+
+        output, _ = self.app.communicate(timeout=8)
+        self.assertEqual(output, '')
+        self.assertFalse(self.clipboard_log.exists())
+        self.assertNotIn('Prompt action:', self.log_path.read_text())
+
+    def test_runtime_input_ctrl_enter_submits_multiline_text(self):
+        store = self.root / 'config' / 'prompt-picker'
+        store.mkdir(parents=True, exist_ok=True)
+        encode = lambda value: base64.b64encode(value.encode()).decode()
+        record = self.custom_prompt_record(
+            'runtime-submit', 'Root Switch Test', 'Runtime Submit',
+            'Apply {{USER_INPUT}}.') + '\tYes\t' + encode('Task details') + '\t' + encode('{{USER_INPUT}}')
+        (store / 'custom-prompts.tsv').write_text(record + '\n', encoding='utf-8')
+
+        self.open_project_prompt_category('alpha')
+        self.type_text('Runtime Submit')
+        self.keys('Return')
+        dialog = self.wait_dialog('Task details')
+        self.xdo('windowactivate', '--sync', dialog)
+        self.xdo('mousemove', '--window', dialog, '300', '250')
+        self.xdo('click', '1')
+        self.type_text('First line')
+        self.keys('Return')
+        self.type_text('Second line')
+        self.keys('ctrl+Return')
+        self.wait_menu('Prompt action:', 1)
+        self.keys('Return')
+
+        output, _ = self.app.communicate(timeout=8)
+        self.assertIn('Apply First line\nSecond line.', output)
+        self.assertIn('Apply First line\nSecond line.',
+                      self.clipboard_log.read_text(encoding='utf-8'))
 
     def test_git_prompt_is_nested_under_prompts_and_generates(self):
         self.keys('Left', 'Down', 'Up', 'Right')
