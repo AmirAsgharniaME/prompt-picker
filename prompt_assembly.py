@@ -16,6 +16,12 @@ SECTION_RANGE_NOTE = (
 )
 
 
+def sanitize_input_label(label):
+    """Return a single-line, punctuation-trimmed label suitable for a heading."""
+    label = ' '.join((label or DEFAULT_INPUT_PROMPT_LABEL).split()).rstrip(':?').rstrip()
+    return label or DEFAULT_INPUT_PROMPT_LABEL.rstrip(':?').rstrip()
+
+
 def assemble_prompt(body, context_block='', has_sections=False,
                     requires_user_input=False,
                     input_label=DEFAULT_INPUT_PROMPT_LABEL,
@@ -24,7 +30,7 @@ def assemble_prompt(body, context_block='', has_sections=False,
     result = body
     if requires_user_input:
         token = placeholder or DEFAULT_INPUT_PLACEHOLDER
-        label = input_label or DEFAULT_INPUT_PROMPT_LABEL
+        label = sanitize_input_label(input_label)
         if token in result:
             result = result.replace(token, user_input)
         elif user_input:
@@ -107,9 +113,13 @@ def sample_assembly(body, context):
          if references else 'Reference files: Inactive'),
     ]
     if requires_input:
+        heading_label = sanitize_input_label(label)
         guidance.append(
-            f'Runtime text: Active — token {placeholder!r} is replaced in the body. '
-            f'If it is absent, input is appended under “{label}”.'
+            f'Runtime text: Active — Label: "{label}", Token: {placeholder!r}. '
+            f"Place '{placeholder}' anywhere in your Prompt Body where the input should be injected. "
+            f"If omitted, it will be automatically appended under '## {heading_label}'. "
+            'The token is only an internal replacement marker; refer to the input by any name '
+            'in your instructions, as long as the token marks where its content should go.'
         )
     else:
         guidance.append('Runtime text: Inactive')

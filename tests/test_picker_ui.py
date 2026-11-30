@@ -84,6 +84,28 @@ class PromptAssemblyTests(unittest.TestCase):
             'Review this project.\n\n## Task details\nCheck the failing test.\n\n'
             'Read-only references:\n\n- File: `notes.md`'))
 
+    def test_missing_token_fallback_uses_custom_sanitized_labels(self):
+        cases = (
+            ('Issue Summary', 'Issue Summary'),
+            ('New Rule?', 'New Rule'),
+            ('Problem Description:  ', 'Problem Description'),
+        )
+        for configured_label, heading in cases:
+            with self.subTest(configured_label=configured_label):
+                result = prompt_assembly.assemble_prompt(
+                    'Review this project.', requires_user_input=True,
+                    input_label=configured_label, placeholder='{{DETAILS}}',
+                    user_input='Sample input')
+                self.assertIn(f'## {heading}\nSample input', result)
+
+    def test_inline_replacement_is_independent_of_user_facing_label(self):
+        result = prompt_assembly.assemble_prompt(
+            'Analyze the Challenge above: {{CHALLENGE_TEXT}}',
+            requires_user_input=True, input_label='Issue Summary',
+            placeholder='{{CHALLENGE_TEXT}}', user_input='The application crashes.')
+        self.assertEqual(result, 'Analyze the Challenge above: The application crashes.')
+        self.assertNotIn('## Issue Summary', result)
+
     def test_placeholder_warning_only_applies_to_enabled_input_without_a_token(self):
         self.assertTrue(prompt_assembly.needs_placeholder_warning(
             'Review this change.', True, '{{TASK}}'))
@@ -111,9 +133,27 @@ class PromptAssemblyTests(unittest.TestCase):
             '<sample user input text>'))
         self.assertIn('Target files: Active', guidance)
         self.assertIn('Reference files: Active', guidance)
-        self.assertIn("'{{TASK}}'", guidance)
+        self.assertIn('Runtime text: Active — Label: "Task notes:", Token: \'{{TASK}}\'.',
+                      guidance)
+        self.assertIn("Place '{{TASK}}' anywhere in your Prompt Body", guidance)
+        self.assertIn("automatically appended under '## Task notes'", guidance)
+        self.assertIn('internal replacement marker', guidance)
         self.assertIn('<sample-target-file.ext>', preview)
         self.assertIn('<sample-reference.md>', preview)
+
+    def test_live_preview_fallback_tracks_sanitized_custom_label(self):
+        for label, expected_heading in (
+                ('Issue Summary:', '## Issue Summary'),
+                ('New Rule?', '## New Rule')):
+            with self.subTest(label=label):
+                guidance, preview = prompt_assembly.sample_assembly(
+                    'Review this change.', {
+                        'requires_user_input': 'Yes',
+                        'input_prompt_label': label,
+                        'input_placeholder': '{{DETAILS}}',
+                    })
+                self.assertIn(expected_heading + '\n<sample user input text>', preview)
+                self.assertIn(f'under \'{expected_heading}\'', guidance)
 
     def test_cli_assembly_used_by_shell_returns_the_shared_result(self):
         fields = ('Review {{TASK}}.', 'Editable targets:\n\n- File: `a.py`',
@@ -297,6 +337,21 @@ class PromptNameAndOrderUITests(unittest.TestCase):
             ['-dmenu', '-p', 'Prompt Name:']))
         self.assertFalse(picker.is_prompt_body_request(
             ['-dmenu', '-multiline', '-p', 'Other input:']))
+
+    def test_body_dialog_preview_uses_custom_label_and_placeholder_context(self):
+        arguments = [
+            '-dmenu', '-multiline', '-p', 'Prompt Body:',
+            '-prompt-body-context', 'No', '-', 'No', '-', 'Yes',
+            'Issue Summary?', '{{ISSUE_TEXT}}',
+        ]
+        context = picker.prompt_body_context(arguments)
+        self.assertEqual(context['input_prompt_label'], 'Issue Summary?')
+        self.assertEqual(context['input_placeholder'], '{{ISSUE_TEXT}}')
+
+        guidance, preview = prompt_assembly.sample_assembly(
+            'Review the selected project.', context)
+        self.assertIn("Label: \"Issue Summary?\", Token: '{{ISSUE_TEXT}}'", guidance)
+        self.assertIn("## Issue Summary\n<sample user input text>", preview)
 
     def test_runtime_input_request_requires_its_multiline_marker(self):
         self.assertTrue(picker.is_runtime_input_request(
@@ -2765,7 +2820,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
         output, _requests, _clipboard, _database, _record = self.run_saved_prompt(
             'Review this project.', 'Issue summary\nExpected behavior', placeholder='{{ABSENT}}')
 
-        self.assertIn('Review this project.\n\n## Describe the task:\n'
+        self.assertIn('Review this project.\n\n## Describe the task\n'
                       'Issue summary\nExpected behavior', output)
 
     def test_cancelled_runtime_input_skips_confirmation_and_clipboard(self):
