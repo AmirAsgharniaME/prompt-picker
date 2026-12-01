@@ -573,25 +573,22 @@ def attach_prompt_order_controls(grid, Gtk, position, row=2, initial_mode='Posit
 
 
 def decode_category_edit_record(record):
-    """Decode one shell-provided category descriptor for category actions."""
+    """Decode one prompt-category descriptor for category actions."""
     fields = record.split('\t')
-    if len(fields) != 5:
+    if len(fields) != 4:
         return None
     try:
         category = base64.b64decode(fields[1].encode('ascii'), validate=True).decode('utf-8')
-        position, custom_count, builtin_count = (int(value) for value in fields[2:])
-        if not category or position < 1 or custom_count < 0 or builtin_count < 0:
+        position, prompt_count = (int(value) for value in fields[2:])
+        if not category or position < 1 or prompt_count < 0:
             return None
-        return {
-            'row': int(fields[0]), 'category': category, 'position': position,
-            'custom_count': custom_count, 'builtin_count': builtin_count,
-        }
+        return {'row': int(fields[0]), 'category': category,
+                'position': position, 'prompt_count': prompt_count}
     except (ValueError, UnicodeDecodeError):
         return None
 
-
 def decode_category_edit_records(records_text):
-    """Decode category controls from one packed block or legacy TSV rows."""
+    """Decode packed category descriptors from one menu request."""
     if not records_text.startswith('v1:'):
         return [record for record in
                 (decode_category_edit_record(line) for line in records_text.splitlines())
@@ -603,23 +600,19 @@ def decode_category_edit_records(records_text):
         return []
     if fields and fields[-1] == '':
         fields.pop()
-    if not fields or len(fields) % 5:
+    if not fields or len(fields) % 4:
         return []
     records = []
-    for offset in range(0, len(fields), 5):
+    for offset in range(0, len(fields), 4):
         try:
-            row, category, position, custom_count, builtin_count = fields[offset:offset + 5]
-            decoded = {
-                'row': int(row), 'category': category, 'position': int(position),
-                'custom_count': int(custom_count), 'builtin_count': int(builtin_count),
-            }
-            if (category and decoded['position'] > 0 and decoded['custom_count'] >= 0 and
-                    decoded['builtin_count'] >= 0):
+            row, category, position, prompt_count = fields[offset:offset + 4]
+            decoded = {'row': int(row), 'category': category,
+                       'position': int(position), 'prompt_count': int(prompt_count)}
+            if category and decoded['position'] > 0 and decoded['prompt_count'] >= 0:
                 records.append(decoded)
         except ValueError:
             continue
     return records
-
 
 def clean_legacy_category_name(category):
     """Remove a legacy numeric display prefix before editing a category name."""
@@ -634,23 +627,14 @@ def category_display_label(position, category):
 
 
 def category_delete_confirmation(record):
-    """Describe the prompt data affected by deleting a category."""
-    custom_count = record['custom_count']
-    builtin_count = record['builtin_count']
-    count = custom_count + builtin_count
+    """Describe the prompts permanently removed with a category."""
+    count = record['prompt_count']
+    category = clean_legacy_category_name(record['category'])
     if not count:
-        return f'Delete empty category “{clean_legacy_category_name(record["category"])}”?'
-    details = []
-    if custom_count:
-        custom_plural = 's' if custom_count != 1 else ''
-        details.append(f'{custom_count} custom prompt{custom_plural} will be permanently deleted')
-    if builtin_count:
-        builtin_plural = 's' if builtin_count != 1 else ''
-        details.append(f'{builtin_count} built-in prompt{builtin_plural} will be permanently deleted')
-    prompt_plural = 's' if count != 1 else ''
-    return (f'Delete category “{clean_legacy_category_name(record["category"])}”? '
-            f'It contains {count} prompt{prompt_plural}. ' + '; '.join(details) + '.')
-
+        return f'Delete empty category “{category}”?'
+    plural = 's' if count != 1 else ''
+    return (f'Delete category “{category}”? It contains {count} prompt{plural}, '
+            'which will be permanently deleted.')
 
 def category_action_payload(action, record, name=None, mode=None, position=None):
     """Build a category action using the captured category name, never its row."""
@@ -742,17 +726,14 @@ def prompt_display_label(position, record):
 
 
 def prompt_delete_confirmation(record):
-    """Return the named confirmation text and button for a prompt row."""
-    if record['kind'] == 'custom':
-        return (f'Delete custom prompt “{record["name"]}” permanently?', 'Delete')
-    return (f'Delete built-in prompt “{record["name"]}” permanently?', 'Delete')
-
+    """Return the named confirmation text for a prompt row."""
+    return (f'Delete prompt “{record["name"]}” permanently?', 'Delete')
 
 def delete_prompt_action_payload(record, response, affirmative_response):
     """Create a stable-ID delete action only after explicit confirmation."""
     if response != affirmative_response:
         return None
-    if record.get('kind') not in ('custom', 'builtin') or not record.get('id'):
+    if record.get('kind') != 'custom' or not record.get('id'):
         return None
     return '\x1cDELETE\x1c' + record['kind'] + '\t' + record['id']
 
@@ -1287,7 +1268,7 @@ def run_window(script):
                 records_text = args[records_index] if records_index < len(args) else ''
                 parsed_records = [record for record in
                                   decode_prompt_edit_records(records_text)
-                                  if (record['kind'] in ('custom', 'builtin') and record['id'] and
+                                  if (record['kind'] == 'custom' and record['id'] and
                                       0 <= record['row'] < len(request['items']))]
                 row_counts = {}
                 identity_counts = {}
@@ -1549,7 +1530,7 @@ def run_window(script):
                 self.edit_prompt_dialog(record)
                 return
             if action == 'Delete':
-                if record and record.get('kind') in ('custom', 'builtin') and record.get('id'):
+                if record and record.get('kind') == 'custom' and record.get('id'):
                     self.delete_prompt_dialog(record)
                     return
                 dialog = Gtk.MessageDialog(
@@ -1732,8 +1713,7 @@ def run_window(script):
                 'targets': 'No', 'target_source': '-',
                 'references': 'No', 'reference_source': '-', 'body': '',
                 'overridden': False,
-                'position': category_record['custom_count'] +
-                            category_record['builtin_count'] + 1,
+                'position': category_record['prompt_count'] + 1,
                 'requires_user_input': 'No',
                 'input_prompt_label': DEFAULT_INPUT_PROMPT_LABEL,
                 'input_placeholder': DEFAULT_INPUT_PLACEHOLDER,
@@ -1762,8 +1742,6 @@ def run_window(script):
             dialog.set_default_size(1180, 900)
             dialog.set_resizable(True)
             dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
-            if record['kind'] == 'builtin' and record['overridden']:
-                dialog.add_button('Reset to Default', Gtk.ResponseType.APPLY)
             dialog.add_button('Save', Gtk.ResponseType.OK)
 
             content = dialog.get_content_area()
@@ -2055,7 +2033,6 @@ def run_window(script):
             error_label = Gtk.Label(xalign=0)
             error_label.set_line_wrap(True)
             content.pack_start(error_label, False, False, 0)
-            reset_selected = False
             dialog.show_all()
             order_position.set_sensitive(order_combo.get_active_text() == 'Position')
             refresh_edit_preview()
@@ -2066,43 +2043,6 @@ def run_window(script):
                 GLib.idle_add(focus_prompt_name)
             while True:
                 response = dialog.run()
-                if response == Gtk.ResponseType.APPLY:
-                    name_entry.set_text(record['default_name'])
-                    category_entry.set_text(record['default_category'])
-                    targets_check.set_active(record['default_targets'] == 'Yes')
-                    target_selector = placement_controls['target_placement'][0]
-                    target_selector.set_active(placement_options.index(
-                        record.get('default_target_placement', 'bottom')
-                        if record.get('default_target_placement', 'bottom') in placement_options
-                        else 'bottom'))
-                    references_check.set_active(record['default_references'] == 'Yes')
-                    git_diff_check.set_active(record.get('default_git_diff', 'No') == 'Yes')
-                    default_standalone_status, default_companion_status = git_status_setting_parts(
-                        record.get('default_git_status', 'No'))
-                    git_status_check.set_active(default_standalone_status)
-                    also_git_status_check.set_active(default_companion_status)
-                    git_status_selector = placement_controls['git_status_placement'][0]
-                    git_status_selector.set_active(placement_options.index(
-                        record.get('default_git_status_placement', 'bottom')
-                        if record.get('default_git_status_placement', 'bottom') in placement_options
-                        else 'bottom'))
-                    reference_selector = placement_controls['reference_placement'][0]
-                    reference_selector.set_active(placement_options.index(
-                        record.get('default_reference_placement', 'bottom')
-                        if record.get('default_reference_placement', 'bottom') in placement_options
-                        else 'bottom'))
-                    input_required.set_active(record['default_requires_user_input'] == 'Yes')
-                    input_label_entry.set_text(record['default_input_prompt_label'])
-                    input_placeholder_entry.set_text(record['default_input_placeholder'])
-                    input_selector = placement_controls['input_placement'][0]
-                    input_selector.set_active(placement_options.index(
-                        record.get('default_input_placement', 'bottom')
-                        if record.get('default_input_placement', 'bottom') in placement_options
-                        else 'bottom'))
-                    body_view.get_buffer().set_text(record['default_body'])
-                    reset_selected = True
-                    error_label.set_text('Defaults shown. Save to restore the default definition.')
-                    continue
                 if response != Gtk.ResponseType.OK:
                     dialog.destroy()
                     return
@@ -2125,8 +2065,6 @@ def run_window(script):
                 target_placement = placement_controls['target_placement'][0]
                 reference_placement = placement_controls['reference_placement'][0]
                 git_status_placement = placement_controls['git_status_placement'][0]
-                saved_default_standalone, saved_default_companion = git_status_setting_parts(
-                    record.get('default_git_status', 'No'))
                 input_placement_value = (placement_options[input_placement.get_active()]
                                          if input_placement.get_active() >= 0 else 'bottom')
                 if (prompt_assembly.needs_placeholder_warning(
@@ -2135,22 +2073,6 @@ def run_window(script):
                             input_placeholder_value, input_label_value,
                             input_placement_value)):
                     continue
-                reset_to_default = (reset_selected and
-                                    name_value == record['default_name'] and
-                                    category_value == record['default_category'] and
-                                    targets_check.get_active() == (record['default_targets'] == 'Yes') and
-                                    placement_options[target_placement.get_active()] == record.get('default_target_placement', 'bottom') and
-                                    references_check.get_active() == (record['default_references'] == 'Yes') and
-                                    git_diff_check.get_active() == (record.get('default_git_diff', 'No') == 'Yes') and
-                                    git_status_check.get_active() == saved_default_standalone and
-                                    also_git_status_check.get_active() == saved_default_companion and
-                                    placement_options[git_status_placement.get_active()] == record.get('default_git_status_placement', 'bottom') and
-                                    placement_options[reference_placement.get_active()] == record.get('default_reference_placement', 'bottom') and
-                                    input_required.get_active() == (record['default_requires_user_input'] == 'Yes') and
-                                    input_label_value == record['default_input_prompt_label'] and
-                                    input_placeholder_value == record['default_input_placeholder'] and
-                                    input_placement_value == record.get('default_input_placement', 'bottom') and
-                                    body_value == record['default_body'])
                 fields = [record['kind'], record['id'],
                           base64.b64encode(category_value.encode()).decode('ascii'),
                           base64.b64encode(name_value.encode()).decode('ascii'),
@@ -2159,7 +2081,7 @@ def run_window(script):
                           'Yes' if references_check.get_active() else 'No',
                           '-',
                           base64.b64encode(body_value.encode()).decode('ascii') or '-',
-                          'Reset' if reset_to_default else 'Save',
+                          'Save',
                           order_combo.get_active_text(), str(order_position.get_value_as_int()),
                           'Yes' if input_required.get_active() else 'No',
                           base64.b64encode(input_label_value.encode()).decode('ascii'),

@@ -7,6 +7,24 @@
 SCRIPT_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")" || exit 1
 SCRIPT_DIR="$(dirname -- "$SCRIPT_PATH")"
 
+sync_default_prompts() {
+    local source="${XDG_CONFIG_HOME:-$HOME/.config}/prompt-picker/custom-prompts.tsv"
+    local destination="$SCRIPT_DIR/default-prompts.tsv" temporary
+    [[ -f "$source" ]] || { printf 'Prompt catalog does not exist: %s\n' "$source" >&2; return 1; }
+    temporary=$(mktemp "$SCRIPT_DIR/.default-prompts.XXXXXXXXXXXX") || return 1
+    if ! cp -- "$source" "$temporary" || ! chmod 644 -- "$temporary" || ! mv -f -- "$temporary" "$destination"; then
+        rm -f -- "$temporary"
+        printf 'Could not export prompt catalog to %s\n' "$destination" >&2
+        return 1
+    fi
+    printf 'Exported prompt catalog to %s\n' "$destination"
+}
+
+if [[ "${1:-}" == "--sync-default-prompts" ]]; then
+    sync_default_prompts || exit 1
+    exit 0
+fi
+
 # Capture the active window on every external launch, before opening GTK.
 if [[ "${1:-}" != "--worker" ]]; then
     PICKER_ACTIVE_WIN=$(xdotool getactivewindow 2>/dev/null || true)
@@ -139,7 +157,7 @@ declare -a CATALOG_SOURCE_ORDER=() CATALOG_ITEM_ORDER=()
 declare -A CATALOG_SOURCE_ID=() CATALOG_SOURCE_LABEL=() CATALOG_ITEM_SOURCE=()
 declare -A CATALOG_ITEM_LABEL=() CATALOG_ITEM_ROLES=() CATALOG_ITEM_JSON=()
 declare -A MODIFIED_PROMPTS=()
-declare -A PROMPT_CATEGORY_CUSTOM_COUNTS=() PROMPT_CATEGORY_BUILTIN_COUNTS=()
+declare -A PROMPT_CATEGORY_PROMPT_COUNTS=()
 declare -a PROMPT_EDIT_RECORD_FIELDS=()
 PROMPT_INPUT_LABEL_DEFAULT="Enter your input:"
 PROMPT_INPUT_PLACEHOLDER_DEFAULT="{{USER_INPUT}}"
@@ -1077,18 +1095,42 @@ make_sync_entities_block() {
 custom_prompt_storage() {
     CUSTOM_PROMPT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/prompt-picker"
     CUSTOM_PROMPT_DB="$CUSTOM_PROMPT_DIR/custom-prompts.tsv"
-    BUILTIN_PROMPT_DB="$CUSTOM_PROMPT_DIR/builtin-prompts.tsv"
-    BUILTIN_OVERRIDE_DB="$CUSTOM_PROMPT_DIR/builtin-overrides.tsv"
-    LEGACY_BUILTIN_HIDDEN_DB="$CUSTOM_PROMPT_DIR/builtin-hidden.txt"
-    PROMPT_ORDER_DB="$CUSTOM_PROMPT_DIR/prompt-order.tsv"
     CATEGORY_ORDER_DB="$CUSTOM_PROMPT_DIR/category-order.tsv"
-    local utility
-    for utility in base64 flock mktemp mv; do
+    local utility temporary seed_file="$SCRIPT_DIR/default-prompts.tsv"
+    for utility in base64 flock mktemp mv cp; do
         if ! command -v "$utility" >/dev/null 2>&1; then
             report_prompt_error "Custom prompts require $utility."
             return 1
         fi
     done
+    (umask 077; mkdir -p -- "$CUSTOM_PROMPT_DIR") || {
+        report_prompt_error "Could not create prompt configuration directory."
+        return 1
+    }
+    if [[ ! -e "$CUSTOM_PROMPT_DB" ]]; then
+        [[ -f "$seed_file" ]] || {
+            report_prompt_error "The prompt catalog seed is missing: $seed_file"
+            return 1
+        }
+        temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.custom-prompts-seed.XXXXXXXXXXXX") || {
+            report_prompt_error "Could not create a temporary prompt catalog."
+            return 1
+        }
+        if ! cp -- "$seed_file" "$temporary"; then
+            rm -f -- "$temporary"
+            report_prompt_error "Could not copy the prompt catalog seed."
+            return 1
+        fi
+        chmod 600 -- "$temporary" || { rm -f -- "$temporary"; return 1; }
+        if [[ ! -e "$CUSTOM_PROMPT_DB" ]]; then
+            mv -n -- "$temporary" "$CUSTOM_PROMPT_DB" || {
+                rm -f -- "$temporary"
+                report_prompt_error "Could not initialize the prompt catalog."
+                return 1
+            }
+        fi
+        rm -f -- "$temporary"
+    fi
 }
 
 CUSTOM_PROMPT_CACHE_PATH=""
@@ -1112,6 +1154,7 @@ load_custom_prompts() {
         CUSTOM_PROMPT_CACHE_PATH="$CUSTOM_PROMPT_DB"
         CUSTOM_PROMPT_CACHE_SIGNATURE="$signature"
     fi
+    [[ -n "$CUSTOM_PROMPT_CACHE_CONTENTS" ]] || return 0
     while IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
         requires_user_input input_prompt_label64 input_placeholder64 input_placement \
         target_placement reference_placement git_diff git_status git_status_placement extra; do
@@ -1156,616 +1199,53 @@ decode_prompt_body() {
     printf '%s' "$1" | base64 -d
 }
 
-builtin_prompt_ids() {
-    printf '%s\n' \
-        git.commit_changes_cfd git.commit_changes git.push_commits git.remove git.rename git.move \
-        git.create_branch git.switch_branch git.delete_current_branch git.delete_named_branch \
-        agents.update filepath.create_update state.create state.update \
-        agent_report.create task_plan.create task_plan.execute \
-        theory_sections.create theory_sections.update \
-        markdown.fix markdown.scientific_edit \
-        cpp.fix cpp.refactor cpp.rewrite cpp.class_pipeline cpp.function_pipeline \
-        cfd.fix cfd.project_pipeline \
-        file_operations.sync file_operations.backup file_operations.restore
-}
-
-builtin_prompt_category() {
-    local prompt_id="$1" index
-    PROMPT_CATEGORY_RESULT=""
-    for index in "${!BUILTIN_OVERRIDE_IDS[@]}"; do
-        if [[ "${BUILTIN_OVERRIDE_IDS[index]}" == "$prompt_id" ]]; then
-            PROMPT_CATEGORY_RESULT="${BUILTIN_OVERRIDE_CATEGORIES[index]}"
-            # Older saved overrides used the previous numeric menu labels.
-            # Keep the category-list fast path consistent with
-            # apply_builtin_prompt_override without decoding the prompt body.
-            case "$PROMPT_CATEGORY_RESULT:$prompt_id" in
-                '1. AGENTS.md:agents.update') PROMPT_CATEGORY_RESULT="$AGENTS_PROMPTS_ACTION" ;;
-                '2. FILEPATH.md:filepath.create_update') PROMPT_CATEGORY_RESULT="$FILEPATH_PROMPTS_ACTION" ;;
-                '3. STATE.md:state.'*) PROMPT_CATEGORY_RESULT="$STATE_PROMPTS_ACTION" ;;
-                '4. AGENT_REPORT.md:agent_report.'*) PROMPT_CATEGORY_RESULT="$AGENT_REPORT_PROMPTS_ACTION" ;;
-                '5. TASK_PLAN.md:task_plan.'*) PROMPT_CATEGORY_RESULT="$TASK_PLAN_PROMPTS_ACTION" ;;
-                '6. Markdown:markdown.'*) PROMPT_CATEGORY_RESULT="$MARKDOWN_PROMPTS_ACTION" ;;
-                '7. C++:cpp.'*) PROMPT_CATEGORY_RESULT="$CPP_PROMPTS_ACTION" ;;
-                '8. CFD:cfd.'*) PROMPT_CATEGORY_RESULT="$CFD_PROMPTS_ACTION" ;;
-                '9. File Operations:file_operations.'*) PROMPT_CATEGORY_RESULT="$FILE_OPERATIONS_PROMPTS_ACTION" ;;
-                '10. Theory Guide Sections:theory_sections.'*) PROMPT_CATEGORY_RESULT="$THEORY_GUIDE_PROMPTS_ACTION" ;;
-            esac
-            return 0
-        fi
-    done
-    case "$prompt_id" in
-        git.*) PROMPT_CATEGORY_RESULT="$GIT_PROMPTS_ACTION" ;;
-        agents.update) PROMPT_CATEGORY_RESULT="$AGENTS_PROMPTS_ACTION" ;;
-        filepath.create_update) PROMPT_CATEGORY_RESULT="$FILEPATH_PROMPTS_ACTION" ;;
-        state.*) PROMPT_CATEGORY_RESULT="$STATE_PROMPTS_ACTION" ;;
-        agent_report.*) PROMPT_CATEGORY_RESULT="$AGENT_REPORT_PROMPTS_ACTION" ;;
-        task_plan.*) PROMPT_CATEGORY_RESULT="$TASK_PLAN_PROMPTS_ACTION" ;;
-        theory_sections.*) PROMPT_CATEGORY_RESULT="$THEORY_GUIDE_PROMPTS_ACTION" ;;
-        markdown.*) PROMPT_CATEGORY_RESULT="$MARKDOWN_PROMPTS_ACTION" ;;
-        cpp.*) PROMPT_CATEGORY_RESULT="$CPP_PROMPTS_ACTION" ;;
-        cfd.*) PROMPT_CATEGORY_RESULT="$CFD_PROMPTS_ACTION" ;;
-        file_operations.*) PROMPT_CATEGORY_RESULT="$FILE_OPERATIONS_PROMPTS_ACTION" ;;
-        *) return 1 ;;
-    esac
-}
-
-builtin_prompt_definition() {
-    local prompt_id="$1"
-    PROMPT_DEF_ID="$prompt_id"
-    PROMPT_DEF_CATEGORY=""
-    PROMPT_DEF_NAME=""
-    PROMPT_DEF_TARGETS=No PROMPT_DEF_TARGET_SOURCE=-
-    PROMPT_DEF_REFERENCES=No PROMPT_DEF_REFERENCE_SOURCE=-
-    PROMPT_DEF_BODY=""
-    PROMPT_DEF_REQUIRES_USER_INPUT=No
-    PROMPT_DEF_INPUT_PROMPT_LABEL="$PROMPT_INPUT_LABEL_DEFAULT"
-    PROMPT_DEF_INPUT_PLACEHOLDER="$PROMPT_INPUT_PLACEHOLDER_DEFAULT"
-    PROMPT_DEF_INPUT_PLACEMENT="$PROMPT_INPUT_PLACEMENT_DEFAULT"
-    PROMPT_DEF_TARGET_PLACEMENT="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
-    PROMPT_DEF_REFERENCE_PLACEMENT="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
-    PROMPT_DEF_GIT_DIFF=No
-    PROMPT_DEF_GIT_STATUS=No
-    PROMPT_DEF_GIT_STATUS_PLACEMENT=bottom
-
-    case "$prompt_id" in
-        git.commit_changes_cfd) PROMPT_DEF_CATEGORY="$GIT_PROMPTS_ACTION"; PROMPT_DEF_NAME="$GIT_COMMIT_CFD_ACTION"; PROMPT_DEF_BODY=$(make_commit_changes_prompt) ;;
-        git.commit_changes) PROMPT_DEF_CATEGORY="$GIT_PROMPTS_ACTION"; PROMPT_DEF_NAME="$GIT_COMMIT_ACTION"; PROMPT_DEF_BODY=$(make_commit_prompt) ;;
-        git.push_commits) PROMPT_DEF_CATEGORY="$GIT_PROMPTS_ACTION"; PROMPT_DEF_NAME="$GIT_PUSH_ACTION"; PROMPT_DEF_BODY=$(make_push_commits_prompt) ;;
-        git.remove) PROMPT_DEF_CATEGORY="$GIT_PROMPTS_ACTION"; PROMPT_DEF_NAME="$GIT_REMOVE_ACTION"; PROMPT_DEF_BODY='Safely remove the selected file using `git rm` so Git properly stages the deletion, and verify with `git status`.' ;;
-        git.rename) PROMPT_DEF_CATEGORY="$GIT_PROMPTS_ACTION"; PROMPT_DEF_NAME="$GIT_RENAME_ACTION"; PROMPT_DEF_BODY='Rename the selected file using `git mv` so Git tracks the rename without losing history. Then verify with `git status`.' ;;
-        git.move) PROMPT_DEF_CATEGORY="$GIT_PROMPTS_ACTION"; PROMPT_DEF_NAME="$GIT_MOVE_ACTION"; PROMPT_DEF_BODY='Move the selected file using `git mv` so Git tracks the move without losing history. Then verify with `git status`.' ;;
-        git.create_branch) PROMPT_DEF_CATEGORY="$GIT_PROMPTS_ACTION"; PROMPT_DEF_NAME="$GIT_CREATE_BRANCH_ACTION"; PROMPT_DEF_BODY=$(make_create_branch_prompt '<branch name>') ;;
-        git.switch_branch) PROMPT_DEF_CATEGORY="$GIT_PROMPTS_ACTION"; PROMPT_DEF_NAME="$GIT_SWITCH_BRANCH_ACTION"; PROMPT_DEF_BODY=$(make_switch_branch_prompt '<branch name>') ;;
-        git.delete_current_branch) PROMPT_DEF_CATEGORY="$GIT_PROMPTS_ACTION"; PROMPT_DEF_NAME="$GIT_DELETE_CURRENT_BRANCH_ACTION"; PROMPT_DEF_BODY=$(make_delete_branch_message) ;;
-        git.delete_named_branch) PROMPT_DEF_CATEGORY="$GIT_PROMPTS_ACTION"; PROMPT_DEF_NAME="$GIT_DELETE_NAMED_BRANCH_ACTION"; PROMPT_DEF_BODY=$(make_delete_named_branch_prompt '<branch name>') ;;
-        agents.update) PROMPT_DEF_CATEGORY="$AGENTS_PROMPTS_ACTION"; PROMPT_DEF_NAME="$AGENTS_ACTION"; PROMPT_DEF_BODY=$(make_agents_prompt) ;;
-        filepath.create_update) PROMPT_DEF_CATEGORY="$FILEPATH_PROMPTS_ACTION"; PROMPT_DEF_NAME="$LIST_ACTION"; PROMPT_DEF_BODY=$(make_list_prompt) ;;
-        state.create) PROMPT_DEF_CATEGORY="$STATE_PROMPTS_ACTION"; PROMPT_DEF_NAME="$CREATE_STATE_ACTION"; PROMPT_DEF_BODY=$(make_create_state_prompt) ;;
-        state.update) PROMPT_DEF_CATEGORY="$STATE_PROMPTS_ACTION"; PROMPT_DEF_NAME="$STATE_ACTION"; PROMPT_DEF_BODY=$(make_state_update_prompt) ;;
-        agent_report.create) PROMPT_DEF_CATEGORY="$AGENT_REPORT_PROMPTS_ACTION"; PROMPT_DEF_NAME="$CREATE_AGENT_REPORT_ACTION"; PROMPT_DEF_BODY=$(make_agent_report_prompt) ;;
-        task_plan.create) PROMPT_DEF_CATEGORY="$TASK_PLAN_PROMPTS_ACTION"; PROMPT_DEF_NAME="$CREATE_TASK_PLAN_ACTION"; PROMPT_DEF_BODY=$(make_task_plan_prompt) ;;
-        task_plan.execute) PROMPT_DEF_CATEGORY="$TASK_PLAN_PROMPTS_ACTION"; PROMPT_DEF_NAME="$EXEC_TASK_ACTION"; PROMPT_DEF_BODY=$(make_exec_task_prompt) ;;
-        theory_sections.create) PROMPT_DEF_CATEGORY="$THEORY_GUIDE_PROMPTS_ACTION"; PROMPT_DEF_NAME="$CREATE_THEORY_GUIDE_SECTIONS_ACTION"; PROMPT_DEF_BODY=$(make_theory_guide_sections_prompt) ;;
-        theory_sections.update) PROMPT_DEF_CATEGORY="$THEORY_GUIDE_PROMPTS_ACTION"; PROMPT_DEF_NAME="$UPDATE_THEORY_GUIDE_SECTIONS_ACTION"; PROMPT_DEF_BODY=$(make_update_theory_guide_sections_prompt) ;;
-        markdown.fix) PROMPT_DEF_CATEGORY="$MARKDOWN_PROMPTS_ACTION"; PROMPT_DEF_NAME="$FIX_MARKDOWN_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY=$(make_fix_markdown_prompt "") ;;
-        markdown.scientific_edit) PROMPT_DEF_CATEGORY="$MARKDOWN_PROMPTS_ACTION"; PROMPT_DEF_NAME="$SCIENTIFIC_COPY_EDITOR_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY=$(make_scientific_copy_editor_prompt "") ;;
-        cpp.fix) PROMPT_DEF_CATEGORY="$CPP_PROMPTS_ACTION"; PROMPT_DEF_NAME="$FIX_COMPILER_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY=$(make_fix_compiler_prompt "") ;;
-        cpp.refactor) PROMPT_DEF_CATEGORY="$CPP_PROMPTS_ACTION"; PROMPT_DEF_NAME="$REFACTOR_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY=$(make_refactor_prompt "") ;;
-        cpp.rewrite) PROMPT_DEF_CATEGORY="$CPP_PROMPTS_ACTION"; PROMPT_DEF_NAME="$REWRITE_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY=$(make_rewrite_prompt "") ;;
-        cpp.class_pipeline) PROMPT_DEF_CATEGORY="$CPP_PROMPTS_ACTION"; PROMPT_DEF_NAME="$CLASS_PIPELINE_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY='Analyze the selected C++ class through a staged performance and design review. Apply the edited prompt body to the selected targets.' ;;
-        cpp.function_pipeline) PROMPT_DEF_CATEGORY="$CPP_PROMPTS_ACTION"; PROMPT_DEF_NAME="$FUNCTION_PIPELINE_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY='Analyze the selected C++ function through a staged performance and design review. Apply the edited prompt body to the selected targets.' ;;
-        cfd.fix) PROMPT_DEF_CATEGORY="$CFD_PROMPTS_ACTION"; PROMPT_DEF_NAME="$FIX_LOGIC_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY=$(make_fix_logic_prompt "") ;;
-        cfd.project_pipeline) PROMPT_DEF_CATEGORY="$CFD_PROMPTS_ACTION"; PROMPT_DEF_NAME="$PROJECT_PIPELINE_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY='Review the selected CFD project through a staged performance and numerical implementation process. Apply the edited prompt body to the selected targets.' ;;
-        file_operations.sync)
-            PROMPT_DEF_CATEGORY="$FILE_OPERATIONS_PROMPTS_ACTION"; PROMPT_DEF_NAME="$SYNC_ADAPT_ACTION"
-            PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-
-            PROMPT_DEF_REFERENCES=Yes; PROMPT_DEF_REFERENCE_SOURCE=-
-            PROMPT_DEF_BODY=$(cat <<'PROMPT'
-Synchronization Instructions:
-1. Treat every parenthetical reference selection as read-only and authoritative for this synchronization task.
-2. Compare the selected target descriptions with the reference context.
-3. Update only the selected targets based on the references.
-4. Never edit, rewrite, reformat, or otherwise modify a reference selection.
-5. If a target overlaps a reference, do not modify the overlapping reference content; ask for clarification if the requested synchronization requires changing it.
-6. Edit selected files and directories directly, staying within their selected paths.
-7. For Markdown section selections, use the section title and Markdown file to locate each range, ending before the next heading of the same or higher level. Edit target ranges only; inspect reference ranges as read-only context.
-8. Do not modify unselected sections or unrelated files.
-9. If multiple targets or references are selected, preserve their associations and avoid applying unrelated reference information to a target.
-10. Preserve existing project conventions, formatting, and LaTeX notation standards where applicable.
-11. Do not inspect, read, edit, or update any file named README or README.md.
-12. Do not embed full file contents or section bodies in this prompt.
-PROMPT
-) ;;
-        file_operations.backup)
-            PROMPT_DEF_CATEGORY="$FILE_OPERATIONS_PROMPTS_ACTION"; PROMPT_DEF_NAME="$BACKUP_FILE_ACTION"
-            PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-
-            PROMPT_DEF_BODY='Create a backup of each selected complete file in the same directory, using its original filename with `.bak` appended. For selected Markdown heading ranges, create one exact backup of each heading source file unless that file is already selected as a complete target. Each backup must be an exact, byte-for-byte copy; overwrite an existing backup. Do not edit or otherwise change any selected target.' ;;
-        file_operations.restore)
-            PROMPT_DEF_CATEGORY="$FILE_OPERATIONS_PROMPTS_ACTION"; PROMPT_DEF_NAME="$RESTORE_FILE_ACTION"
-            PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-
-            PROMPT_DEF_BODY='Restore each selected complete file from its neighboring `.bak` file as an exact copy, replacing the target and keeping the backup unchanged. For selected Markdown heading ranges whose source file is not also selected as a complete target, restore only those ranges from the source file backup; preserve every unselected heading and do not modify another file. If selected ranges overlap, restore the overlapping content only once.' ;;
-        *) return 1 ;;
-    esac
-    PROMPT_DEF_DEFAULT_CATEGORY="$PROMPT_DEF_CATEGORY"
-    PROMPT_DEF_DEFAULT_NAME="$PROMPT_DEF_NAME"
-    PROMPT_DEF_DEFAULT_TARGETS="$PROMPT_DEF_TARGETS"
-    PROMPT_DEF_DEFAULT_TARGET_SOURCE="$PROMPT_DEF_TARGET_SOURCE"
-    PROMPT_DEF_DEFAULT_REFERENCES="$PROMPT_DEF_REFERENCES"
-    PROMPT_DEF_DEFAULT_REFERENCE_SOURCE="$PROMPT_DEF_REFERENCE_SOURCE"
-    PROMPT_DEF_DEFAULT_BODY="$PROMPT_DEF_BODY"
-    PROMPT_DEF_DEFAULT_REQUIRES_USER_INPUT="$PROMPT_DEF_REQUIRES_USER_INPUT"
-    PROMPT_DEF_DEFAULT_INPUT_PROMPT_LABEL="$PROMPT_DEF_INPUT_PROMPT_LABEL"
-    PROMPT_DEF_DEFAULT_INPUT_PLACEHOLDER="$PROMPT_DEF_INPUT_PLACEHOLDER"
-    PROMPT_DEF_DEFAULT_INPUT_PLACEMENT="$PROMPT_DEF_INPUT_PLACEMENT"
-    PROMPT_DEF_DEFAULT_TARGET_PLACEMENT="$PROMPT_DEF_TARGET_PLACEMENT"
-    PROMPT_DEF_DEFAULT_REFERENCE_PLACEMENT="$PROMPT_DEF_REFERENCE_PLACEMENT"
-    PROMPT_DEF_DEFAULT_GIT_DIFF="$PROMPT_DEF_GIT_DIFF"
-    PROMPT_DEF_DEFAULT_GIT_STATUS="$PROMPT_DEF_GIT_STATUS"
-    PROMPT_DEF_DEFAULT_GIT_STATUS_PLACEMENT="$PROMPT_DEF_GIT_STATUS_PLACEMENT"
-}
-
-load_builtin_prompt_overrides() {
-    local id category64 name64 targets target_source references reference_source body64
-    local requires_user_input input_prompt_label64 input_placeholder64 input_placement
-    local target_placement reference_placement git_diff git_status git_status_placement extra
-    local default_input_label64 default_input_placeholder64
-    local candidate known_id hidden_id duplicate temporary override_temp=""
-    local -A known_builtin_ids=() hidden_ids=() active_ids=() override_ids=()
-    BUILTIN_ACTIVE_IDS=(); BUILTIN_OVERRIDE_IDS=(); BUILTIN_OVERRIDE_RECORDS=(); BUILTIN_OVERRIDE_CATEGORIES=()
-    custom_prompt_storage || return 1
-    default_input_label64=$(printf '%s' "$PROMPT_INPUT_LABEL_DEFAULT" | base64 -w 0)
-    default_input_placeholder64=$(printf '%s' "$PROMPT_INPUT_PLACEHOLDER_DEFAULT" | base64 -w 0)
-    while IFS= read -r known_id; do known_builtin_ids["$known_id"]=1; done < <(builtin_prompt_ids)
-    (umask 077; mkdir -p -- "$CUSTOM_PROMPT_DIR") || {
-        report_prompt_error "Could not create prompt configuration directory."
-        return 1
-    }
-
-    if [[ -f "$LEGACY_BUILTIN_HIDDEN_DB" ]]; then
-        while IFS= read -r hidden_id || [[ -n "$hidden_id" ]]; do
-            [[ -n "$hidden_id" && -n "${known_builtin_ids[$hidden_id]+x}" ]] || {
-                report_prompt_error "Invalid legacy hidden built-in prompt record."
-                return 1
-            }
-            [[ -z "${hidden_ids[$hidden_id]+x}" ]] || {
-                report_prompt_error "Duplicate legacy hidden built-in prompt record."
-                return 1
-            }
-            hidden_ids["$hidden_id"]=1
-        done < "$LEGACY_BUILTIN_HIDDEN_DB"
-    fi
-    if [[ ! -e "$BUILTIN_PROMPT_DB" ]]; then
-        temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.builtin-catalog.XXXXXXXXXXXX") || {
-            report_prompt_error "Could not create temporary built-in prompt catalog."
-            return 1
-        }
-        while IFS= read -r id; do
-            [[ -n "${hidden_ids[$id]+x}" ]] && continue
-            printf '%s\n' "$id" >> "$temporary" || {
-                rm -f -- "$temporary"; report_prompt_error "Could not initialize built-in prompt catalog."; return 1;
-            }
-        done < <(builtin_prompt_ids)
-        if ! mv -f -- "$temporary" "$BUILTIN_PROMPT_DB"; then
-            rm -f -- "$temporary"; report_prompt_error "Could not initialize built-in prompt catalog."; return 1
-        fi
-    elif ((${#hidden_ids[@]})); then
-        temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.builtin-catalog.XXXXXXXXXXXX") || {
-            report_prompt_error "Could not update built-in prompt catalog."
-            return 1
-        }
-        while IFS= read -r id || [[ -n "$id" ]]; do
-            [[ -n "$id" && -n "${known_builtin_ids[$id]+x}" ]] || {
-                rm -f -- "$temporary"; report_prompt_error "Invalid built-in prompt catalog record."; return 1;
-            }
-            [[ -n "${hidden_ids[$id]+x}" ]] && continue
-            [[ -z "${active_ids[$id]+x}" ]] || {
-                rm -f -- "$temporary"; report_prompt_error "Duplicate built-in prompt catalog record."; return 1;
-            }
-            active_ids["$id"]=1
-            printf '%s\n' "$id" >> "$temporary" || {
-                rm -f -- "$temporary"; report_prompt_error "Could not update built-in prompt catalog."; return 1;
-            }
-        done < "$BUILTIN_PROMPT_DB"
-        mv -f -- "$temporary" "$BUILTIN_PROMPT_DB" || {
-            rm -f -- "$temporary"; report_prompt_error "Could not update built-in prompt catalog."; return 1;
-        }
-    fi
-    if ((${#hidden_ids[@]})) && [[ -f "$BUILTIN_OVERRIDE_DB" ]]; then
-        override_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.builtin-overrides.XXXXXXXXXXXX") || {
-            report_prompt_error "Could not migrate legacy built-in overrides."; return 1;
-        }
-        while IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
-            requires_user_input input_prompt_label64 input_placeholder64 input_placement \
-            target_placement reference_placement git_diff git_status git_status_placement extra; do
-            [[ -n "$id" && -n "$category64" && -n "$name64" && -n "$body64" && -z "$extra" &&
-                -n "${known_builtin_ids[$id]+x}" ]] || {
-                rm -f -- "$override_temp"; report_prompt_error "Invalid built-in prompt override record."; return 1;
-            }
-            [[ -n "${hidden_ids[$id]+x}" ]] && continue
-            [[ -n "$requires_user_input" ]] || requires_user_input=No
-            [[ -n "$input_prompt_label64" ]] || input_prompt_label64="$default_input_label64"
-            [[ -n "$input_placeholder64" ]] || input_placeholder64="$default_input_placeholder64"
-            [[ -n "$input_placement" ]] || input_placement="$PROMPT_INPUT_PLACEMENT_DEFAULT"
-            [[ -n "$target_placement" ]] || target_placement="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
-            [[ -n "$reference_placement" ]] || reference_placement="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
-            [[ -n "$git_diff" ]] || git_diff=No
-            [[ -n "$git_status" ]] || git_status=No
-            [[ -n "$git_status_placement" ]] || git_status_placement=bottom
-            [[ "$requires_user_input" == Yes || "$requires_user_input" == No ]] &&
-                [[ "$input_placement" == bottom || "$input_placement" == top ]] &&
-                [[ "$target_placement" == bottom || "$target_placement" == top ]] &&
-                [[ "$reference_placement" == bottom || "$reference_placement" == top ]] &&
-                [[ "$git_status" == Yes || "$git_status" == No || "$git_status" == Companion || "$git_status" == Both ]] &&
-                [[ "$git_status_placement" == bottom || "$git_status_placement" == top ]] &&
-                [[ "$git_diff" == Yes || "$git_diff" == No ]] &&
-                printf '%s' "$input_prompt_label64" | base64 -d >/dev/null 2>&1 &&
-                printf '%s' "$input_placeholder64" | base64 -d >/dev/null 2>&1 || {
-                rm -f -- "$override_temp"
-                report_prompt_error "Invalid built-in prompt input metadata."
-                return 1
-            }
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-                "$id" "$category64" "$name64" "$targets" "$target_source" \
-                "$references" "$reference_source" "$body64" "$requires_user_input" \
-                "$input_prompt_label64" "$input_placeholder64" "$input_placement" \
-                "$target_placement" "$reference_placement" "$git_diff" \
-                "$git_status" "$git_status_placement" >> "$override_temp" || {
-                rm -f -- "$override_temp"; report_prompt_error "Could not migrate built-in prompt overrides."; return 1;
-            }
-        done < "$BUILTIN_OVERRIDE_DB"
-        if [[ -s "$override_temp" ]]; then
-            mv -f -- "$override_temp" "$BUILTIN_OVERRIDE_DB" || { rm -f -- "$override_temp"; report_prompt_error "Could not migrate built-in prompt overrides."; return 1; }
-        else
-            rm -f -- "$override_temp" "$BUILTIN_OVERRIDE_DB"
-        fi
-    fi
-    if ! rm -f -- "$LEGACY_BUILTIN_HIDDEN_DB"; then
-        report_prompt_error "Could not remove legacy built-in deletion markers."
-        return 1
-    fi
-
-    [[ -f "$BUILTIN_PROMPT_DB" ]] || { report_prompt_error "Built-in prompt catalog is missing."; return 1; }
-    while IFS= read -r id || [[ -n "$id" ]]; do
-        [[ -n "$id" && -n "${known_builtin_ids[$id]+x}" ]] || {
-            report_prompt_error "Invalid built-in prompt catalog record."
-            return 1
-        }
-        [[ -z "${active_ids[$id]+x}" ]] || { report_prompt_error "Duplicate built-in prompt catalog record."; return 1; }
-        active_ids["$id"]=1
-        BUILTIN_ACTIVE_IDS+=("$id")
-    done < "$BUILTIN_PROMPT_DB"
-
-    if [[ -f "$BUILTIN_OVERRIDE_DB" ]]; then
-        while IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
-            requires_user_input input_prompt_label64 input_placeholder64 input_placement \
-            target_placement reference_placement git_diff git_status git_status_placement extra; do
-            [[ -n "$requires_user_input" ]] || requires_user_input=No
-            [[ -n "$input_prompt_label64" ]] || input_prompt_label64="$default_input_label64"
-            [[ -n "$input_placeholder64" ]] || input_placeholder64="$default_input_placeholder64"
-            [[ -n "$input_placement" ]] || input_placement="$PROMPT_INPUT_PLACEMENT_DEFAULT"
-            [[ -n "$target_placement" ]] || target_placement="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
-            [[ -n "$reference_placement" ]] || reference_placement="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
-            [[ -n "$git_diff" ]] || git_diff=No
-            [[ -n "$git_status" ]] || git_status=No
-            [[ -n "$git_status_placement" ]] || git_status_placement=bottom
-            [[ -n "$id" && -n "$category64" && -n "$name64" && -n "$body64" && -z "$extra" &&
-                -n "${active_ids[$id]+x}" &&
-                ( "$requires_user_input" == Yes || "$requires_user_input" == No ) &&
-                ( "$input_placement" == bottom || "$input_placement" == top ) &&
-                ( "$target_placement" == bottom || "$target_placement" == top ) &&
-                ( "$reference_placement" == bottom || "$reference_placement" == top ) &&
-                ( "$git_diff" == Yes || "$git_diff" == No ) &&
-                ( "$git_status" == Yes || "$git_status" == No || "$git_status" == Companion || "$git_status" == Both ) &&
-                ( "$git_status_placement" == bottom || "$git_status_placement" == top ) ]] || {
-                report_prompt_error "Invalid built-in prompt override record."
-                return 1
-            }
-            [[ -z "${override_ids[$id]+x}" ]] || { report_prompt_error "Duplicate built-in prompt override record."; return 1; }
-            override_ids["$id"]=1
-            printf '%s' "$category64" | base64 -d >/dev/null 2>&1 &&
-                printf '%s' "$name64" | base64 -d >/dev/null 2>&1 &&
-                printf '%s' "$input_prompt_label64" | base64 -d >/dev/null 2>&1 &&
-                printf '%s' "$input_placeholder64" | base64 -d >/dev/null 2>&1 || {
-                report_prompt_error "Invalid built-in prompt override encoding."
-                return 1
-            }
-            BUILTIN_OVERRIDE_IDS+=("$id")
-            BUILTIN_OVERRIDE_RECORDS+=("$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"$'\t'"$git_diff"$'\t'"$git_status"$'\t'"$git_status_placement")
-            BUILTIN_OVERRIDE_CATEGORIES+=("$(printf '%s' "$category64" | base64 -d 2>/dev/null)")
-        done < "$BUILTIN_OVERRIDE_DB"
-    fi
-}
-
-builtin_active_prompt_ids() {
-    ((${#BUILTIN_ACTIVE_IDS[@]})) && printf '%s\n' "${BUILTIN_ACTIVE_IDS[@]}"
-}
-
 delete_prompt_record() {
-    local kind="$1" id="$2" existing_id line temporary lock_fd matches=0
-    local deleted_category
-    local order_temp="" override_temp="" saved_kind saved_id extra
+    local kind="$1" id="$2" index temporary lock_fd matches=0 deleted_category
+    [[ "$kind" == custom && -n "$id" && "$id" != *[$'\t\n\r']* ]] || {
+        report_prompt_error "Invalid prompt identity."; return 1;
+    }
     custom_prompt_storage || return 1
-    case "$kind" in
-        custom) [[ -n "$id" && "$id" != *[$'\t\n\r']* ]] || { report_prompt_error "Invalid custom prompt ID."; return 1; } ;;
-        builtin) [[ -n "$id" && "$id" != *[$'\t\n\r']* ]] || { report_prompt_error "Invalid built-in prompt ID."; return 1; } ;;
-        *) report_prompt_error "Unknown prompt record type."; return 1 ;;
-    esac
-    (umask 077; mkdir -p -- "$CUSTOM_PROMPT_DIR") || { report_prompt_error "Could not create prompt configuration directory."; return 1; }
     exec {lock_fd}>"$CUSTOM_PROMPT_DIR/.lock" || { report_prompt_error "Could not lock prompt storage."; return 1; }
     flock -x "$lock_fd" || { exec {lock_fd}>&-; report_prompt_error "Could not lock prompt storage."; return 1; }
-
-    if [[ "$kind" == custom ]]; then
-        load_custom_prompts || { exec {lock_fd}>&-; return 1; }
-        local custom_index found_custom=0
-        for custom_index in "${!CUSTOM_IDS[@]}"; do
-            [[ "${CUSTOM_IDS[custom_index]}" == "$id" ]] && found_custom=1 && break
-        done
-        ((found_custom)) || { exec {lock_fd}>&-; report_prompt_error "The custom prompt no longer exists."; return 1; }
-        deleted_category="${CUSTOM_CATEGORIES[custom_index]}"
-        temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.prompt-delete.XXXXXXXXXXXX") || {
-            exec {lock_fd}>&-; report_prompt_error "Could not create temporary prompt record."; return 1;
-        }
-        while IFS= read -r line || [[ -n "$line" ]]; do
-            IFS=$'\t' read -r existing_id _ <<< "$line"
-            if [[ "$existing_id" == "$id" ]]; then
-                ((matches += 1))
-                continue
-            fi
-            if ! printf '%s\n' "$line" >> "$temporary"; then
-                rm -f -- "$temporary"; exec {lock_fd}>&-
-                report_prompt_error "Could not preserve existing custom prompts."
-                return 1
-            fi
-        done < "$CUSTOM_PROMPT_DB"
-        if ((matches != 1)); then
-            rm -f -- "$temporary"; exec {lock_fd}>&-
-            report_prompt_error "The custom prompt is missing or has duplicate saved records."
-            return 1
-        fi
-    else
-        load_builtin_prompt_overrides || { exec {lock_fd}>&-; return 1; }
-        local builtin_index found_builtin=0
-        for builtin_index in "${!BUILTIN_ACTIVE_IDS[@]}"; do
-            [[ "${BUILTIN_ACTIVE_IDS[builtin_index]}" == "$id" ]] && found_builtin=1 && break
-        done
-        ((found_builtin)) || { exec {lock_fd}>&-; report_prompt_error "The built-in prompt no longer exists."; return 1; }
-        builtin_prompt_definition "$id" && apply_builtin_prompt_override "$id" || {
-            exec {lock_fd}>&-
-            return 1
-        }
-        deleted_category="$PROMPT_DEF_CATEGORY"
-        temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.prompt-delete.XXXXXXXXXXXX") || {
-            exec {lock_fd}>&-; report_prompt_error "Could not create temporary prompt record."; return 1;
-        }
-        for existing_id in "${BUILTIN_ACTIVE_IDS[@]}"; do
-            [[ "$existing_id" == "$id" ]] && { ((matches += 1)); continue; }
-            printf '%s\n' "$existing_id" >> "$temporary" || {
-                rm -f -- "$temporary"; exec {lock_fd}>&-
-                report_prompt_error "Could not preserve existing built-in prompt IDs."
-                return 1
-            }
-        done
-        if ((matches != 1)); then
-            rm -f -- "$temporary"; exec {lock_fd}>&-
-            report_prompt_error "The built-in prompt is missing or has duplicate catalog records."
-            return 1
-        fi
-        override_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.prompt-delete-overrides.XXXXXXXXXXXX") || {
-            rm -f -- "$temporary"; exec {lock_fd}>&-
-            report_prompt_error "Could not create temporary built-in overrides."
-            return 1
-        }
-        for line in "${BUILTIN_OVERRIDE_RECORDS[@]}"; do
-            IFS=$'\t' read -r existing_id _ <<< "$line"
-            [[ "$existing_id" == "$id" ]] && continue
-            printf '%s\n' "$line" >> "$override_temp" || {
-                rm -f -- "$temporary" "$override_temp"; exec {lock_fd}>&-
-                report_prompt_error "Could not preserve existing built-in overrides."
-                return 1
-            }
-        done
-    fi
-
-    if [[ -f "$PROMPT_ORDER_DB" ]]; then
-        load_prompt_order || {
-            rm -f -- "$temporary"
-            [[ -n "$override_temp" ]] && rm -f -- "$override_temp"
-            exec {lock_fd}>&-
-            return 1
-        }
-        order_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.prompt-delete-order.XXXXXXXXXXXX") || {
-            rm -f -- "$temporary"
-            [[ -n "$override_temp" ]] && rm -f -- "$override_temp"
-            exec {lock_fd}>&-
-            report_prompt_error "Could not create temporary prompt ordering."
-            return 1
-        }
-        for index in "${!PROMPT_ORDER_IDS[@]}"; do
-            saved_kind="${PROMPT_ORDER_KINDS[index]}"; saved_id="${PROMPT_ORDER_IDS[index]}"
-            [[ "$saved_kind" == "$kind" && "$saved_id" == "$id" ]] && continue
-            printf '%s\t%s\t%s\n' "$(printf '%s' "${PROMPT_ORDER_CATEGORIES[index]}" | base64 -w 0)" \
-                "$saved_kind" "$saved_id" >> "$order_temp" || {
-                rm -f -- "$temporary" "$override_temp" "$order_temp"; exec {lock_fd}>&-
-                report_prompt_error "Could not update prompt ordering."
-                return 1
-            }
-        done
-    fi
-
-    if [[ "$kind" == custom ]]; then
-        if [[ -s "$temporary" ]]; then
-            mv -f -- "$temporary" "$CUSTOM_PROMPT_DB" || { rm -f -- "$temporary" "$order_temp"; exec {lock_fd}>&-; report_prompt_error "Could not save prompt deletion."; return 1; }
-        else
-            rm -f -- "$temporary" "$CUSTOM_PROMPT_DB" || { exec {lock_fd}>&-; report_prompt_error "Could not save prompt deletion."; return 1; }
-        fi
-    else
-        if ! mv -f -- "$temporary" "$BUILTIN_PROMPT_DB"; then
-            rm -f -- "$temporary" "$override_temp" "$order_temp"; exec {lock_fd}>&-
-            report_prompt_error "Could not save prompt deletion."
-            return 1
-        fi
-        if [[ -s "$override_temp" ]]; then
-            mv -f -- "$override_temp" "$BUILTIN_OVERRIDE_DB" || {
-                rm -f -- "$override_temp" "$order_temp"; exec {lock_fd}>&-
-                report_prompt_error "Could not remove the deleted built-in override."
-                return 1
-            }
-        else
-            rm -f -- "$override_temp" "$BUILTIN_OVERRIDE_DB" || {
-                exec {lock_fd}>&-; report_prompt_error "Could not remove the deleted built-in override."; return 1;
-            }
-        fi
-    fi
-    if [[ -n "$order_temp" ]]; then
-        if [[ -s "$order_temp" ]]; then
-            mv -f -- "$order_temp" "$PROMPT_ORDER_DB" || { exec {lock_fd}>&-; report_prompt_error "Could not save prompt ordering."; return 1; }
-        else
-            rm -f -- "$order_temp" "$PROMPT_ORDER_DB" || { exec {lock_fd}>&-; report_prompt_error "Could not save prompt ordering."; return 1; }
-        fi
-    fi
-    load_custom_prompts && list_prompt_categories || {
+    load_custom_prompts || { exec {lock_fd}>&-; return 1; }
+    for index in "${!CUSTOM_IDS[@]}"; do
+        [[ "${CUSTOM_IDS[index]}" == "$id" ]] || continue
+        ((matches += 1))
+        deleted_category="${CUSTOM_CATEGORIES[index]}"
+    done
+    ((matches == 1)) || {
         exec {lock_fd}>&-
+        report_prompt_error "The prompt is missing or has duplicate saved records."
         return 1
     }
-    if (( ${PROMPT_CATEGORY_CUSTOM_COUNTS["$deleted_category"]:-0} == 0 &&
-          ${PROMPT_CATEGORY_BUILTIN_COUNTS["$deleted_category"]:-0} == 0 )); then
+    temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.prompt-delete.XXXXXXXXXXXX") || {
+        exec {lock_fd}>&-; report_prompt_error "Could not create a temporary prompt catalog."; return 1;
+    }
+    for index in "${!CUSTOM_RECORDS[@]}"; do
+        [[ "${CUSTOM_IDS[index]}" == "$id" ]] && continue
+        printf '%s\n' "${CUSTOM_RECORDS[index]}" >> "$temporary" || {
+            rm -f -- "$temporary"; exec {lock_fd}>&-
+            report_prompt_error "Could not preserve existing prompts."; return 1;
+        }
+    done
+    chmod 600 -- "$temporary" && mv -f -- "$temporary" "$CUSTOM_PROMPT_DB" || {
+        rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not save prompt deletion."; return 1;
+    }
+    CUSTOM_PROMPT_CACHE_SIGNATURE=""
+    load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
+    if (( ${PROMPT_CATEGORY_PROMPT_COUNTS["$deleted_category"]:-0} == 0 )); then
         remove_prompt_category_from_list "$deleted_category"
     fi
     save_category_order '' '' '' || { exec {lock_fd}>&-; return 1; }
     exec {lock_fd}>&-
-    return 0
-}
-
-apply_builtin_prompt_override() {
-    local prompt_id="$1" index id category64 name64 targets target_source references reference_source body64
-    local requires_user_input input_prompt_label64 input_placeholder64 input_placement
-    local target_placement reference_placement git_diff git_status git_status_placement
-    local active_id active=0
-    local default_category default_name default_targets default_target_source default_references default_reference_source default_body
-    PROMPT_DEF_OVERRIDDEN=No
-    default_category="$PROMPT_DEF_DEFAULT_CATEGORY"; default_name="$PROMPT_DEF_DEFAULT_NAME"
-    default_targets="$PROMPT_DEF_DEFAULT_TARGETS"; default_target_source="$PROMPT_DEF_DEFAULT_TARGET_SOURCE"
-    default_references="$PROMPT_DEF_DEFAULT_REFERENCES"; default_reference_source="$PROMPT_DEF_DEFAULT_REFERENCE_SOURCE"
-    default_body="$PROMPT_DEF_DEFAULT_BODY"
-    local default_requires_user_input="$PROMPT_DEF_DEFAULT_REQUIRES_USER_INPUT"
-    local default_input_prompt_label="$PROMPT_DEF_DEFAULT_INPUT_PROMPT_LABEL"
-    local default_input_placeholder="$PROMPT_DEF_DEFAULT_INPUT_PLACEHOLDER"
-    local default_input_placement="$PROMPT_DEF_DEFAULT_INPUT_PLACEMENT"
-    local default_target_placement="$PROMPT_DEF_DEFAULT_TARGET_PLACEMENT"
-    local default_reference_placement="$PROMPT_DEF_DEFAULT_REFERENCE_PLACEMENT"
-    local default_git_diff="$PROMPT_DEF_DEFAULT_GIT_DIFF"
-    local default_git_status="$PROMPT_DEF_DEFAULT_GIT_STATUS"
-    local default_git_status_placement="$PROMPT_DEF_DEFAULT_GIT_STATUS_PLACEMENT"
-    for active_id in "${BUILTIN_ACTIVE_IDS[@]}"; do
-        [[ "$active_id" == "$prompt_id" ]] && active=1 && break
-    done
-    ((active)) || { report_prompt_error "The built-in prompt no longer exists."; return 1; }
-    for index in "${!BUILTIN_OVERRIDE_IDS[@]}"; do
-        [[ "${BUILTIN_OVERRIDE_IDS[index]}" == "$prompt_id" ]] || continue
-        IFS=$'\t' read -r id category64 name64 PROMPT_DEF_TARGETS PROMPT_DEF_TARGET_SOURCE \
-            PROMPT_DEF_REFERENCES PROMPT_DEF_REFERENCE_SOURCE PROMPT_DEF_BODY \
-            requires_user_input input_prompt_label64 input_placeholder64 input_placement \
-            target_placement reference_placement git_diff git_status \
-            git_status_placement <<< "${BUILTIN_OVERRIDE_RECORDS[index]}"
-        PROMPT_DEF_CATEGORY=$(printf '%s' "$category64" | base64 -d) || return 1
-        # The old numeric prefixes were part of persisted override categories.
-        # Carry an override that still names its built-in's old default along
-        # with that built-in after the category renumbering.
-        case "$PROMPT_DEF_CATEGORY:$PROMPT_DEF_DEFAULT_CATEGORY" in
-            '1. AGENTS.md:2. AGENTS.md') PROMPT_DEF_CATEGORY="$AGENTS_PROMPTS_ACTION" ;;
-            '2. FILEPATH.md:3. FILEPATH.md') PROMPT_DEF_CATEGORY="$FILEPATH_PROMPTS_ACTION" ;;
-            '3. STATE.md:4. STATE.md') PROMPT_DEF_CATEGORY="$STATE_PROMPTS_ACTION" ;;
-            '4. AGENT_REPORT.md:5. AGENT_REPORT.md') PROMPT_DEF_CATEGORY="$AGENT_REPORT_PROMPTS_ACTION" ;;
-            '5. TASK_PLAN.md:6. TASK_PLAN.md') PROMPT_DEF_CATEGORY="$TASK_PLAN_PROMPTS_ACTION" ;;
-            '6. Markdown:7. Markdown') PROMPT_DEF_CATEGORY="$MARKDOWN_PROMPTS_ACTION" ;;
-            '7. C++:8. C++') PROMPT_DEF_CATEGORY="$CPP_PROMPTS_ACTION" ;;
-            '8. CFD:9. CFD') PROMPT_DEF_CATEGORY="$CFD_PROMPTS_ACTION" ;;
-            '9. File Operations:10. File Operations') PROMPT_DEF_CATEGORY="$FILE_OPERATIONS_PROMPTS_ACTION" ;;
-            '10. Theory Guide Sections:11. Theory Guide Sections') PROMPT_DEF_CATEGORY="$THEORY_GUIDE_PROMPTS_ACTION" ;;
-        esac
-        PROMPT_DEF_NAME=$(printf '%s' "$name64" | base64 -d) || return 1
-        PROMPT_DEF_BODY=$(decode_prompt_body "$PROMPT_DEF_BODY" && printf '\034') || return 1
-        PROMPT_DEF_BODY="${PROMPT_DEF_BODY%$'\034'}"
-        PROMPT_DEF_REQUIRES_USER_INPUT="${requires_user_input:-No}"
-        PROMPT_DEF_INPUT_PROMPT_LABEL=$(printf '%s' "${input_prompt_label64:-$(printf '%s' "$PROMPT_INPUT_LABEL_DEFAULT" | base64 -w 0)}" | base64 -d) || return 1
-        PROMPT_DEF_INPUT_PLACEHOLDER=$(printf '%s' "${input_placeholder64:-$(printf '%s' "$PROMPT_INPUT_PLACEHOLDER_DEFAULT" | base64 -w 0)}" | base64 -d) || return 1
-        PROMPT_DEF_INPUT_PLACEMENT="${input_placement:-$PROMPT_INPUT_PLACEMENT_DEFAULT}"
-        PROMPT_DEF_TARGET_PLACEMENT="${target_placement:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}"
-        PROMPT_DEF_REFERENCE_PLACEMENT="${reference_placement:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}"
-        PROMPT_DEF_GIT_DIFF="${git_diff:-No}"
-        PROMPT_DEF_GIT_STATUS="${git_status:-No}"
-        PROMPT_DEF_GIT_STATUS_PLACEMENT="${git_status_placement:-bottom}"
-        [[ "$PROMPT_DEF_CATEGORY" == "$default_category" && "$PROMPT_DEF_NAME" == "$default_name" &&
-            "$PROMPT_DEF_TARGETS" == "$default_targets" && "$PROMPT_DEF_TARGET_SOURCE" == "$default_target_source" &&
-            "$PROMPT_DEF_REFERENCES" == "$default_references" && "$PROMPT_DEF_REFERENCE_SOURCE" == "$default_reference_source" &&
-            "$PROMPT_DEF_BODY" == "$default_body" &&
-            "$PROMPT_DEF_REQUIRES_USER_INPUT" == "$default_requires_user_input" &&
-            "$PROMPT_DEF_INPUT_PROMPT_LABEL" == "$default_input_prompt_label" &&
-            "$PROMPT_DEF_INPUT_PLACEHOLDER" == "$default_input_placeholder" &&
-            "$PROMPT_DEF_INPUT_PLACEMENT" == "$default_input_placement" &&
-            "$PROMPT_DEF_TARGET_PLACEMENT" == "$default_target_placement" &&
-            "$PROMPT_DEF_REFERENCE_PLACEMENT" == "$default_reference_placement" &&
-            "$PROMPT_DEF_GIT_DIFF" == "$default_git_diff" &&
-            "$PROMPT_DEF_GIT_STATUS" == "$default_git_status" &&
-            "$PROMPT_DEF_GIT_STATUS_PLACEMENT" == "$default_git_status_placement" ]] || PROMPT_DEF_OVERRIDDEN=Yes
-        return 0
-    done
-    return 0
-}
-
-load_prompt_order() {
-    local category64 kind id extra category index
-    PROMPT_ORDER_CATEGORIES=(); PROMPT_ORDER_KINDS=(); PROMPT_ORDER_IDS=()
-    custom_prompt_storage || return 1
-    [[ -f "$PROMPT_ORDER_DB" ]] || return 0
-    while IFS=$'\t' read -r category64 kind id extra; do
-        [[ -n "$category64" && -n "$kind" && -n "$id" && -z "$extra" ]] || {
-            report_prompt_error "Invalid saved prompt ordering record."
-            return 1
-        }
-        category=$(printf '%s' "$category64" | base64 -d 2>/dev/null) || {
-            report_prompt_error "Invalid saved prompt ordering category."
-            return 1
-        }
-        [[ -n "$category" && ( "$kind" == custom || "$kind" == builtin ) &&
-            "$id" != *[$'\t\n\r']* ]] || {
-            report_prompt_error "Invalid saved prompt ordering identity."
-            return 1
-        }
-        for index in "${!PROMPT_ORDER_IDS[@]}"; do
-            if [[ "${PROMPT_ORDER_CATEGORIES[index]}" == "$category" &&
-                "${PROMPT_ORDER_KINDS[index]}" == "$kind" &&
-                "${PROMPT_ORDER_IDS[index]}" == "$id" ]]; then
-                report_prompt_error "Duplicate saved prompt ordering identity."
-                return 1
-            fi
-        done
-        PROMPT_ORDER_CATEGORIES+=("$category")
-        PROMPT_ORDER_KINDS+=("$kind")
-        PROMPT_ORDER_IDS+=("$id")
-    done < "$PROMPT_ORDER_DB"
 }
 
 collect_prompt_order_candidates() {
-    local category="$1" prompt_id index order_index candidate_index used_index found
-    local -a ordered_kinds=() ordered_ids=() ordered_names=() ordered_actions=() ordered_overridden=()
-    local -a used=()
+    local category="$1" index
     PROMPT_ORDER_CANDIDATE_KINDS=(); PROMPT_ORDER_CANDIDATE_IDS=()
     PROMPT_ORDER_CANDIDATE_NAMES=(); PROMPT_ORDER_CANDIDATE_ACTIONS=()
     PROMPT_ORDER_CANDIDATE_OVERRIDDEN=()
     load_custom_prompts || return 1
-    load_builtin_prompt_overrides || return 1
-    while IFS= read -r prompt_id; do
-        builtin_prompt_category "$prompt_id" || continue
-        [[ "$PROMPT_CATEGORY_RESULT" == "$category" ]] || continue
-        builtin_prompt_definition "$prompt_id" || continue
-        apply_builtin_prompt_override "$prompt_id" || continue
-        PROMPT_ORDER_CANDIDATE_KINDS+=(builtin)
-        PROMPT_ORDER_CANDIDATE_IDS+=("$prompt_id")
-        PROMPT_ORDER_CANDIDATE_NAMES+=("$PROMPT_DEF_NAME")
-        PROMPT_ORDER_CANDIDATE_ACTIONS+=("$PROMPT_DEF_DEFAULT_NAME")
-        PROMPT_ORDER_CANDIDATE_OVERRIDDEN+=("$PROMPT_DEF_OVERRIDDEN")
-    done < <(builtin_active_prompt_ids)
     for index in "${!CUSTOM_IDS[@]}"; do
         [[ "${CUSTOM_CATEGORIES[index]}" == "$category" ]] || continue
         PROMPT_ORDER_CANDIDATE_KINDS+=(custom)
@@ -1774,64 +1254,32 @@ collect_prompt_order_candidates() {
         PROMPT_ORDER_CANDIDATE_ACTIONS+=("")
         PROMPT_ORDER_CANDIDATE_OVERRIDDEN+=(No)
     done
-    load_prompt_order || return 1
-    for order_index in "${!PROMPT_ORDER_IDS[@]}"; do
-        [[ "${PROMPT_ORDER_CATEGORIES[order_index]}" == "$category" ]] || continue
-        for candidate_index in "${!PROMPT_ORDER_CANDIDATE_IDS[@]}"; do
-            [[ "${PROMPT_ORDER_CANDIDATE_KINDS[candidate_index]}" == "${PROMPT_ORDER_KINDS[order_index]}" &&
-                "${PROMPT_ORDER_CANDIDATE_IDS[candidate_index]}" == "${PROMPT_ORDER_IDS[order_index]}" ]] || continue
-            found=0
-            for used_index in "${used[@]}"; do [[ "$used_index" == "$candidate_index" ]] && found=1 && break; done
-            ((found)) && break
-            used+=("$candidate_index")
-            ordered_kinds+=("${PROMPT_ORDER_CANDIDATE_KINDS[candidate_index]}")
-            ordered_ids+=("${PROMPT_ORDER_CANDIDATE_IDS[candidate_index]}")
-            ordered_names+=("${PROMPT_ORDER_CANDIDATE_NAMES[candidate_index]}")
-            ordered_actions+=("${PROMPT_ORDER_CANDIDATE_ACTIONS[candidate_index]}")
-            ordered_overridden+=("${PROMPT_ORDER_CANDIDATE_OVERRIDDEN[candidate_index]}")
-            break
-        done
-    done
-    for candidate_index in "${!PROMPT_ORDER_CANDIDATE_IDS[@]}"; do
-        found=0
-        for used_index in "${used[@]}"; do [[ "$used_index" == "$candidate_index" ]] && found=1 && break; done
-        ((found)) && continue
-        ordered_kinds+=("${PROMPT_ORDER_CANDIDATE_KINDS[candidate_index]}")
-        ordered_ids+=("${PROMPT_ORDER_CANDIDATE_IDS[candidate_index]}")
-        ordered_names+=("${PROMPT_ORDER_CANDIDATE_NAMES[candidate_index]}")
-        ordered_actions+=("${PROMPT_ORDER_CANDIDATE_ACTIONS[candidate_index]}")
-        ordered_overridden+=("${PROMPT_ORDER_CANDIDATE_OVERRIDDEN[candidate_index]}")
-    done
-    PROMPT_ORDER_CANDIDATE_KINDS=("${ordered_kinds[@]}")
-    PROMPT_ORDER_CANDIDATE_IDS=("${ordered_ids[@]}")
-    PROMPT_ORDER_CANDIDATE_NAMES=("${ordered_names[@]}")
-    PROMPT_ORDER_CANDIDATE_ACTIONS=("${ordered_actions[@]}")
-    PROMPT_ORDER_CANDIDATE_OVERRIDDEN=("${ordered_overridden[@]}")
 }
 
 save_prompt_order() {
     local prompt_kind="$1" prompt_id="$2" category="$3" mode="$4" requested_position="$5"
-    local category64 index order_index saved_kind saved_id extra temporary insertion_position count
-    local current_kind current_id current_category current_category64
-    local -a peer_kinds=() peer_ids=() ordered_kinds=() ordered_ids=()
-    custom_prompt_storage || return 1
-    collect_prompt_order_candidates "$category" || return 1
-    for index in "${!PROMPT_ORDER_CANDIDATE_IDS[@]}"; do
-        current_kind="${PROMPT_ORDER_CANDIDATE_KINDS[index]}"
-        current_id="${PROMPT_ORDER_CANDIDATE_IDS[index]}"
-        [[ "$current_kind" == "$prompt_kind" && "$current_id" == "$prompt_id" ]] && continue
-        peer_kinds+=("$current_kind")
-        peer_ids+=("$current_id")
+    local index insertion_position count current_id temporary record emitted=0 found_target=0
+    local -a peers=() ordered_category=() output_records=()
+    [[ "$prompt_kind" == custom ]] || { report_prompt_error "Unknown prompt record type."; return 1; }
+    load_custom_prompts || return 1
+    local target_record=""
+    for index in "${!CUSTOM_IDS[@]}"; do
+        if [[ "${CUSTOM_CATEGORIES[index]}" == "$category" ]]; then
+            if [[ "${CUSTOM_IDS[index]}" == "$prompt_id" ]]; then
+                target_record="${CUSTOM_RECORDS[index]}"
+                found_target=1
+            else
+                peers+=("${CUSTOM_RECORDS[index]}")
+            fi
+        fi
     done
-    count=${#peer_ids[@]}
+    ((found_target)) || { report_prompt_error "The prompt to order no longer exists in that category."; return 1; }
+    count=${#peers[@]}
     case "$mode" in
         First) insertion_position=1 ;;
         Last) insertion_position=$((count + 1)) ;;
         Position)
-            [[ "$requested_position" =~ ^[0-9]+$ ]] || {
-                report_prompt_error "Invalid prompt position."
-                return 1
-            }
+            [[ "$requested_position" =~ ^[0-9]+$ ]] || { report_prompt_error "Invalid prompt position."; return 1; }
             insertion_position=$requested_position
             ((insertion_position < 1)) && insertion_position=1
             ((insertion_position > count + 1)) && insertion_position=$((count + 1))
@@ -1839,51 +1287,32 @@ save_prompt_order() {
         *) report_prompt_error "Invalid prompt ordering choice."; return 1 ;;
     esac
     for ((index = 1; index <= count + 1; index++)); do
-        if ((index == insertion_position)); then
-            ordered_kinds+=("$prompt_kind")
-            ordered_ids+=("$prompt_id")
-        fi
-        if ((index <= count)); then
-            ordered_kinds+=("${peer_kinds[index - 1]}")
-            ordered_ids+=("${peer_ids[index - 1]}")
-        fi
+        ((index == insertion_position)) && ordered_category+=("$target_record")
+        ((index <= count)) && ordered_category+=("${peers[index - 1]}")
     done
-    category64=$(printf '%s' "$category" | base64 -w 0) || return 1
-    temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.prompt-order.XXXXXXXXXXXX") || {
-        report_prompt_error "Could not create temporary prompt ordering file."
-        return 1
-    }
-    if [[ -f "$PROMPT_ORDER_DB" ]]; then
-        while IFS=$'\t' read -r current_category64 saved_kind saved_id extra; do
-            current_category=$(printf '%s' "$current_category64" | base64 -d 2>/dev/null) || {
-                rm -f -- "$temporary"
-                report_prompt_error "Invalid saved prompt ordering category."
-                return 1
-            }
-            if [[ "$current_category" == "$category" ||
-                ( "$saved_kind" == "$prompt_kind" && "$saved_id" == "$prompt_id" ) ]]; then
-                continue
+    for index in "${!CUSTOM_RECORDS[@]}"; do
+        if [[ "${CUSTOM_CATEGORIES[index]}" == "$category" ]]; then
+            if (( ! emitted )); then
+                output_records+=("${ordered_category[@]}")
+                emitted=1
             fi
-            printf '%s\t%s\t%s\n' "$current_category64" "$saved_kind" "$saved_id" >> "$temporary" || {
-                rm -f -- "$temporary"
-                report_prompt_error "Could not preserve other prompt ordering."
-                return 1
-            }
-        done < "$PROMPT_ORDER_DB"
-    fi
-    for index in "${!ordered_ids[@]}"; do
-        printf '%s\t%s\t%s\n' "$category64" "${ordered_kinds[index]}" "${ordered_ids[index]}" >> "$temporary" || {
-            rm -f -- "$temporary"
-            report_prompt_error "Could not write prompt ordering."
-            return 1
+            continue
+        fi
+        output_records+=("${CUSTOM_RECORDS[index]}")
+    done
+    ((emitted)) || { report_prompt_error "The prompt category no longer exists."; return 1; }
+    temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.custom-prompts-order.XXXXXXXXXXXX") || {
+        report_prompt_error "Could not create a temporary prompt catalog."; return 1;
+    }
+    for record in "${output_records[@]}"; do
+        printf '%s\n' "$record" >> "$temporary" || {
+            rm -f -- "$temporary"; report_prompt_error "Could not write prompt order."; return 1;
         }
     done
-    if mv -f -- "$temporary" "$PROMPT_ORDER_DB"; then
-        return 0
-    fi
-    rm -f -- "$temporary"
-    report_prompt_error "Could not save prompt ordering."
-    return 1
+    chmod 600 -- "$temporary" && mv -f -- "$temporary" "$CUSTOM_PROMPT_DB" || {
+        rm -f -- "$temporary"; report_prompt_error "Could not save prompt order."; return 1;
+    }
+    CUSTOM_PROMPT_CACHE_SIGNATURE=""
 }
 
 load_category_order() {
@@ -1927,8 +1356,7 @@ apply_saved_category_order() {
             break
         done
         if (( ! found )); then
-            PROMPT_CATEGORY_CUSTOM_COUNTS["$category"]=0
-            PROMPT_CATEGORY_BUILTIN_COUNTS["$category"]=0
+            PROMPT_CATEGORY_PROMPT_COUNTS["$category"]=0
             ordered+=("$category")
         fi
     done
@@ -2140,7 +1568,7 @@ save_prompt_edit() {
     }
     case "$targets:$target_source" in Yes:-|No:-) ;; *) report_prompt_error "Invalid target settings."; return 1 ;; esac
     case "$references:$reference_source" in Yes:-|No:-) ;; *) report_prompt_error "Invalid reference settings."; return 1 ;; esac
-    [[ "$disposition" == Save || ( "$kind" == builtin && "$disposition" == Reset ) ]] || {
+    [[ "$disposition" == Save ]] || {
         report_prompt_error "Invalid prompt edit operation."
         return 1
     }
@@ -2240,43 +1668,6 @@ save_prompt_edit() {
             exec {lock_fd}>&-
             return 0
         fi
-    elif [[ "$kind" == builtin ]]; then
-        load_builtin_prompt_overrides || { rm -f -- "$temporary"; exec {lock_fd}>&-; return 1; }
-        local found_builtin=0 active_id existing_record
-        for active_id in "${BUILTIN_ACTIVE_IDS[@]}"; do
-            [[ "$active_id" == "$id" ]] && found_builtin=1 && break
-        done
-        ((found_builtin)) || { rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "The built-in prompt no longer exists."; return 1; }
-        for existing_record in "${BUILTIN_OVERRIDE_RECORDS[@]}"; do
-            IFS=$'\t' read -r existing_id _ <<< "$existing_record"
-            [[ "$existing_id" == "$id" ]] && continue
-            printf '%s\n' "$existing_record" >> "$temporary" || {
-                rm -f -- "$temporary"; exec {lock_fd}>&-
-                report_prompt_error "Could not preserve existing built-in overrides."
-                return 1
-            }
-        done
-        if [[ "$disposition" == Save ]]; then
-            record="$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"$'\t'"$git_diff"$'\t'"$git_status"$'\t'"$git_status_placement"
-            printf '%s\n' "$record" >> "$temporary" || {
-                rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not write built-in prompt override."; return 1;
-            }
-        fi
-        if [[ -s "$temporary" ]]; then
-            if ! mv -f -- "$temporary" "$BUILTIN_OVERRIDE_DB"; then
-                rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not save built-in prompt changes."; return 1
-            fi
-        else
-            rm -f -- "$temporary" "$BUILTIN_OVERRIDE_DB" || {
-                exec {lock_fd}>&-; report_prompt_error "Could not reset built-in prompt defaults."; return 1;
-            }
-        fi
-        if ! save_prompt_order "$kind" "$id" "$category" "$order_mode" "$order_position"; then
-            exec {lock_fd}>&-
-            return 1
-        fi
-        exec {lock_fd}>&-
-        return 0
     else
         rm -f -- "$temporary"
         exec {lock_fd}>&-
@@ -2303,47 +1694,15 @@ clean_category_name() {
 }
 
 list_prompt_categories() {
-    load_builtin_prompt_overrides || return 1
     PROMPT_CATEGORIES=()
-    PROMPT_CATEGORY_CUSTOM_COUNTS=()
-    PROMPT_CATEGORY_BUILTIN_COUNTS=()
-    local category existing found prompt_id
-    local -a standard_categories=("$GIT_PROMPTS_ACTION" "$AGENTS_PROMPTS_ACTION" "$FILEPATH_PROMPTS_ACTION" \
-        "$STATE_PROMPTS_ACTION" "$AGENT_REPORT_PROMPTS_ACTION" "$TASK_PLAN_PROMPTS_ACTION" \
-        "$MARKDOWN_PROMPTS_ACTION" "$CPP_PROMPTS_ACTION" "$CFD_PROMPTS_ACTION" \
-        "$FILE_OPERATIONS_PROMPTS_ACTION" "$THEORY_GUIDE_PROMPTS_ACTION")
-    local -a active_builtin_categories=()
-    while IFS= read -r prompt_id; do
-        builtin_prompt_category "$prompt_id" || continue
-        category="$PROMPT_CATEGORY_RESULT"
-        PROMPT_CATEGORY_BUILTIN_COUNTS["$category"]=$((
-            ${PROMPT_CATEGORY_BUILTIN_COUNTS["$category"]:-0} + 1))
-        found=0
-        for existing in "${active_builtin_categories[@]}"; do [[ "$category" == "$existing" ]] && found=1 && break; done
-        ((found)) || active_builtin_categories+=("$category")
-    done < <(builtin_active_prompt_ids)
-
+    PROMPT_CATEGORY_PROMPT_COUNTS=()
+    local category existing found
     for category in "${CUSTOM_CATEGORIES[@]}"; do
-        PROMPT_CATEGORY_CUSTOM_COUNTS["$category"]=$((
-            ${PROMPT_CATEGORY_CUSTOM_COUNTS["$category"]:-0} + 1))
-    done
-
-    for category in "${standard_categories[@]}"; do
-        for existing in "${active_builtin_categories[@]}"; do
-            if [[ "$category" == "$existing" ]]; then
-                PROMPT_CATEGORIES+=("$category")
-                break
-            fi
+        PROMPT_CATEGORY_PROMPT_COUNTS["$category"]=$(( ${PROMPT_CATEGORY_PROMPT_COUNTS["$category"]:-0} + 1 ))
+        found=0
+        for existing in "${PROMPT_CATEGORIES[@]}"; do
+            [[ "$existing" == "$category" ]] && found=1 && break
         done
-    done
-    for category in "${CUSTOM_CATEGORIES[@]}"; do
-        found=0
-        for existing in "${PROMPT_CATEGORIES[@]}"; do [[ "$category" == "$existing" ]] && found=1 && break; done
-        ((found)) || PROMPT_CATEGORIES+=("$category")
-    done
-    for category in "${active_builtin_categories[@]}"; do
-        found=0
-        for existing in "${PROMPT_CATEGORIES[@]}"; do [[ "$category" == "$existing" ]] && found=1 && break; done
         ((found)) || PROMPT_CATEGORIES+=("$category")
     done
     apply_saved_category_order || return 1
@@ -2354,321 +1713,86 @@ rename_prompt_category() {
     local index record id category64 name64 targets target_source references reference_source body64
     local requires_user_input input_prompt_label64 input_placeholder64 input_placement
     local target_placement reference_placement git_diff git_status git_status_placement
-    local existing category existing_id line temporary lock_fd new_category64 encoded_body
-    local existing_clean new_category_clean
-    local custom_temp="" builtin_temp="" order_temp="" found=0 changed_id changed
-    local -a changed_builtin_ids=()
+    local existing existing_clean new_category_clean new_category64 temporary lock_fd found=0
     custom_prompt_storage || return 1
-    if [[ "$new_category" =~ ^[0-9]+\.[[:space:]]*(.*)$ ]]; then
-        new_category="${BASH_REMATCH[1]}"
-    fi
+    if [[ "$new_category" =~ ^[0-9]+\.[[:space:]]*(.*)$ ]]; then new_category="${BASH_REMATCH[1]}"; fi
     [[ -n "$(trim_input "$new_category")" && "$new_category" != *[[:cntrl:]]* ]] || {
-        report_prompt_error "Category Name must be a non-empty single-line value."
-        return 1
+        report_prompt_error "Category Name must be a non-empty single-line value."; return 1;
     }
-    if [[ "${new_category,,}" == 'add category' ]]; then
-        report_prompt_error "That category name is reserved for a Prompts action."
-        return 1
-    fi
-    [[ "$mode" == First || "$mode" == Last || "$mode" == Position ]] || {
-        report_prompt_error "Invalid category ordering choice."
-        return 1
-    }
-    new_category64=$(printf '%s' "$new_category" | base64 -w 0) || return 1
+    [[ "${new_category,,}" != 'add category' ]] || { report_prompt_error "That category name is reserved for a Prompts action."; return 1; }
+    [[ "$mode" == First || "$mode" == Last || "$mode" == Position ]] || { report_prompt_error "Invalid category ordering choice."; return 1; }
     new_category_clean=$(clean_category_name "$new_category")
-    (umask 077; mkdir -p -- "$CUSTOM_PROMPT_DIR") || { report_prompt_error "Could not create prompt configuration directory."; return 1; }
+    new_category64=$(printf '%s' "$new_category" | base64 -w 0) || return 1
     exec {lock_fd}>"$CUSTOM_PROMPT_DIR/.lock" || { report_prompt_error "Could not lock prompt storage."; return 1; }
     flock -x "$lock_fd" || { exec {lock_fd}>&-; report_prompt_error "Could not lock prompt storage."; return 1; }
-    load_custom_prompts && load_builtin_prompt_overrides &&
-        list_prompt_categories || { exec {lock_fd}>&-; return 1; }
+    load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
     for existing in "${PROMPT_CATEGORIES[@]}"; do
         [[ "$existing" == "$old_category" ]] && found=1
         existing_clean=$(clean_category_name "$existing")
         if [[ "$existing" != "$old_category" && "${existing_clean,,}" == "${new_category_clean,,}" ]]; then
-            exec {lock_fd}>&-
-            report_prompt_error "A category with that name already exists."
-            return 1
+            exec {lock_fd}>&-; report_prompt_error "A category with that name already exists."; return 1;
         fi
     done
     ((found)) || { exec {lock_fd}>&-; report_prompt_error "The category no longer exists."; return 1; }
-
-    if [[ -f "$CUSTOM_PROMPT_DB" ]]; then
-        custom_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.category-custom.XXXXXXXXXXXX") || {
-            exec {lock_fd}>&-; report_prompt_error "Could not create temporary category records."; return 1;
-        }
-        for index in "${!CUSTOM_RECORDS[@]}"; do
-            record="${CUSTOM_RECORDS[index]}"
-            IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
-                requires_user_input input_prompt_label64 input_placeholder64 input_placement \
-                target_placement reference_placement git_diff git_status \
-                git_status_placement <<< "$record"
-            if [[ "${CUSTOM_CATEGORIES[index]}" == "$old_category" ]]; then
-                changed=1
-                printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-                    "$id" "$new_category64" "$name64" "$targets" "$target_source" \
-                    "$references" "$reference_source" "$body64" "$requires_user_input" \
-                    "$input_prompt_label64" "$input_placeholder64" "$input_placement" \
-                    "${target_placement:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}" \
-                    "${reference_placement:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}" \
-                    "${git_diff:-No}" "${git_status:-No}" \
-                    "${git_status_placement:-bottom}" >> "$custom_temp" || {
-                    rm -f -- "$custom_temp"; exec {lock_fd}>&-
-                    report_prompt_error "Could not write renamed custom prompts."; return 1;
-                }
-            else
-                printf '%s\n' "$record" >> "$custom_temp" || {
-                    rm -f -- "$custom_temp"; exec {lock_fd}>&-
-                    report_prompt_error "Could not preserve custom prompts."; return 1;
-                }
-            fi
-        done
-    fi
-
-    while IFS= read -r id; do
-        builtin_prompt_definition "$id" || continue
-        apply_builtin_prompt_override "$id" || {
-            [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
-            exec {lock_fd}>&-
-            return 1
-        }
-        [[ "$PROMPT_DEF_CATEGORY" == "$old_category" ]] || continue
-        changed_builtin_ids+=("$id")
-    done < <(builtin_active_prompt_ids)
-    if [[ -f "$BUILTIN_OVERRIDE_DB" || ${#changed_builtin_ids[@]} -gt 0 ]]; then
-        builtin_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.category-builtins.XXXXXXXXXXXX") || {
-            [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
-            exec {lock_fd}>&-; report_prompt_error "Could not create temporary built-in overrides."; return 1;
-        }
-        for index in "${!BUILTIN_OVERRIDE_RECORDS[@]}"; do
-            record="${BUILTIN_OVERRIDE_RECORDS[index]}"
-            IFS=$'\t' read -r existing_id _ <<< "$record"
-            changed=0
-            for changed_id in "${changed_builtin_ids[@]}"; do
-                [[ "$changed_id" == "$existing_id" ]] && changed=1 && break
-            done
-            ((changed)) && continue
-            printf '%s\n' "$record" >> "$builtin_temp" || {
-                [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
-                rm -f -- "$builtin_temp"; exec {lock_fd}>&-
-                report_prompt_error "Could not preserve built-in prompt overrides."; return 1;
-            }
-        done
-        for id in "${changed_builtin_ids[@]}"; do
-            builtin_prompt_definition "$id" && apply_builtin_prompt_override "$id" || {
-                [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
-                rm -f -- "$builtin_temp"; exec {lock_fd}>&-
-                return 1
-            }
-            encoded_body=$(printf '%s' "$PROMPT_DEF_BODY" | base64 -w 0)
-            [[ -n "$encoded_body" ]] || encoded_body=-
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-                "$id" "$new_category64" "$(printf '%s' "$PROMPT_DEF_NAME" | base64 -w 0)" \
-                "$PROMPT_DEF_TARGETS" "$PROMPT_DEF_TARGET_SOURCE" "$PROMPT_DEF_REFERENCES" \
-                "$PROMPT_DEF_REFERENCE_SOURCE" "$encoded_body" "$PROMPT_DEF_REQUIRES_USER_INPUT" \
-                "$(printf '%s' "$PROMPT_DEF_INPUT_PROMPT_LABEL" | base64 -w 0)" \
-                "$(printf '%s' "$PROMPT_DEF_INPUT_PLACEHOLDER" | base64 -w 0)" \
-                "$PROMPT_DEF_INPUT_PLACEMENT" "$PROMPT_DEF_TARGET_PLACEMENT" \
-                "$PROMPT_DEF_REFERENCE_PLACEMENT" "$PROMPT_DEF_GIT_DIFF" \
-                "$PROMPT_DEF_GIT_STATUS" "$PROMPT_DEF_GIT_STATUS_PLACEMENT" >> "$builtin_temp" || {
-                [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
-                rm -f -- "$builtin_temp"; exec {lock_fd}>&-
-                report_prompt_error "Could not write renamed built-in prompts."; return 1;
-            }
-        done
-    fi
-
-    if [[ -f "$PROMPT_ORDER_DB" ]]; then
-        load_prompt_order || {
-            [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
-            [[ -n "$builtin_temp" ]] && rm -f -- "$builtin_temp"
-            exec {lock_fd}>&-; return 1;
-        }
-        order_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.category-prompt-order.XXXXXXXXXXXX") || {
-            [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
-            [[ -n "$builtin_temp" ]] && rm -f -- "$builtin_temp"
-            exec {lock_fd}>&-; report_prompt_error "Could not create temporary prompt ordering."; return 1;
-        }
-        for index in "${!PROMPT_ORDER_IDS[@]}"; do
-            category="${PROMPT_ORDER_CATEGORIES[index]}"
-            [[ "$category" == "$old_category" ]] && category="$new_category"
-            printf '%s\t%s\t%s\n' "$(printf '%s' "$category" | base64 -w 0)" \
-                "${PROMPT_ORDER_KINDS[index]}" "${PROMPT_ORDER_IDS[index]}" >> "$order_temp" || {
-                [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
-                [[ -n "$builtin_temp" ]] && rm -f -- "$builtin_temp"
-                rm -f -- "$order_temp"; exec {lock_fd}>&-
-                report_prompt_error "Could not update prompt ordering."; return 1;
-            }
-        done
-    fi
-
-    if [[ -n "$custom_temp" ]] && ! mv -f -- "$custom_temp" "$CUSTOM_PROMPT_DB"; then
-        [[ -n "$builtin_temp" ]] && rm -f -- "$builtin_temp"
-        [[ -n "$order_temp" ]] && rm -f -- "$order_temp"
-        exec {lock_fd}>&-; report_prompt_error "Could not save renamed custom prompts."; return 1
-    fi
-    if [[ -n "$builtin_temp" ]]; then
-        if [[ -s "$builtin_temp" ]]; then
-            mv -f -- "$builtin_temp" "$BUILTIN_OVERRIDE_DB" || {
-                [[ -n "$order_temp" ]] && rm -f -- "$order_temp"
-                exec {lock_fd}>&-; report_prompt_error "Could not save renamed built-in prompts."; return 1;
-            }
-        else
-            rm -f -- "$BUILTIN_OVERRIDE_DB" "$builtin_temp"
-        fi
-    fi
-    if [[ -n "$order_temp" ]] && ! mv -f -- "$order_temp" "$PROMPT_ORDER_DB"; then
-        exec {lock_fd}>&-; report_prompt_error "Could not save renamed prompt ordering."; return 1
-    fi
-    load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
-    [[ "$old_category" == "$new_category" ]] ||
-        remove_prompt_category_from_list "$old_category"
-    save_category_order "$new_category" "$mode" "$requested_position" || {
-        exec {lock_fd}>&-; return 1;
+    temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.category-rename.XXXXXXXXXXXX") || {
+        exec {lock_fd}>&-; report_prompt_error "Could not create a temporary prompt catalog."; return 1;
     }
+    for record in "${CUSTOM_RECORDS[@]}"; do
+        IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
+            requires_user_input input_prompt_label64 input_placeholder64 input_placement \
+            target_placement reference_placement git_diff git_status git_status_placement <<< "$record"
+        local decoded_category
+        decoded_category=$(printf '%s' "$category64" | base64 -d) || { rm -f -- "$temporary"; exec {lock_fd}>&-; return 1; }
+        [[ "$decoded_category" == "$old_category" ]] && category64="$new_category64"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "$id" "$category64" "$name64" "$targets" "$target_source" "$references" "$reference_source" "$body64" \
+            "$requires_user_input" "$input_prompt_label64" "$input_placeholder64" "$input_placement" \
+            "$target_placement" "$reference_placement" "$git_diff" "$git_status" "$git_status_placement" >> "$temporary" || {
+            rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not write renamed prompts."; return 1;
+        }
+    done
+    chmod 600 -- "$temporary" && mv -f -- "$temporary" "$CUSTOM_PROMPT_DB" || {
+        rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not save renamed prompts."; return 1;
+    }
+    CUSTOM_PROMPT_CACHE_SIGNATURE=""
+    load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
+    [[ "$old_category" == "$new_category" ]] || remove_prompt_category_from_list "$old_category"
+    save_category_order "$new_category" "$mode" "$requested_position" || { exec {lock_fd}>&-; return 1; }
     exec {lock_fd}>&-
-    return 0
 }
 
 delete_prompt_category() {
-    local category="$1" index id record existing_id found=0 category_index
-    local lock_fd custom_temp="" builtin_temp="" override_temp="" order_temp=""
-    local -a custom_delete_ids=() builtin_delete_ids=()
+    local category="$1" index temporary lock_fd found=0
     custom_prompt_storage || return 1
-    (umask 077; mkdir -p -- "$CUSTOM_PROMPT_DIR") || { report_prompt_error "Could not create prompt configuration directory."; return 1; }
     exec {lock_fd}>"$CUSTOM_PROMPT_DIR/.lock" || { report_prompt_error "Could not lock prompt storage."; return 1; }
     flock -x "$lock_fd" || { exec {lock_fd}>&-; report_prompt_error "Could not lock prompt storage."; return 1; }
-    load_custom_prompts && load_builtin_prompt_overrides && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
-    for category_index in "${!PROMPT_CATEGORIES[@]}"; do
-        [[ "${PROMPT_CATEGORIES[category_index]}" == "$category" ]] && found=1 && break
+    load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
+    for index in "${!PROMPT_CATEGORIES[@]}"; do
+        [[ "${PROMPT_CATEGORIES[index]}" == "$category" ]] && found=1 && break
     done
     ((found)) || { exec {lock_fd}>&-; report_prompt_error "The category no longer exists."; return 1; }
-    for index in "${!CUSTOM_IDS[@]}"; do
-        [[ "${CUSTOM_CATEGORIES[index]}" == "$category" ]] && custom_delete_ids+=("${CUSTOM_IDS[index]}")
-    done
-    for id in "${BUILTIN_ACTIVE_IDS[@]}"; do
-        builtin_prompt_definition "$id" && apply_builtin_prompt_override "$id" || {
-            exec {lock_fd}>&-
-            return 1
-        }
-        [[ "$PROMPT_DEF_CATEGORY" == "$category" ]] && builtin_delete_ids+=("$id")
-    done
-
-    if [[ -f "$CUSTOM_PROMPT_DB" ]]; then
-        custom_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.category-delete-custom.XXXXXXXXXXXX") || {
-            exec {lock_fd}>&-; report_prompt_error "Could not create temporary category records."; return 1;
-        }
-        for record in "${CUSTOM_RECORDS[@]}"; do
-            IFS=$'\t' read -r existing_id _ <<< "$record"
-            found=0
-            for id in "${custom_delete_ids[@]}"; do [[ "$id" == "$existing_id" ]] && found=1 && break; done
-            ((found)) && continue
-            printf '%s\n' "$record" >> "$custom_temp" || {
-                rm -f -- "$custom_temp"; exec {lock_fd}>&-
-                report_prompt_error "Could not preserve custom prompts."; return 1;
-            }
-        done
-    fi
-    builtin_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.category-delete-builtins.XXXXXXXXXXXX") || {
-        [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
-        exec {lock_fd}>&-; report_prompt_error "Could not create temporary built-in prompt catalog."; return 1;
+    temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.category-delete.XXXXXXXXXXXX") || {
+        exec {lock_fd}>&-; report_prompt_error "Could not create a temporary prompt catalog."; return 1;
     }
-    for existing_id in "${BUILTIN_ACTIVE_IDS[@]}"; do
-        found=0
-        for id in "${builtin_delete_ids[@]}"; do [[ "$id" == "$existing_id" ]] && found=1 && break; done
-        ((found)) && continue
-        printf '%s\n' "$existing_id" >> "$builtin_temp" || {
-            [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
-            rm -f -- "$builtin_temp"; exec {lock_fd}>&-
-            report_prompt_error "Could not preserve active built-in prompt IDs."; return 1;
+    for index in "${!CUSTOM_RECORDS[@]}"; do
+        [[ "${CUSTOM_CATEGORIES[index]}" == "$category" ]] && continue
+        printf '%s\n' "${CUSTOM_RECORDS[index]}" >> "$temporary" || {
+            rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not preserve prompts."; return 1;
         }
     done
-    override_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.category-delete-overrides.XXXXXXXXXXXX") || {
-        [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
-        rm -f -- "$builtin_temp"; exec {lock_fd}>&-
-        report_prompt_error "Could not create temporary built-in overrides."; return 1;
+    chmod 600 -- "$temporary" && mv -f -- "$temporary" "$CUSTOM_PROMPT_DB" || {
+        rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not save category deletion."; return 1;
     }
-    for record in "${BUILTIN_OVERRIDE_RECORDS[@]}"; do
-        IFS=$'\t' read -r existing_id _ <<< "$record"
-        found=0
-        for id in "${builtin_delete_ids[@]}"; do [[ "$id" == "$existing_id" ]] && found=1 && break; done
-        ((found)) && continue
-        printf '%s\n' "$record" >> "$override_temp" || {
-            [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
-            rm -f -- "$builtin_temp" "$override_temp"; exec {lock_fd}>&-
-            report_prompt_error "Could not preserve built-in prompt overrides."; return 1;
-        }
-    done
-    if [[ -f "$PROMPT_ORDER_DB" ]]; then
-        load_prompt_order || {
-            [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
-            rm -f -- "$builtin_temp" "$override_temp"; exec {lock_fd}>&-; return 1;
-        }
-        order_temp=$(mktemp "$CUSTOM_PROMPT_DIR/.category-delete-order.XXXXXXXXXXXX") || {
-            [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
-            rm -f -- "$builtin_temp" "$override_temp"; exec {lock_fd}>&-
-            report_prompt_error "Could not create temporary prompt ordering."; return 1;
-        }
-        for index in "${!PROMPT_ORDER_IDS[@]}"; do
-            found=0
-            [[ "${PROMPT_ORDER_CATEGORIES[index]}" == "$category" ]] && found=1
-            if [[ "${PROMPT_ORDER_KINDS[index]}" == custom ]]; then
-                for id in "${custom_delete_ids[@]}"; do [[ "$id" == "${PROMPT_ORDER_IDS[index]}" ]] && found=1 && break; done
-            else
-                for id in "${builtin_delete_ids[@]}"; do [[ "$id" == "${PROMPT_ORDER_IDS[index]}" ]] && found=1 && break; done
-            fi
-            ((found)) && continue
-            printf '%s\t%s\t%s\n' "$(printf '%s' "${PROMPT_ORDER_CATEGORIES[index]}" | base64 -w 0)" \
-                "${PROMPT_ORDER_KINDS[index]}" "${PROMPT_ORDER_IDS[index]}" >> "$order_temp" || {
-                [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
-                rm -f -- "$builtin_temp" "$override_temp" "$order_temp"; exec {lock_fd}>&-
-                report_prompt_error "Could not update prompt ordering."; return 1;
-            }
-        done
-    fi
-    if [[ -n "$custom_temp" ]]; then
-        if [[ -s "$custom_temp" ]]; then
-            mv -f -- "$custom_temp" "$CUSTOM_PROMPT_DB" || {
-                rm -f -- "$builtin_temp" "$order_temp"
-                exec {lock_fd}>&-; report_prompt_error "Could not save category deletion."; return 1;
-            }
-        else
-            rm -f -- "$CUSTOM_PROMPT_DB" "$custom_temp"
-        fi
-    fi
-    if ! mv -f -- "$builtin_temp" "$BUILTIN_PROMPT_DB"; then
-        rm -f -- "$builtin_temp" "$override_temp" "$order_temp"
-        exec {lock_fd}>&-; report_prompt_error "Could not save category prompt deletion."; return 1
-    fi
-    if [[ -s "$override_temp" ]]; then
-        mv -f -- "$override_temp" "$BUILTIN_OVERRIDE_DB" || {
-            rm -f -- "$override_temp" "$order_temp"
-            exec {lock_fd}>&-; report_prompt_error "Could not remove category built-in overrides."; return 1;
-        }
-    else
-        rm -f -- "$override_temp" "$BUILTIN_OVERRIDE_DB" || {
-            exec {lock_fd}>&-; report_prompt_error "Could not remove category built-in overrides."; return 1;
-        }
-    fi
-    if [[ -n "$order_temp" ]]; then
-        if [[ -s "$order_temp" ]]; then
-            mv -f -- "$order_temp" "$PROMPT_ORDER_DB" || {
-                exec {lock_fd}>&-; report_prompt_error "Could not save category prompt ordering."; return 1;
-            }
-        else
-            rm -f -- "$PROMPT_ORDER_DB" "$order_temp"
-        fi
-    fi
+    CUSTOM_PROMPT_CACHE_SIGNATURE=""
     load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
     remove_prompt_category_from_list "$category"
     save_category_order '' '' '' || { exec {lock_fd}>&-; return 1; }
     exec {lock_fd}>&-
-    return 0
 }
 
 count_category_prompts() {
     local category="$1"
-    printf '%s\t%s' "${PROMPT_CATEGORY_CUSTOM_COUNTS[$category]:-0}" \
-        "${PROMPT_CATEGORY_BUILTIN_COUNTS[$category]:-0}"
+    printf '%s' "${PROMPT_CATEGORY_PROMPT_COUNTS[$category]:-0}"
 }
 
 select_custom_entities() {
@@ -2822,185 +1946,106 @@ run_saved_prompt() {
         "${git_status:-No}" "${git_status_placement:-bottom}"
 }
 
-run_builtin_prompt_override() {
-    local selected_id="$1"
-    load_builtin_prompt_overrides || return 0
-    builtin_prompt_definition "$selected_id" || return 0
-    apply_builtin_prompt_override "$selected_id" || return 0
-    run_prompt_with_settings "$PROMPT_DEF_CATEGORY" "$PROMPT_DEF_NAME" \
-        "$PROMPT_DEF_TARGETS" "$PROMPT_DEF_TARGET_SOURCE" \
-        "$PROMPT_DEF_REFERENCES" "$PROMPT_DEF_REFERENCE_SOURCE" "$PROMPT_DEF_BODY" \
-        "$PROMPT_DEF_REQUIRES_USER_INPUT" "$PROMPT_DEF_INPUT_PROMPT_LABEL" \
-        "$PROMPT_DEF_INPUT_PLACEHOLDER" "$PROMPT_DEF_INPUT_PLACEMENT" \
-        "$PROMPT_DEF_TARGET_PLACEMENT" "$PROMPT_DEF_REFERENCE_PLACEMENT" \
-        "$PROMPT_DEF_GIT_DIFF" "$PROMPT_DEF_GIT_STATUS" \
-        "$PROMPT_DEF_GIT_STATUS_PLACEMENT"
-}
-
 show_prompt_submenu() {
-    local prompt="$1" selected index prompt_id old_category new_category edit_payload
-    local action_rows="" edit_records="" category64 name64 targets target_source references reference_source body64 disposition order_mode order_position
-    local requires_user_input input_prompt_label64 input_placeholder64 input_placement
-    local target_placement reference_placement git_diff git_status git_status_placement
+    local prompt="$1" selected index old_category new_category edit_payload
+    local action_rows="" edit_records="" category64 name64 targets target_source references reference_source body64
+    local disposition order_mode order_position requires_user_input input_prompt_label64 input_placeholder64
+    local input_placement target_placement reference_placement git_diff git_status git_status_placement
+    local custom_index custom_id custom_category64 custom_name64 custom_targets custom_target_source
+    local custom_references custom_reference_source custom_body64 custom_body custom_requires
+    local custom_label64 custom_placeholder64 custom_placement custom_target_placement custom_reference_placement
+    local custom_git_diff custom_git_status custom_git_status_placement custom_label custom_placeholder
+    local delete_payload delete_kind delete_id delete_extra
     shift
-    local -a menu_entries=() menu_names=() menu_kinds=() menu_ids=() menu_actions=() menu_overridden=()
-
+    local -a menu_entries=() menu_ids=()
     while true; do
-        menu_entries=(); menu_names=(); menu_kinds=(); menu_ids=(); menu_actions=(); menu_overridden=()
-        action_rows=""; edit_records=""; PROMPT_EDIT_RECORD_FIELDS=()
+        menu_entries=(); menu_ids=(); action_rows=""; edit_records=""
+        PROMPT_EDIT_RECORD_FIELDS=()
         list_prompt_categories || return 1
         collect_prompt_order_candidates "$PROMPT_CATEGORY" || return 1
-        menu_names=("${PROMPT_ORDER_CANDIDATE_NAMES[@]}")
-        menu_kinds=("${PROMPT_ORDER_CANDIDATE_KINDS[@]}")
-        menu_ids=("${PROMPT_ORDER_CANDIDATE_IDS[@]}")
-        menu_actions=("${PROMPT_ORDER_CANDIDATE_ACTIONS[@]}")
-        menu_overridden=("${PROMPT_ORDER_CANDIDATE_OVERRIDDEN[@]}")
-        for index in "${!menu_names[@]}"; do
-            menu_entries+=("$((index + 1)). ${menu_names[index]}")
-        done
-
-        if ((${#menu_entries[@]} == 0)); then
-            printf '\034CATEGORY_CHANGED\n'
-            return 0
-        fi
-
-        for ((index = 0; index < ${#menu_entries[@]}; index++)); do
+        for index in "${!PROMPT_ORDER_CANDIDATE_IDS[@]}"; do
+            menu_entries+=("$((index + 1)). ${PROMPT_ORDER_CANDIDATE_NAMES[index]}")
+            menu_ids+=("${PROMPT_ORDER_CANDIDATE_IDS[index]}")
             action_rows+="${action_rows:+,}$index"
-            if [[ "${menu_kinds[index]}" == builtin ]]; then
-                builtin_prompt_definition "${menu_ids[index]}" || return 1
-                apply_builtin_prompt_override "${menu_ids[index]}" || return 1
-                append_prompt_edit_record_fields "$index" builtin "${menu_ids[index]}" \
-                    "$PROMPT_DEF_CATEGORY" "$PROMPT_DEF_NAME" "$PROMPT_DEF_TARGETS" "$PROMPT_DEF_TARGET_SOURCE" \
-                    "$PROMPT_DEF_REFERENCES" "$PROMPT_DEF_REFERENCE_SOURCE" "$PROMPT_DEF_BODY" "$PROMPT_DEF_OVERRIDDEN" \
-                    "$PROMPT_DEF_DEFAULT_CATEGORY" "$PROMPT_DEF_DEFAULT_NAME" "$PROMPT_DEF_DEFAULT_TARGETS" \
-                    "$PROMPT_DEF_DEFAULT_TARGET_SOURCE" "$PROMPT_DEF_DEFAULT_REFERENCES" \
-                    "$PROMPT_DEF_DEFAULT_REFERENCE_SOURCE" "$PROMPT_DEF_DEFAULT_BODY" "$((index + 1))" \
-                    "$PROMPT_DEF_REQUIRES_USER_INPUT" "$PROMPT_DEF_INPUT_PROMPT_LABEL" \
-                    "$PROMPT_DEF_INPUT_PLACEHOLDER" "$PROMPT_DEF_DEFAULT_REQUIRES_USER_INPUT" \
-                    "$PROMPT_DEF_DEFAULT_INPUT_PROMPT_LABEL" "$PROMPT_DEF_DEFAULT_INPUT_PLACEHOLDER" \
-                    "$PROMPT_DEF_INPUT_PLACEMENT" "$PROMPT_DEF_DEFAULT_INPUT_PLACEMENT" \
-                    "$PROMPT_DEF_TARGET_PLACEMENT" "$PROMPT_DEF_DEFAULT_TARGET_PLACEMENT" \
-                    "$PROMPT_DEF_REFERENCE_PLACEMENT" "$PROMPT_DEF_DEFAULT_REFERENCE_PLACEMENT" \
-                    "$PROMPT_DEF_GIT_DIFF" "$PROMPT_DEF_DEFAULT_GIT_DIFF" \
-                    "$PROMPT_DEF_GIT_STATUS" "$PROMPT_DEF_DEFAULT_GIT_STATUS" \
-                    "$PROMPT_DEF_GIT_STATUS_PLACEMENT" \
-                    "$PROMPT_DEF_DEFAULT_GIT_STATUS_PLACEMENT"
-            else
-                local custom_index custom_record custom_id custom_category64 custom_name64 custom_targets custom_target_source custom_references custom_reference_source custom_body64 custom_body custom_requires custom_label64 custom_placeholder64 custom_placement custom_target_placement custom_reference_placement custom_git_diff custom_git_status custom_git_status_placement custom_label custom_placeholder
-                custom_id="${menu_ids[index]}"; custom_index=-1
-                for custom_index in "${!CUSTOM_IDS[@]}"; do [[ "${CUSTOM_IDS[custom_index]}" == "$custom_id" ]] && break; done
-                IFS=$'\t' read -r custom_id custom_category64 custom_name64 custom_targets custom_target_source custom_references custom_reference_source custom_body64 custom_requires custom_label64 custom_placeholder64 custom_placement custom_target_placement custom_reference_placement custom_git_diff custom_git_status custom_git_status_placement <<< "${CUSTOM_RECORDS[custom_index]}"
-                custom_body=$(decode_prompt_body "$custom_body64" && printf '\034') || return 1
-                custom_body="${custom_body%$'\034'}"
-                custom_label=$(printf '%s' "$custom_label64" | base64 -d) || return 1
-                custom_placeholder=$(printf '%s' "$custom_placeholder64" | base64 -d) || return 1
-                append_prompt_edit_record_fields "$index" custom "$custom_id" \
-                    "${CUSTOM_CATEGORIES[custom_index]}" "${CUSTOM_NAMES[custom_index]}" "$custom_targets" "$custom_target_source" \
-                    "$custom_references" "$custom_reference_source" "$custom_body" No \
-                    "${CUSTOM_CATEGORIES[custom_index]}" "${CUSTOM_NAMES[custom_index]}" "$custom_targets" "$custom_target_source" \
-                    "$custom_references" "$custom_reference_source" "$custom_body" "$((index + 1))" \
-                    "$custom_requires" "$custom_label" "$custom_placeholder" \
-                    "$custom_requires" "$custom_label" "$custom_placeholder" \
-                    "$custom_placement" "$custom_placement" \
-                    "$custom_target_placement" "$custom_target_placement" \
-                    "$custom_reference_placement" "$custom_reference_placement" \
-                    "${custom_git_diff:-No}" "${custom_git_diff:-No}" \
-                    "${custom_git_status:-No}" "${custom_git_status:-No}" \
-                    "${custom_git_status_placement:-bottom}" \
-                    "${custom_git_status_placement:-bottom}"
-            fi
+            custom_id="${menu_ids[index]}"; custom_index=-1
+            for custom_index in "${!CUSTOM_IDS[@]}"; do
+                [[ "${CUSTOM_IDS[custom_index]}" == "$custom_id" ]] && break
+            done
+            ((custom_index >= 0 && custom_index < ${#CUSTOM_RECORDS[@]})) || {
+                report_prompt_error "The selected prompt record is missing."
+                return 1
+            }
+            IFS=$'\t' read -r custom_id custom_category64 custom_name64 custom_targets custom_target_source \
+                custom_references custom_reference_source custom_body64 custom_requires custom_label64 \
+                custom_placeholder64 custom_placement custom_target_placement custom_reference_placement \
+                custom_git_diff custom_git_status custom_git_status_placement <<< "${CUSTOM_RECORDS[custom_index]}"
+            custom_body=$(decode_prompt_body "$custom_body64" && printf '\034') || return 1
+            custom_body="${custom_body%$'\034'}"
+            custom_label=$(printf '%s' "$custom_label64" | base64 -d) || return 1
+            custom_placeholder=$(printf '%s' "$custom_placeholder64" | base64 -d) || return 1
+            append_prompt_edit_record_fields "$index" custom "$custom_id" \
+                "${CUSTOM_CATEGORIES[custom_index]}" "${CUSTOM_NAMES[custom_index]}" \
+                "$custom_targets" "$custom_target_source" "$custom_references" "$custom_reference_source" \
+                "$custom_body" No "${CUSTOM_CATEGORIES[custom_index]}" "${CUSTOM_NAMES[custom_index]}" \
+                "$custom_targets" "$custom_target_source" "$custom_references" "$custom_reference_source" \
+                "$custom_body" "$((index + 1))" "$custom_requires" "$custom_label" "$custom_placeholder" \
+                "$custom_requires" "$custom_label" "$custom_placeholder" \
+                "$custom_placement" "$custom_placement" \
+                "$custom_target_placement" "$custom_target_placement" \
+                "$custom_reference_placement" "$custom_reference_placement" \
+                "${custom_git_diff:-No}" "${custom_git_diff:-No}" \
+                "${custom_git_status:-No}" "${custom_git_status:-No}" \
+                "${custom_git_status_placement:-bottom}" "${custom_git_status_placement:-bottom}"
         done
-
-        if ((${#PROMPT_EDIT_RECORD_FIELDS[@]})); then
+        ((${#menu_entries[@]})) || { printf '\034CATEGORY_CHANGED\n'; return 0; }
+        ((${#PROMPT_EDIT_RECORD_FIELDS[@]})) &&
             edit_records="v6:$(printf '%s\0' "${PROMPT_EDIT_RECORD_FIELDS[@]}" | base64 -w 0)"
-        fi
-
         selected=$(printf '%s\n' "${menu_entries[@]}" | rofi -dmenu -i -no-custom -format i \
             -prompt-actions "$action_rows" -prompt-edit-records "$edit_records" \
             -prompt-edit-categories "$(printf '%s\n' "${PROMPT_CATEGORIES[@]}" | base64 -w 0)" \
             -p "$prompt" -matching fuzzy) || return 1
-
         if [[ "$selected" == $'\034EDIT\034'* ]]; then
             edit_payload="${selected#$'\034EDIT\034'}"
-            IFS=$'\t' read -r edit_kind edit_id category64 name64 targets target_source references reference_source body64 disposition order_mode order_position requires_user_input input_prompt_label64 input_placeholder64 input_placement target_placement reference_placement git_diff git_status git_status_placement <<< "$edit_payload"
+            IFS=$'\t' read -r edit_kind edit_id category64 name64 targets target_source references reference_source \
+                body64 disposition order_mode order_position requires_user_input input_prompt_label64 \
+                input_placeholder64 input_placement target_placement reference_placement git_diff git_status \
+                git_status_placement <<< "$edit_payload"
+            [[ "$edit_kind" == custom ]] || { report_prompt_error "Invalid prompt identity."; continue; }
             old_category=""
-            if [[ "$edit_kind" == custom ]]; then
-                for index in "${!CUSTOM_IDS[@]}"; do [[ "${CUSTOM_IDS[index]}" == "$edit_id" ]] && old_category="${CUSTOM_CATEGORIES[index]}" && break; done
-            elif [[ "$edit_kind" == builtin ]]; then
-                builtin_prompt_definition "$edit_id" && apply_builtin_prompt_override "$edit_id"
-                old_category="$PROMPT_DEF_CATEGORY"
-            fi
-            if save_prompt_edit "$edit_kind" "$edit_id" "$category64" "$name64" "$targets" "$target_source" \
+            for index in "${!CUSTOM_IDS[@]}"; do
+                [[ "${CUSTOM_IDS[index]}" == "$edit_id" ]] && { old_category="${CUSTOM_CATEGORIES[index]}"; break; }
+            done
+            if save_prompt_edit custom "$edit_id" "$category64" "$name64" "$targets" "$target_source" \
                 "$references" "$reference_source" "$body64" "$disposition" "$order_mode" "$order_position" \
                 "$requires_user_input" "$input_prompt_label64" "$input_placeholder64" "$input_placement" \
-                "$target_placement" "$reference_placement" "$git_diff" \
-                "$git_status" "$git_status_placement"; then
+                "$target_placement" "$reference_placement" "$git_diff" "$git_status" "$git_status_placement"; then
                 new_category=$(printf '%s' "$category64" | base64 -d)
-                if [[ "$new_category" != "$old_category" ]]; then
-                    printf '\034CATEGORY_CHANGED\n'
-                    return 0
-                fi
+                [[ "$new_category" == "$old_category" ]] || { printf '\034CATEGORY_CHANGED\n'; return 0; }
             fi
             continue
         fi
-
         if [[ "$selected" == $'\034DELETE\034'* ]]; then
-            local delete_payload delete_kind delete_id delete_extra
             delete_payload="${selected#$'\034DELETE\034'}"
             IFS=$'\t' read -r delete_kind delete_id delete_extra <<< "$delete_payload"
-            if [[ -n "$delete_extra" || -z "$delete_id" ]]; then
+            if [[ "$delete_kind" != custom || -n "$delete_extra" || -z "$delete_id" ]]; then
                 report_prompt_error "Invalid prompt deletion request."
                 continue
             fi
-            delete_prompt_record "$delete_kind" "$delete_id" || true
+            delete_prompt_record custom "$delete_id" || true
             continue
         fi
-
-        if [[ "$selected" == $'\034REFRESH\034' ]]; then
-            continue
-        fi
-
+        [[ "$selected" == $'\034REFRESH\034' ]] && continue
         [[ "$selected" =~ ^[0-9]+$ ]] && ((selected < ${#menu_entries[@]})) || return 1
-        if [[ "${menu_kinds[selected]}" == custom ]]; then
-            printf '\034%s\n' "${menu_ids[selected]}"
-        elif [[ "${menu_overridden[selected]}" == Yes ]]; then
-            printf '\034BUILTIN\034%s\n' "${menu_ids[selected]}"
-        else
-            printf '%s\n' "${menu_actions[selected]}"
-        fi
+        printf '\034%s\n' "${menu_ids[selected]}"
         return 0
     done
 }
 
 handle_prompt_submenu_selection() {
-    local selection="$1" prompt_id
+    local selection="$1"
     PROMPT_RUN_CANCELLED=No
     case "$selection" in
         $'\034CATEGORY_CHANGED') return 3 ;;
-        $'\034BUILTIN\034'*)
-            prompt_id="${selection#$'\034BUILTIN\034'}"
-            if [[ "$prompt_id" == git.* ]] && load_builtin_prompt_overrides && \
-                builtin_prompt_definition "$prompt_id" && apply_builtin_prompt_override "$prompt_id"; then
-                if [[ "$PROMPT_DEF_BODY" == "$PROMPT_DEF_DEFAULT_BODY" &&
-                      "$PROMPT_DEF_TARGETS" == "$PROMPT_DEF_DEFAULT_TARGETS" &&
-                      "$PROMPT_DEF_TARGET_SOURCE" == "$PROMPT_DEF_DEFAULT_TARGET_SOURCE" &&
-                      "$PROMPT_DEF_REFERENCES" == "$PROMPT_DEF_DEFAULT_REFERENCES" &&
-                      "$PROMPT_DEF_REFERENCE_SOURCE" == "$PROMPT_DEF_DEFAULT_REFERENCE_SOURCE" &&
-                      "$PROMPT_DEF_REQUIRES_USER_INPUT" == "$PROMPT_DEF_DEFAULT_REQUIRES_USER_INPUT" &&
-                      "$PROMPT_DEF_INPUT_PROMPT_LABEL" == "$PROMPT_DEF_DEFAULT_INPUT_PROMPT_LABEL" &&
-                      "$PROMPT_DEF_INPUT_PLACEHOLDER" == "$PROMPT_DEF_DEFAULT_INPUT_PLACEHOLDER" &&
-                      "$PROMPT_DEF_INPUT_PLACEMENT" == "$PROMPT_DEF_DEFAULT_INPUT_PLACEMENT" &&
-                      "$PROMPT_DEF_GIT_DIFF" == "$PROMPT_DEF_DEFAULT_GIT_DIFF" &&
-                      "$PROMPT_DEF_GIT_STATUS" == "$PROMPT_DEF_DEFAULT_GIT_STATUS" &&
-                      "$PROMPT_DEF_GIT_STATUS_PLACEMENT" == "$PROMPT_DEF_DEFAULT_GIT_STATUS_PLACEMENT" ]]; then
-                    run_git_prompt_operation "$prompt_id"
-                    return 2
-                fi
-            fi
-            run_builtin_prompt_override "$prompt_id"
-            [[ "$PROMPT_RUN_CANCELLED" == Yes ]] && return 4
-            return 2
-            ;;
         $'\034'*)
             run_saved_prompt "${selection#$'\034'}"
             [[ "$PROMPT_RUN_CANCELLED" == Yes ]] && return 4
@@ -3258,7 +2303,7 @@ run_category_menu() {
 show_prompts_menu() {
     local chosen_action
     local file_path
-    local category_records category_custom_count category_builtin_count
+    local category_records category_prompt_count
     local category_index category edit_payload edit_old64 edit_new64 edit_mode edit_position edit_extra
     local category_delete64 category_delete_extra add_category_payload add_category64
     local add_category_mode add_category_position create_payload create_extra
@@ -3276,10 +2321,9 @@ show_prompts_menu() {
         category_records=""; category_record_fields=()
         for category_index in "${!PROMPT_CATEGORIES[@]}"; do
             category="${PROMPT_CATEGORIES[category_index]}"
-            category_custom_count="${PROMPT_CATEGORY_CUSTOM_COUNTS[$category]:-0}"
-            category_builtin_count="${PROMPT_CATEGORY_BUILTIN_COUNTS[$category]:-0}"
+            category_prompt_count="${PROMPT_CATEGORY_PROMPT_COUNTS[$category]:-0}"
             category_record_fields+=("$category_index" "$category" "$((category_index + 1))" \
-                "$category_custom_count" "$category_builtin_count")
+                "$category_prompt_count")
         done
         if ((${#category_record_fields[@]})); then
             category_records="v1:$(printf '%s\0' "${category_record_fields[@]}" | base64 -w 0)"
