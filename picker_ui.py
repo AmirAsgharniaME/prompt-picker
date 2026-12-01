@@ -46,7 +46,7 @@ def menu_client(arguments):
 
 def menu_stream_client():
     """Serve Bash menu calls through one long-lived Python process."""
-    import source_catalog
+    import project_candidate_scanner
 
     buffer = bytearray()
 
@@ -77,7 +77,7 @@ def menu_stream_client():
             request = {'arguments': arguments, 'items': items,
                        'generation': generation}
             if arguments[:1] == ['--scan-project'] and len(arguments) == 2:
-                scan = source_catalog.scan_project_candidates(arguments[1])
+                scan = project_candidate_scanner.scan_project_candidates(arguments[1])
                 status = 0
                 value = json.dumps(scan.to_dict(), ensure_ascii=False)
             else:

@@ -6,7 +6,7 @@ import tempfile
 import time
 import unittest
 
-import source_catalog
+import project_candidate_scanner
 
 
 class DynamicProjectScannerTests(unittest.TestCase):
@@ -18,7 +18,7 @@ class DynamicProjectScannerTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def items(self, catalog=None):
-        catalog = catalog or source_catalog.scan_project_candidates(self.root)
+        catalog = catalog or project_candidate_scanner.scan_project_candidates(self.root)
         return catalog.sources[0].items
 
     def test_finds_directories_files_and_h1_through_h3_headings_as_candidates(self):
@@ -30,11 +30,11 @@ class DynamicProjectScannerTests(unittest.TestCase):
         (self.root / "src" / "main.py").write_text("print('ok')\n", encoding="utf-8")
         (self.root / "notes.txt").write_text("notes\n", encoding="utf-8")
 
-        catalog = source_catalog.scan_project_candidates(self.root)
+        catalog = project_candidate_scanner.scan_project_candidates(self.root)
         self.assertEqual(len(catalog.sources), 1)
         source = catalog.sources[0]
         self.assertEqual(source.id, "project.dynamic")
-        self.assertEqual(source.parser_type, source_catalog.PARSER_DYNAMIC_PROJECT)
+        self.assertEqual(source.parser_type, project_candidate_scanner.PARSER_DYNAMIC_PROJECT)
         items = source.items
         candidates = {(item.prompt_reference["kind"], item.prompt_reference["path"])
                       for item in items}
@@ -113,7 +113,7 @@ class DynamicProjectScannerTests(unittest.TestCase):
         (self.root / "Theory_Guide.md").write_text(
             "# Guide name only\n", encoding="utf-8")
 
-        catalog = source_catalog.load_source_catalog(self.root)
+        catalog = project_candidate_scanner.load_source_catalog(self.root)
         self.assertEqual(catalog.diagnostics, ())
         paths = {item.prompt_reference.get("path") for item in self.items(catalog)}
         self.assertIn(".prompt_sources.json", paths)
@@ -156,7 +156,7 @@ class DynamicProjectScannerTests(unittest.TestCase):
 
     def test_discovery_metadata_is_provenance_not_a_selection_role(self):
         (self.root / "guide.md").write_text("# Setup\n", encoding="utf-8")
-        scan = source_catalog.scan_project_candidates(self.root)
+        scan = project_candidate_scanner.scan_project_candidates(self.root)
         discovery = scan.discoveries[0]
         heading = next(candidate for candidate in discovery.candidates
                        if candidate.prompt_reference["kind"] == "heading")
@@ -172,11 +172,11 @@ class DynamicProjectScannerTests(unittest.TestCase):
             "parent_file"], "guide.md")
 
     def test_empty_and_markdown_free_projects_return_a_valid_catalog(self):
-        catalog = source_catalog.scan_project_candidates(self.root)
+        catalog = project_candidate_scanner.scan_project_candidates(self.root)
         self.assertEqual(len(catalog.sources), 1)
         self.assertEqual(catalog.sources[0].items, ())
         (self.root / "data.bin").write_bytes(b"binary")
-        catalog = source_catalog.scan_project_candidates(self.root)
+        catalog = project_candidate_scanner.scan_project_candidates(self.root)
         self.assertIn("data.bin", {item.prompt_reference["path"]
                                    for item in catalog.sources[0].items})
         self.assertFalse(catalog.diagnostics)
@@ -187,7 +187,7 @@ class DynamicProjectScannerTests(unittest.TestCase):
             (self.root / "docs" / f"page-{index}.md").write_text(
                 f"# Page {index}\n## Details\n", encoding="utf-8")
         started = time.perf_counter()
-        catalog = source_catalog.scan_project_candidates(self.root)
+        catalog = project_candidate_scanner.scan_project_candidates(self.root)
         elapsed = time.perf_counter() - started
         self.assertEqual(len(catalog.sources[0].items), 61)
         self.assertLess(elapsed, 0.040, f"project scan took {elapsed * 1000:.1f} ms")

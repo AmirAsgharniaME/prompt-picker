@@ -881,7 +881,7 @@ class PromptLauncherPathTests(unittest.TestCase):
 class PromptDeleteFlowTests(unittest.TestCase):
     script = Path(__file__).resolve().parents[1] / 'prompt_picker.sh'
     ui_script = script.with_name('picker_ui.py')
-    catalog_script = script.with_name('source_catalog.py')
+    catalog_script = script.with_name('project_candidate_scanner.py')
 
     @staticmethod
     def menu_title(request):
@@ -953,7 +953,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
             script_copy = tool_dir / 'prompt_picker.sh'
             script_copy.write_text(self.script.read_text())
             (tool_dir / 'picker_ui.py').write_text(self.ui_script.read_text())
-            (tool_dir / 'source_catalog.py').write_text(self.catalog_script.read_text())
+            (tool_dir / 'project_candidate_scanner.py').write_text(
+                self.catalog_script.read_text())
             (tool_dir / 'prompt_assembly.py').write_text(
                 self.script.with_name('prompt_assembly.py').read_text())
             server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -2390,7 +2391,7 @@ class StableChoiceIdentityTests(unittest.TestCase):
 
 class PromptOutputTests(unittest.TestCase):
     script = Path(__file__).resolve().parents[1] / 'prompt_picker.sh'
-    scanner_script = script.with_name('source_catalog.py')
+    scanner_script = script.with_name('project_candidate_scanner.py')
     inventory = ('MD | Readme | README.md\n'
                  'PY | Picker UI | picker_ui.py\n'
                  'SH | Picker Script | prompt_picker.sh\n')
@@ -2421,7 +2422,7 @@ class PromptOutputTests(unittest.TestCase):
             script_copy = root / 'prompt_picker.sh'
             shutil.copyfile(self.script, script_copy)
             shutil.copyfile(self.script.with_name('picker_ui.py'), root / 'picker_ui.py')
-            shutil.copyfile(self.scanner_script, root / 'source_catalog.py')
+            shutil.copyfile(self.scanner_script, root / 'project_candidate_scanner.py')
             shutil.copyfile(self.script.with_name('prompt_assembly.py'), root / 'prompt_assembly.py')
             bindir = root / 'bin'
             bindir.mkdir()
@@ -2563,7 +2564,8 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             (root / 'src.py').write_text('target content', encoding='utf-8')
             shutil.copyfile(self.script, root / 'prompt_picker.sh')
             shutil.copyfile(self.script.with_name('picker_ui.py'), root / 'picker_ui.py')
-            shutil.copyfile(self.script.with_name('source_catalog.py'), root / 'source_catalog.py')
+            shutil.copyfile(self.script.with_name('project_candidate_scanner.py'),
+                            root / 'project_candidate_scanner.py')
             shutil.copyfile(self.script.with_name('prompt_assembly.py'), root / 'prompt_assembly.py')
             config = root / 'config' / 'prompt-picker'
             config.mkdir(parents=True)

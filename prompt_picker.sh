@@ -719,7 +719,7 @@ load_project_catalog() {
             report_prompt_error "Could not scan the active project at $project_root."
             return 1
         fi
-    elif ! SOURCE_CATALOG_JSON=$(python3 "$SCRIPT_DIR/source_catalog.py" --root "$project_root"); then
+    elif ! SOURCE_CATALOG_JSON=$(python3 "$SCRIPT_DIR/project_candidate_scanner.py" --root "$project_root"); then
         report_prompt_error "Could not scan the active project at $project_root."
         return 1
     fi

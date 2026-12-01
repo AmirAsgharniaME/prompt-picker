@@ -26,7 +26,7 @@ The repository is a flattened, standalone utility with its launcher and Python m
 ├── prompt_picker.sh       # Entry launcher and prompt workflow
 ├── picker_ui.py           # Persistent GTK 3 UI and menu orchestrator
 ├── project_context.py     # Active-window CWD and Git-root resolution
-├── source_catalog.py      # Project-item discovery scanner (legacy module filename)
+├── project_candidate_scanner.py # Project-item discovery scanner
 ├── prompt_assembly.py     # Shared candidate formatting, clipboard assembly, and preview rules
 ├── AGENTS.md              # Repository-specific development and maintenance guide
 ├── FILEPATH.md            # Project file; not used for discovery
@@ -39,7 +39,7 @@ The repository is a flattened, standalone utility with its launcher and Python m
     └── test_source_catalog.py
 ```
 
-`prompt_picker.sh` captures the active window context before opening the UI and starts directly at the **Prompts** categories. `project_context.py` reads process working directories from Linux `/proc`, matches child shells for shared terminal windows using the captured title, and uses `git rev-parse --show-toplevel` to resolve the project folder displayed in the GTK title. Its fallback is the launch directory. Menu requests use a Rofi `dmenu`-style argument and selection model; `picker_ui.py` handles those requests in the GTK 3 window. The scanner in `source_catalog.py` reads the active root only when a selected prompt asks for Target or Reference context and returns stable candidate identities plus structured locators for files, directories, and headings. `prompt_assembly.py` formats those locators by candidate type and role, replaces Target, Reference, and User Input tokens, and places missing sections at their independent configured top or bottom positions for both the GTK preview and clipboard output.
+`prompt_picker.sh` captures the active window context before opening the UI and starts directly at the **Prompts** categories. `project_context.py` reads process working directories from Linux `/proc`, matches child shells for shared terminal windows using the captured title, and uses `git rev-parse --show-toplevel` to resolve the project folder displayed in the GTK title. Its fallback is the launch directory. Menu requests use a Rofi `dmenu`-style argument and selection model; `picker_ui.py` handles those requests in the GTK 3 window. The scanner in `project_candidate_scanner.py` reads the active root only when a selected prompt asks for Target or Reference context and returns stable candidate identities plus structured locators for files, directories, and headings. `prompt_assembly.py` formats those locators by candidate type and role, replaces Target, Reference, and User Input tokens, and places missing sections at their independent configured top or bottom positions for both the GTK preview and clipboard output.
 
 Each shortcut invocation starts a GTK window with a newly captured active-window context, so switching terminals starts the next picker with that terminal's project root. During a picker session, the Bash worker keeps one Python menu client open and the GTK window saves each request with its response. Back restores a saved menu directly. Prompt and category edit data travels as packed records, preserving tabs and newlines in prompt text across the Bash/GTK boundary.
 
