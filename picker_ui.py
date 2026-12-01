@@ -101,7 +101,7 @@ def menu_stream_client():
 
 def append_prompt_edit_record_fields(values):
     """Decode a packed set of raw edit records from the Bash worker."""
-    if len(values) not in (19, 25, 27, 31, 33):
+    if len(values) not in (19, 25, 27, 31, 33, 37):
         return None
     try:
         row, kind, prompt_id, category, name = values[:5]
@@ -119,8 +119,11 @@ def append_prompt_edit_record_fields(values):
             'default_reference_source': values[16],
             'default_body': values[17], 'position': int(values[18]),
             'git_diff': 'No', 'default_git_diff': 'No',
+            'git_status': 'No', 'default_git_status': 'No',
+            'git_status_placement': 'bottom',
+            'default_git_status_placement': 'bottom',
         }
-        if len(values) == 33:
+        if len(values) in (33, 37):
             (record['requires_user_input'], record['input_prompt_label'],
              record['input_placeholder'], record['default_requires_user_input'],
              record['default_input_prompt_label'], record['default_input_placeholder'],
@@ -128,6 +131,10 @@ def append_prompt_edit_record_fields(values):
              record['target_placement'], record['default_target_placement'],
              record['reference_placement'], record['default_reference_placement'],
              record['git_diff'], record['default_git_diff']) = values[19:33]
+            if len(values) == 37:
+                (record['git_status'], record['default_git_status'],
+                 record['git_status_placement'],
+                 record['default_git_status_placement']) = values[33:37]
         elif len(values) == 27:
             (record['requires_user_input'], record['input_prompt_label'],
              record['input_placeholder'], record['default_requires_user_input'],
@@ -168,7 +175,11 @@ def append_prompt_edit_record_fields(values):
                 record['reference_placement'] not in ('bottom', 'top') or
                 record['default_reference_placement'] not in ('bottom', 'top') or
                 record.get('git_diff', 'No') not in ('Yes', 'No') or
-                record.get('default_git_diff', 'No') not in ('Yes', 'No')):
+                record.get('default_git_diff', 'No') not in ('Yes', 'No') or
+                record.get('git_status', 'No') not in ('Yes', 'No') or
+                record.get('default_git_status', 'No') not in ('Yes', 'No') or
+                record.get('git_status_placement', 'bottom') not in ('top', 'bottom') or
+                record.get('default_git_status_placement', 'bottom') not in ('top', 'bottom')):
             return None
         # The shell's packed prompt rows still store this field under the
         # legacy source_placement name; keep a decoded alias for older callers.
@@ -182,7 +193,7 @@ def append_prompt_edit_record_fields(values):
 def decode_prompt_edit_records(records_text):
     """Decode packed edit rows, retaining support for the original row format."""
     version = records_text[:3]
-    if version not in ('v1:', 'v2:', 'v3:', 'v4:', 'v5:'):
+    if version not in ('v1:', 'v2:', 'v3:', 'v4:', 'v5:', 'v6:'):
         return [record for record in
                 (decode_prompt_edit_record(line) for line in records_text.splitlines())
                 if record]
@@ -193,7 +204,8 @@ def decode_prompt_edit_records(records_text):
         return []
     if fields and fields[-1] == '':
         fields.pop()
-    width = {'v1:': 19, 'v2:': 25, 'v3:': 27, 'v4:': 31, 'v5:': 33}[version]
+    width = {'v1:': 19, 'v2:': 25, 'v3:': 27, 'v4:': 31,
+             'v5:': 33, 'v6:': 37}[version]
     if not fields or len(fields) % width:
         return []
     records = []
@@ -422,7 +434,7 @@ def menu_row_value(items, row_index, by_index=False, multi=False):
 def decode_prompt_edit_record(record):
     """Decode one shell-provided prompt descriptor for the Edit dialog."""
     fields = record.split('\t')
-    if len(fields) not in (18, 19, 25, 27, 31, 33):
+    if len(fields) not in (18, 19, 25, 27, 31, 33, 37):
         return None
 
     def decoded(value):
@@ -444,8 +456,11 @@ def decode_prompt_edit_record(record):
             'default_body': decoded(fields[17]),
             'position': int(fields[18]) if len(fields) >= 19 else 1,
             'git_diff': 'No', 'default_git_diff': 'No',
+            'git_status': 'No', 'default_git_status': 'No',
+            'git_status_placement': 'bottom',
+            'default_git_status_placement': 'bottom',
         }
-        if len(fields) == 33:
+        if len(fields) in (33, 37):
             (decoded_record['requires_user_input'], decoded_record['input_prompt_label'],
              decoded_record['input_placeholder'], decoded_record['default_requires_user_input'],
              decoded_record['default_input_prompt_label'],
@@ -454,6 +469,10 @@ def decode_prompt_edit_record(record):
              decoded_record['default_target_placement'], decoded_record['reference_placement'],
              decoded_record['default_reference_placement'], decoded_record['git_diff'],
              decoded_record['default_git_diff']) = fields[19:33]
+            if len(fields) == 37:
+                (decoded_record['git_status'], decoded_record['default_git_status'],
+                 decoded_record['git_status_placement'],
+                 decoded_record['default_git_status_placement']) = fields[33:37]
         elif len(fields) == 31:
             (decoded_record['requires_user_input'], decoded_record['input_prompt_label'],
              decoded_record['input_placeholder'], decoded_record['default_requires_user_input'],
@@ -497,7 +516,11 @@ def decode_prompt_edit_record(record):
                 decoded_record['reference_placement'] not in ('bottom', 'top') or
                 decoded_record['default_reference_placement'] not in ('bottom', 'top') or
                 decoded_record['git_diff'] not in ('Yes', 'No') or
-                decoded_record['default_git_diff'] not in ('Yes', 'No')):
+                decoded_record['default_git_diff'] not in ('Yes', 'No') or
+                decoded_record['git_status'] not in ('Yes', 'No') or
+                decoded_record['default_git_status'] not in ('Yes', 'No') or
+                decoded_record['git_status_placement'] not in ('top', 'bottom') or
+                decoded_record['default_git_status_placement'] not in ('top', 'bottom')):
             return None
         decoded_record['source_placement'] = decoded_record['reference_placement']
         decoded_record['default_source_placement'] = decoded_record['default_reference_placement']
@@ -637,13 +660,16 @@ def prompt_creation_action_payload(fields):
      mode, position, requires_input, input_label, input_placeholder, input_placement,
      target_placement, reference_placement) = fields[:15]
     git_diff = fields[15] if len(fields) > 15 else 'No'
+    git_status = fields[16] if len(fields) > 16 else 'No'
+    git_status_placement = fields[17] if len(fields) > 17 else 'bottom'
     encoded = (base64.b64encode(category.encode()).decode('ascii'),
                base64.b64encode(name.encode()).decode('ascii'), targets, target_source,
                references, reference_source,
                base64.b64encode(body.encode()).decode('ascii') or '-', mode, str(position),
                requires_input, base64.b64encode(input_label.encode()).decode('ascii'),
                base64.b64encode(input_placeholder.encode()).decode('ascii'),
-               input_placement, target_placement, reference_placement, git_diff)
+               input_placement, target_placement, reference_placement, git_diff,
+               git_status, git_status_placement)
     return '\x1cCREATE_PROMPT\x1c' + '\t'.join(encoded)
 
 
@@ -1695,6 +1721,7 @@ def run_window(script):
                 'input_placeholder': DEFAULT_INPUT_PLACEHOLDER,
                 'input_placement': 'top', 'target_placement': 'top',
                 'reference_placement': 'top', 'git_diff': 'No',
+                'git_status': 'No', 'git_status_placement': 'bottom',
                 'default_category': category, 'default_name': '',
                 'default_targets': 'No', 'default_target_source': '-',
                 'default_references': 'No', 'default_reference_source': '-',
@@ -1703,7 +1730,8 @@ def run_window(script):
                 'default_input_placeholder': DEFAULT_INPUT_PLACEHOLDER,
                 'default_input_placement': 'top',
                 'default_target_placement': 'top', 'default_reference_placement': 'top',
-                'default_git_diff': 'No',
+                'default_git_diff': 'No', 'default_git_status': 'No',
+                'default_git_status_placement': 'bottom',
             }
             self.prompt_editor_dialog(record, create=True)
 
@@ -1761,6 +1789,10 @@ def run_window(script):
             references_check.set_active(record['references'] == 'Yes')
             git_diff_check = Gtk.CheckButton(label='Include current project git diff?')
             git_diff_check.set_active(record.get('git_diff', 'No') == 'Yes')
+            git_status_check = Gtk.CheckButton(label='Include current project Git status?')
+            git_status_check.set_active(record.get('git_status', 'No') == 'Yes')
+            also_git_status_check = Gtk.CheckButton(label='Also include Git Status')
+            also_git_status_check.set_active(record.get('git_status', 'No') == 'Yes')
             input_required = Gtk.CheckButton(label='Requires custom text input at runtime?')
             input_required.set_active(record['requires_user_input'] == 'Yes')
 
@@ -1768,7 +1800,30 @@ def run_window(script):
             options_grid.attach(targets_check, 0, 0, 1, 1)
             options_grid.attach(references_check, 1, 0, 1, 1)
             options_grid.attach(git_diff_check, 0, 1, 1, 1)
-            options_grid.attach(input_required, 1, 1, 1, 1)
+            options_grid.attach(also_git_status_check, 1, 1, 1, 1)
+            options_grid.attach(input_required, 0, 2, 1, 1)
+            options_grid.attach(git_status_check, 1, 2, 1, 1)
+            also_git_status_check.set_tooltip_text(
+                'This mirrors the Git Status option below and saves to the same prompt setting.')
+            also_git_status_check.set_sensitive(git_diff_check.get_active())
+            sync_status = {'updating': False}
+
+            def synchronize_status_check(source, destination):
+                if sync_status['updating']:
+                    return
+                sync_status['updating'] = True
+                destination.set_active(source.get_active())
+                sync_status['updating'] = False
+
+            git_status_check.connect(
+                'toggled', lambda check: synchronize_status_check(
+                    check, also_git_status_check))
+            also_git_status_check.connect(
+                'toggled', lambda check: synchronize_status_check(
+                    check, git_status_check))
+            git_diff_check.connect(
+                'toggled', lambda check: also_git_status_check.set_sensitive(
+                    check.get_active()))
             grid.attach(options_grid, 0, 2, 2, 1)
 
             input_label_entry = Gtk.Entry()
@@ -1814,7 +1869,7 @@ def run_window(script):
             placement_controls = {}
 
             def add_placement_control(key, label, token, saved_value, column,
-                                      active=True):
+                                      row=0, active=True):
                 card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
                 title = Gtk.Label(label=label, xalign=0)
                 card.pack_start(title, False, False, 0)
@@ -1834,31 +1889,36 @@ def run_window(script):
                 status.set_line_wrap(True)
                 status.set_max_width_chars(34)
                 card.pack_start(status, False, False, 0)
-                placement_bar.attach(card, column, 0, 1, 1)
+                placement_bar.attach(card, column, row, 1, 1)
                 placement_controls[key] = (selector, status, token)
 
             add_placement_control(
                 'input_placement', 'User Input Fallback Placement',
                 record.get('input_placeholder') or DEFAULT_INPUT_PLACEHOLDER,
-                record.get('input_placement', 'bottom'), 0,
+                record.get('input_placement', 'bottom'), 0, row=0,
                 active=input_required.get_active())
             add_placement_control(
                 'target_placement', 'Target Fallback Placement',
                 prompt_assembly.TARGET_ITEMS_PLACEHOLDER,
-                record.get('target_placement', 'bottom'), 1,
+                record.get('target_placement', 'bottom'), 1, row=0,
                 active=targets_check.get_active())
             add_placement_control(
                 'reference_placement', 'Reference Fallback Placement',
                 prompt_assembly.REFERENCE_ITEMS_PLACEHOLDER,
-                record.get('reference_placement', 'bottom'), 2,
+                record.get('reference_placement', 'bottom'), 2, row=0,
                 active=references_check.get_active())
             add_placement_control(
                 'git_diff_placement', 'Git Diff Fallback Placement',
-                prompt_assembly.GIT_DIFF_PLACEHOLDER, 'bottom', 3,
+                prompt_assembly.GIT_DIFF_PLACEHOLDER, 'bottom', 0, row=1,
                 active=False)
             placement_controls['git_diff_placement'][0].set_tooltip_text(
                 'Git Diff is appended at the bottom when {{GIT_DIFF}} is omitted. '
                 'Place the marker in Prompt Body to choose an explicit location.')
+            add_placement_control(
+                'git_status_placement', 'Git Status Fallback Placement',
+                prompt_assembly.GIT_STATUS_PLACEHOLDER,
+                record.get('git_status_placement', 'bottom'), 1, row=1,
+                active=git_status_check.get_active())
             body_column.pack_start(body_scroller, True, True, 0)
             preview_view = Gtk.TextView()
             preview_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
@@ -1891,6 +1951,7 @@ def run_window(script):
                     'input_prompt_label': input_label_entry.get_text(),
                     'input_placeholder': input_placeholder_entry.get_text(),
                     'git_diff': 'Yes' if git_diff_check.get_active() else 'No',
+                    'git_status': 'Yes' if git_status_check.get_active() else 'No',
                 }
                 body_buffer = body_view.get_buffer()
                 body_text = body_buffer.get_text(
@@ -1900,6 +1961,7 @@ def run_window(script):
                     'target_placement': targets_check.get_active(),
                     'reference_placement': references_check.get_active(),
                     'git_diff_placement': git_diff_check.get_active(),
+                    'git_status_placement': git_status_check.get_active(),
                 }
                 for key, (selector, status, token) in placement_controls.items():
                     if selector.get_active() >= 0:
@@ -1913,11 +1975,32 @@ def run_window(script):
                              if active_components[key] else 'Inactive'))
                         status.set_sensitive(active_components[key])
                     else:
-                        update_fallback_selector(
-                            body_text,
-                            input_placeholder_entry.get_text() or DEFAULT_INPUT_PLACEHOLDER
-                            if key == 'input_placement' else token,
-                            active_components[key], selector, status)
+                        if key == 'git_status_placement':
+                            status_token = token in body_text
+                            diff_token = prompt_assembly.GIT_DIFF_PLACEHOLDER in body_text
+                            paired_at_diff = bool(
+                                git_status_check.get_active() and git_diff_check.get_active() and
+                                diff_token and not status_token)
+                            paired_at_status = bool(
+                                git_status_check.get_active() and git_diff_check.get_active() and
+                                status_token and not diff_token)
+                            if paired_at_diff or paired_at_status:
+                                selector.set_sensitive(False)
+                                status.set_text(
+                                    'Git Status is placed before Git Diff here'
+                                    if paired_at_diff else
+                                    'Git Diff is placed after Git Status here')
+                                status.set_sensitive(True)
+                            else:
+                                update_fallback_selector(
+                                    body_text, token, active_components[key], selector, status)
+                            context[key] = placement_options[selector.get_active()]
+                        else:
+                            update_fallback_selector(
+                                body_text,
+                                input_placeholder_entry.get_text() or DEFAULT_INPUT_PLACEHOLDER
+                                if key == 'input_placement' else token,
+                                active_components[key], selector, status)
                 guidance_text, assembled_text = prompt_assembly.sample_assembly(
                     body_text, context)
                 preview_guidance.set_text(guidance_text)
@@ -1934,6 +2017,7 @@ def run_window(script):
             body_view.connect('key-press-event', confirm_edit_on_ctrl_enter)
             preview_view.connect('key-press-event', confirm_edit_on_ctrl_enter)
             for widget in (targets_check, references_check, git_diff_check,
+                           git_status_check, also_git_status_check,
                            input_required, input_label_entry, input_placeholder_entry):
                 widget.connect('changed' if isinstance(widget, (Gtk.ComboBox, Gtk.Entry))
                                else 'toggled', refresh_edit_preview)
@@ -1965,6 +2049,12 @@ def run_window(script):
                         else 'bottom'))
                     references_check.set_active(record['default_references'] == 'Yes')
                     git_diff_check.set_active(record.get('default_git_diff', 'No') == 'Yes')
+                    git_status_check.set_active(record.get('default_git_status', 'No') == 'Yes')
+                    git_status_selector = placement_controls['git_status_placement'][0]
+                    git_status_selector.set_active(placement_options.index(
+                        record.get('default_git_status_placement', 'bottom')
+                        if record.get('default_git_status_placement', 'bottom') in placement_options
+                        else 'bottom'))
                     reference_selector = placement_controls['reference_placement'][0]
                     reference_selector.set_active(placement_options.index(
                         record.get('default_reference_placement', 'bottom')
@@ -2003,6 +2093,7 @@ def run_window(script):
                 input_placement = placement_controls['input_placement'][0]
                 target_placement = placement_controls['target_placement'][0]
                 reference_placement = placement_controls['reference_placement'][0]
+                git_status_placement = placement_controls['git_status_placement'][0]
                 input_placement_value = (placement_options[input_placement.get_active()]
                                          if input_placement.get_active() >= 0 else 'bottom')
                 if (prompt_assembly.needs_placeholder_warning(
@@ -2018,6 +2109,8 @@ def run_window(script):
                                     placement_options[target_placement.get_active()] == record.get('default_target_placement', 'bottom') and
                                     references_check.get_active() == (record['default_references'] == 'Yes') and
                                     git_diff_check.get_active() == (record.get('default_git_diff', 'No') == 'Yes') and
+                                    git_status_check.get_active() == (record.get('default_git_status', 'No') == 'Yes') and
+                                    placement_options[git_status_placement.get_active()] == record.get('default_git_status_placement', 'bottom') and
                                     placement_options[reference_placement.get_active()] == record.get('default_reference_placement', 'bottom') and
                                     input_required.get_active() == (record['default_requires_user_input'] == 'Yes') and
                                     input_label_value == record['default_input_prompt_label'] and
@@ -2043,6 +2136,9 @@ def run_window(script):
                           placement_options[reference_placement.get_active()]
                           if reference_placement.get_active() >= 0 else 'bottom']
                 fields.append('Yes' if git_diff_check.get_active() else 'No')
+                fields.append('Yes' if git_status_check.get_active() else 'No')
+                fields.append(placement_options[git_status_placement.get_active()]
+                              if git_status_placement.get_active() >= 0 else 'bottom')
                 if create:
                     value = prompt_creation_action_payload([
                         category_value, name_value,
@@ -2060,6 +2156,9 @@ def run_window(script):
                         placement_options[reference_placement.get_active()]
                         if reference_placement.get_active() >= 0 else 'top',
                         'Yes' if git_diff_check.get_active() else 'No',
+                        'Yes' if git_status_check.get_active() else 'No',
+                        placement_options[git_status_placement.get_active()]
+                        if git_status_placement.get_active() >= 0 else 'bottom',
                     ])
                     self.repeat_rewind = 1
                 else:

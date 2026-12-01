@@ -12,23 +12,31 @@ DEFAULT_INPUT_PLACEHOLDER = '{{USER_INPUT}}'
 TARGET_ITEMS_PLACEHOLDER = '{{TARGET_ITEMS}}'
 REFERENCE_ITEMS_PLACEHOLDER = '{{REFERENCE_ITEMS}}'
 GIT_DIFF_PLACEHOLDER = '{{GIT_DIFF}}'
+GIT_STATUS_PLACEHOLDER = '{{GIT_STATUS}}'
 GIT_DIFF_MAX_BYTES = 256 * 1024
 GIT_DIFF_TRUNCATION_NOTICE = (
     '\n\n[Git diff truncated after 256 KiB to keep the generated prompt manageable.]')
+GIT_STATUS_TRUNCATION_NOTICE = (
+    '\n\n[Git status truncated after 256 KiB to keep the generated prompt manageable.]')
 
 
 class GitDiffError(RuntimeError):
     """Raised when the active project root cannot provide a Git diff."""
 
 
-def _capture_git_output(project_root, arguments, max_bytes=GIT_DIFF_MAX_BYTES):
-    """Run Git in the project root and capture a bounded UTF-8 diff payload."""
+class GitStatusError(RuntimeError):
+    """Raised when the active project root cannot provide Git status."""
+
+
+def _capture_git_output(project_root, arguments, max_bytes=GIT_DIFF_MAX_BYTES,
+                        *, output_kind='diff', error_type=GitDiffError):
+    """Run Git in the project root and capture a bounded UTF-8 payload."""
     try:
         process = subprocess.Popen(
             ['git', *arguments], cwd=project_root, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE)
     except (OSError, TypeError) as error:
-        raise GitDiffError(f'Could not start git in the project root: {error}.') from error
+        raise error_type(f'Could not start git in the project root: {error}.') from error
 
     chunks = []
     output_size = 0
@@ -57,14 +65,15 @@ def _capture_git_output(project_root, arguments, max_bytes=GIT_DIFF_MAX_BYTES):
             output = output[:max_bytes]
         if process.returncode:
             detail = error_output.decode('utf-8', errors='replace').strip()
-            raise GitDiffError(detail or 'Git could not capture the project diff.')
+            raise error_type(detail or f'Git could not capture the project {output_kind}.')
 
     text = output.decode('utf-8', errors='replace')
     if truncated:
         # Decode only complete UTF-8 sequences at the boundary. Git output is
         # usually UTF-8; replacement still keeps unusual path bytes safe.
         text = output.decode('utf-8', errors='ignore')
-        notice = GIT_DIFF_TRUNCATION_NOTICE
+        notice = (GIT_STATUS_TRUNCATION_NOTICE if output_kind == 'status'
+                  else GIT_DIFF_TRUNCATION_NOTICE)
         while len(text.encode('utf-8')) + len(notice.encode('utf-8')) > max_bytes:
             text = text[:-1]
         text += notice
@@ -91,6 +100,21 @@ def capture_git_diff(project_root, max_bytes=GIT_DIFF_MAX_BYTES):
     return _capture_git_output(project_root, ['diff', 'HEAD'], max_bytes)
 
 
+def capture_git_status(project_root, max_bytes=GIT_DIFF_MAX_BYTES):
+    """Capture branch and staged, unstaged, and untracked file state."""
+    try:
+        subprocess.run(
+            ['git', 'rev-parse', '--show-toplevel'], cwd=project_root,
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, TypeError, subprocess.CalledProcessError) as error:
+        raise GitStatusError(
+            'The selected project root is not inside a Git repository, or Git could not '
+            'resolve it.') from error
+    return _capture_git_output(
+        project_root, ['status', '--short', '--branch', '--untracked-files=all'],
+        max_bytes, output_kind='status', error_type=GitStatusError)
+
+
 def capture_last_commit_diff(project_root, max_bytes=GIT_DIFF_MAX_BYTES):
     """Capture the latest commit, including when it is the repository root commit."""
     try:
@@ -113,6 +137,15 @@ def format_git_diff(diff):
     longest = max((len(run) for run in re.findall(r'`+', diff)), default=0)
     fence = '`' * max(3, longest + 1)
     return f'## Git Diff\n{fence}diff\n{diff.rstrip()}\n{fence}'
+
+
+def format_git_status(status):
+    """Wrap concise Git status output in a safe Markdown text fence."""
+    if not status:
+        return ''
+    longest = max((len(run) for run in re.findall(r'`+', status)), default=0)
+    fence = '`' * max(3, longest + 1)
+    return f'## Git Status\n{fence}text\n{status.rstrip()}\n{fence}'
 
 SECTION_RANGE_NOTE = (
     'When Markdown sections are selected, locate each section in its identified Markdown file '
@@ -257,6 +290,32 @@ def _replace_context_tokens(body, replacements):
     return pattern.sub(replace, body)
 
 
+def _git_context_replacements(body, git_diff, git_status):
+    """Return explicit Git token replacements and which contexts they place."""
+    diff_block = format_git_diff(git_diff)
+    status_block = format_git_status(git_status)
+    has_diff = bool(git_diff)
+    has_status = bool(git_status)
+    diff_token = has_diff and GIT_DIFF_PLACEHOLDER in body
+    status_token = has_status and GIT_STATUS_PLACEHOLDER in body
+    replacements = {}
+    explicit_diff = bool(diff_token)
+    explicit_status = bool(status_token)
+
+    if has_diff and has_status and diff_token and not status_token:
+        replacements[GIT_DIFF_PLACEHOLDER] = status_block + '\n\n' + diff_block
+        explicit_status = True
+    elif has_diff and has_status and status_token and not diff_token:
+        replacements[GIT_STATUS_PLACEHOLDER] = status_block + '\n\n' + diff_block
+        explicit_diff = True
+    else:
+        if diff_token:
+            replacements[GIT_DIFF_PLACEHOLDER] = diff_block
+        if status_token:
+            replacements[GIT_STATUS_PLACEHOLDER] = status_block
+    return replacements, explicit_diff, explicit_status, diff_block, status_block
+
+
 def assemble_prompt(body, context_block='', has_sections=False,
                     requires_user_input=False,
                     input_label=DEFAULT_INPUT_PROMPT_LABEL,
@@ -266,7 +325,7 @@ def assemble_prompt(body, context_block='', has_sections=False,
                     source_has_sections=False, target_placement='top',
                     source_placement='top', reference_items=None,
                     reference_has_sections=None, reference_placement=None,
-                    git_diff=''):
+                    git_diff='', git_status='', git_status_placement='bottom'):
     """Assemble prompt text using shared placeholder and fallback rules.
 
     When target and reference blocks are supplied separately, top
@@ -302,9 +361,10 @@ def assemble_prompt(body, context_block='', has_sections=False,
             replacements[REFERENCE_ITEMS_PLACEHOLDER] = reference
         if explicit_input:
             replacements[input_token] = user_input
-        explicit_git_diff = bool(git_diff and GIT_DIFF_PLACEHOLDER in body)
-        if explicit_git_diff:
-            replacements[GIT_DIFF_PLACEHOLDER] = format_git_diff(git_diff)
+        (git_replacements, explicit_git_diff, explicit_git_status,
+         git_diff_block, git_status_block) = _git_context_replacements(
+            body, git_diff, git_status)
+        replacements.update(git_replacements)
         if replacements:
             result = _replace_context_tokens(body, replacements)
         else:
@@ -328,8 +388,11 @@ def assemble_prompt(body, context_block='', has_sections=False,
                 # precedes the target and reference context at the bottom.
                 bottom_sections.insert(0, input_section)
 
+        if git_status and not explicit_git_status:
+            (top_sections if git_status_placement == 'top' else bottom_sections).append(
+                git_status_block)
         if git_diff and not explicit_git_diff:
-            bottom_sections.append(format_git_diff(git_diff))
+            bottom_sections.append(git_diff_block)
 
         return '\n\n'.join(section for section in
                             top_sections + ([result] if result else []) + bottom_sections
@@ -348,17 +411,23 @@ def assemble_prompt(body, context_block='', has_sections=False,
             else:
                 result += f'\n\n{input_section}'
 
-    explicit_git_diff = bool(git_diff and GIT_DIFF_PLACEHOLDER in result)
-    if explicit_git_diff:
-        result = result.replace(GIT_DIFF_PLACEHOLDER, format_git_diff(git_diff))
+    (git_replacements, explicit_git_diff, explicit_git_status,
+     git_diff_block, git_status_block) = _git_context_replacements(
+        result, git_diff, git_status)
+    for token, replacement in git_replacements.items():
+        result = result.replace(token, replacement)
 
     context = context_block
     if has_sections:
         context += ('\n\n' if context else '') + SECTION_RANGE_NOTE
     if context:
         result += '\n\n' + context
+    if git_status and not explicit_git_status and git_status_placement == 'top':
+        result = git_status_block + ('\n\n' + result if result else '')
+    elif git_status and not explicit_git_status:
+        result += ('\n\n' if result else '') + git_status_block
     if git_diff and not explicit_git_diff:
-        result += ('\n\n' if result else '') + format_git_diff(git_diff)
+        result += ('\n\n' if result else '') + git_diff_block
     return result
 
 
@@ -409,7 +478,12 @@ def sample_assembly(body, context):
     body_has_reference_token = REFERENCE_ITEMS_PLACEHOLDER in body
     body_has_input_token = bool(placeholder and placeholder in body)
     git_diff_enabled = context.get('git_diff') == 'Yes'
+    git_status_enabled = context.get('git_status') == 'Yes'
+    git_status_placement = context.get('git_status_placement', 'bottom')
+    if git_status_placement not in ('top', 'bottom'):
+        git_status_placement = 'bottom'
     body_has_git_diff_token = GIT_DIFF_PLACEHOLDER in body
+    body_has_git_status_token = GIT_STATUS_PLACEHOLDER in body
 
     guidance = [
         (f'Target: Active — '
@@ -445,6 +519,26 @@ def sample_assembly(body, context):
         (f'Git Diff: Active — token {GIT_DIFF_PLACEHOLDER!r}; '
          f'{"Explicitly placed in body" if body_has_git_diff_token else "appended at the bottom (Bottom / Append)"}.')
         if git_diff_enabled else 'Git Diff: Inactive')
+    paired_status_at_diff = bool(
+        git_status_enabled and git_diff_enabled and body_has_git_diff_token and
+        not body_has_git_status_token)
+    paired_diff_at_status = bool(
+        git_status_enabled and git_diff_enabled and body_has_git_status_token and
+        not body_has_git_diff_token)
+    if paired_status_at_diff:
+        status_placement_guidance = 'placed immediately before Git Diff at its marker'
+    elif paired_diff_at_status:
+        status_placement_guidance = 'Git Diff is placed immediately after this marker'
+    elif body_has_git_status_token:
+        status_placement_guidance = 'explicitly placed in the body'
+    else:
+        status_placement_guidance = (
+            f'uses the {"Top (Prepend)" if git_status_placement == "top" else "Bottom (Append)"} '
+            'fallback when its marker is omitted')
+    guidance.append(
+        (f'Git Status: Active — token {GIT_STATUS_PLACEHOLDER!r}; '
+         f'{status_placement_guidance}.')
+        if git_status_enabled else 'Git Status: Inactive')
     guidance.append('The sample data below is illustrative; selected items supply the real paths and locators.')
 
     target_context = format_candidate_context(_sample_candidates('target'), 'target') if targets else ''
@@ -463,17 +557,24 @@ def sample_assembly(body, context):
         reference_placement=reference_placement,
         git_diff=('diff --git a/sample.txt b/sample.txt\n'
                   '--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-old\n+new'
-                  if git_diff_enabled else ''))
+                  if git_diff_enabled else ''),
+        git_status=('## main\n M sample.txt\n?? new-file.txt'
+                    if git_status_enabled else ''),
+        git_status_placement=git_status_placement)
     return '\n'.join(guidance), assembled
 
 
 def _cli():
-    if len(sys.argv) == 3 and sys.argv[1] in ('--git-diff', '--last-commit-diff'):
-        capture = (capture_git_diff if sys.argv[1] == '--git-diff'
-                   else capture_last_commit_diff)
+    if len(sys.argv) == 3 and sys.argv[1] in (
+            '--git-diff', '--last-commit-diff', '--git-status'):
+        capture = {
+            '--git-diff': capture_git_diff,
+            '--last-commit-diff': capture_last_commit_diff,
+            '--git-status': capture_git_status,
+        }[sys.argv[1]]
         try:
             output = capture(sys.argv[2])
-        except GitDiffError as error:
+        except (GitDiffError, GitStatusError) as error:
             print(str(error), file=sys.stderr)
             return 1
         sys.stdout.write(base64.b64encode(output.encode('utf-8')).decode('ascii'))
@@ -492,13 +593,15 @@ def _cli():
         fields = sys.stdin.buffer.read().split(b'\0')
         if fields and fields[-1] == b'':
             fields.pop()
-        if len(fields) not in (7, 8, 12, 13):
+        if len(fields) not in (7, 8, 12, 13, 14, 15):
             return 2
-        if len(fields) in (12, 13):
+        if len(fields) in (12, 13, 14, 15):
             (body, target, reference, target_sections, reference_sections, requires,
              label, token, user_input, input_placement, target_placement,
              reference_placement) = [field.decode('utf-8') for field in fields[:12]]
-            git_diff = fields[12].decode('utf-8') if len(fields) == 13 else ''
+            git_diff = fields[12].decode('utf-8') if len(fields) >= 13 else ''
+            git_status = fields[13].decode('utf-8') if len(fields) >= 14 else ''
+            git_status_placement = fields[14].decode('utf-8') if len(fields) == 15 else 'bottom'
             output = assemble_prompt(
                 body, requires_user_input=requires == 'Yes', input_label=label,
                 placeholder=token, user_input=user_input,
@@ -507,7 +610,9 @@ def _cli():
                 target_has_sections=target_sections == 'Yes',
                 reference_has_sections=reference_sections == 'Yes',
                 target_placement=target_placement,
-                reference_placement=reference_placement, git_diff=git_diff)
+                reference_placement=reference_placement, git_diff=git_diff,
+                git_status=git_status,
+                git_status_placement=git_status_placement)
             sys.stdout.write(base64.b64encode(output.encode('utf-8')).decode('ascii'))
             return 0
         body, block, has_sections, requires, label, token, user_input = [

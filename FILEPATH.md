@@ -23,4 +23,4 @@ PY | Test Git Remove | tests/test_git_remove.py
 PY | Test Picker Gui | tests/test_picker_gui.py
 PY | Test Picker Ui | tests/test_picker_ui.py
 PY | Test Project Context | tests/test_project_context.py
-PY | Test Source Catalog | tests/test_source_catalog.py
+PY | Test Project Candidate Scanner | tests/test_project_candidate_scanner.py

@@ -113,7 +113,7 @@ class DynamicProjectScannerTests(unittest.TestCase):
         (self.root / "Theory_Guide.md").write_text(
             "# Guide name only\n", encoding="utf-8")
 
-        catalog = project_candidate_scanner.load_source_catalog(self.root)
+        catalog = project_candidate_scanner.scan_project_candidates(self.root)
         self.assertEqual(catalog.diagnostics, ())
         paths = {item.prompt_reference.get("path") for item in self.items(catalog)}
         self.assertIn(".prompt_sources.json", paths)

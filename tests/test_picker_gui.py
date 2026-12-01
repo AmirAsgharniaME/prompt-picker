@@ -27,6 +27,10 @@ class PickerGuiTests(unittest.TestCase):
             (project / 'FILEPATH.md').write_text(
                 f'MD | {name.title()} Entry | {name}.md\n'
                 f'PY | {name.title()} Script | {name}.py\n')
+            if (self._testMethodName ==
+                    'test_multi_file_done_is_keyboard_reachable_and_activatable' and
+                    name == 'alpha'):
+                (project / 'alpha.py').write_text('print("alpha")\n')
             self.children.append(subprocess.Popen(['sleep', '60'], cwd=project))
         project_roots = ()
         if 'prompt_controls' in self._testMethodName:
@@ -262,7 +266,7 @@ class PickerGuiTests(unittest.TestCase):
         self.assertIn('Apply First line\nSecond line.',
                       self.clipboard_log.read_text(encoding='utf-8'))
 
-    def test_git_diff_toggle_in_prompt_editor_is_saved(self):
+    def test_git_diff_companion_git_status_toggle_in_edit_prompt_is_saved_once(self):
         store = self.root / 'config' / 'prompt-picker'
         store.mkdir(parents=True, exist_ok=True)
         database = store / 'custom-prompts.tsv'
@@ -278,9 +282,10 @@ class PickerGuiTests(unittest.TestCase):
         self.type_text('Git Diff Prompt')
         self.click_prompt_action('Edit')
         dialog = self.wait_dialog('Edit Prompt: Git Diff Prompt')
-        # The editor starts at Prompt Name; User Input precedes References in
-        # GTK focus order even though its checkbox appears below Git Diff.
-        self.keys('Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'space')
+        self.xdo('mousemove', '--window', dialog, '22', '115')
+        self.xdo('click', '1')
+        self.xdo('mousemove', '--window', dialog, '300', '115')
+        self.xdo('click', '1')
         self.xdo('mousemove', '--window', dialog, '420', '650')
         self.xdo('click', '1')
         self.keys('ctrl+Return')
@@ -288,6 +293,7 @@ class PickerGuiTests(unittest.TestCase):
 
         fields = database.read_text(encoding='utf-8').strip().split('\t')
         self.assertEqual(fields[14], 'Yes')
+        self.assertEqual(fields[15:17], ['Yes', 'bottom'])
         self.keys('Escape')
         self.keys('Escape')
         output, _ = self.app.communicate(timeout=5)
@@ -344,11 +350,10 @@ class PickerGuiTests(unittest.TestCase):
         self.wait_menu('MENU 1 Markdown:', 1)
         self.type_text('Fix')
         self.keys('Return')
-        self.wait_menu('MENU 2 Select target file or Done:', 1)
-
-        # Select the last visible row, then use the physical Right Arrow to
-        # reveal/focus Done. Right alone must not commit the group.
-        self.keys('Down', 'Return', 'Right')
+        self.wait_menu('MENU 2 Select target project items:', 1)
+        # Select alpha.py, then use the physical Right Arrow
+        # to reveal/focus Done. Right alone must not commit the group.
+        self.keys('Return', 'Right')
         self.assertIsNone(self.app.poll(), 'Right must not commit the group')
         self.keys('Return')
         self.wait_menu('MENU 3 Prompt action:', 1)
@@ -356,7 +361,7 @@ class PickerGuiTests(unittest.TestCase):
 
         # Back restores the selected row and puts keyboard focus on the list.
         self.keys('Left')
-        self.wait_menu('MENU 2 Select target file or Done:', 2)
+        self.wait_menu('MENU 2 Select target project items:', 2)
         self.keys('ctrl+Return')
         self.wait_menu('MENU 3 Prompt action:', 2)
         self.keys('Return')
@@ -556,7 +561,7 @@ class PickerGuiTests(unittest.TestCase):
                           if base64.b64decode(row[0]).decode() == 'GUI Create Category']
         self.assertEqual(category_order, ['gui-create-seed', created[0]])
 
-    def test_add_prompt_with_only_git_diff_saves_and_runs_after_reopening_category(self):
+    def test_add_prompt_with_git_diff_companion_saves_and_runs_after_reopening_category(self):
         project = self.root / 'alpha'
         subprocess.run(['git', 'init', '-q'], cwd=project, check=True)
         subprocess.run(['git', 'config', 'user.email', 'picker-tests@example.invalid'],
@@ -572,7 +577,9 @@ class PickerGuiTests(unittest.TestCase):
         self.click_prompt_action('Add Prompt')
         dialog = self.wait_dialog('Add Prompt: Git')
         self.type_text('GUI Created Diff')
-        self.xdo('mousemove', '--window', dialog, '577', '156')
+        self.xdo('mousemove', '--window', dialog, '22', '115')
+        self.xdo('click', '1')
+        self.xdo('mousemove', '--window', dialog, '300', '115')
         self.xdo('click', '1')
         self.xdo('mousemove', '--window', dialog, '420', '650')
         self.xdo('click', '1')
@@ -585,6 +592,7 @@ class PickerGuiTests(unittest.TestCase):
         fields = database.read_text().strip().split('\t')
         self.assertEqual(fields[3:7], ['No', '-', 'No', '-'])
         self.assertEqual(fields[14], 'Yes')
+        self.assertEqual(fields[15:17], ['Yes', 'bottom'])
         self.assertEqual(base64.b64decode(fields[7]).decode(), 'Review the working tree.')
         self.type_text('1. Git')
         self.keys('Return')
@@ -594,7 +602,10 @@ class PickerGuiTests(unittest.TestCase):
         self.wait_menu('Prompt action:', 1)
         self.keys('Return')
         output, _ = self.app.communicate(timeout=8)
+        self.assertIn('## Git Status', output)
+        self.assertIn(' M FILEPATH.md', output)
         self.assertIn('+Changed for diff test', output)
+        self.assertLess(output.index('## Git Status'), output.index('## Git Diff'))
         self.assertIn('Review the working tree.', output)
         self.assertIn('+Changed for diff test', self.clipboard_log.read_text())
 
