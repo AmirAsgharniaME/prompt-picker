@@ -805,52 +805,15 @@ for record in json.load(sys.stdin):
 }
 
 make_catalog_entity_block() {
-    local heading="$1" role="$2" ids="$3" records_json
+    local role="$1" ids="$2" include_section_guidance="${3:-No}" records_json
     records_json=$(catalog_selection_json "$ids")
-    printf '%s' "$records_json" | python3 -c '
-import json, sys
-
-def code(value):
-    value = str(value).replace("\\", "\\\\").replace("`", "\\`").replace("\n", "\\n")
-    return "`" + value + "`"
-
-try:
-    records = json.load(sys.stdin)
-except (ValueError, TypeError):
-    records = []
-heading, role = sys.argv[1], sys.argv[2]
-print(heading)
-has_sections = False
-for record in records:
-    source = record.get("source_label", "")
-    item = record.get("item", {})
-    locator = item.get("prompt_reference", {})
-    kind = locator.get("kind")
-    print(f"\n- Source: {code(source)}")
-    if kind == "file":
-        path = locator.get("path", "")
-        print(f"  File: {code(path)}")
-    elif kind == "directory":
-        directory_path = locator.get("path", "")
-        print(f"  Directory: {code(directory_path)}")
-    elif kind == "heading":
-        has_sections = True
-        content = locator.get("path", "")
-        anchor = locator.get("anchor", "")
-        section_heading = locator.get("heading", "")
-        level = locator.get("level", "")
-        line_number = locator.get("line", item.get("line", ""))
-        level_markers = "#" * int(level)
-        print(f"  Heading: {code(section_heading)}")
-        print(f"  Level: {code(level_markers)}")
-        print(f"  File: {code(content)}")
-        print(f"  Line: {code(line_number)}")
-        print(f"  Anchor: {code(anchor)}")
-if has_sections and role == "target":
-    print("\nHeading target instructions:\n- Locate each heading in its identified Markdown file by the heading text and line shown above.\n- Treat the selected heading and its contents as the target, ending immediately before the next heading of the same or higher level.\n- Apply the selected prompt only within the selected heading ranges; do not modify unselected sections or unrelated files.\n- If selected ranges overlap, preserve the explicit selection boundaries and apply any overlapping change only once.")
-elif has_sections and role == "reference":
-    print("\nThese selected Markdown heading ranges are read-only reference context. Inspect only the identified ranges and do not modify them.")
-' "$heading" "$role"
+    if [[ "$include_section_guidance" == Yes ]]; then
+        printf '%s' "$records_json" | python3 "$SCRIPT_DIR/prompt_assembly.py" \
+            --format-context "$role" --include-section-guidance
+    else
+        printf '%s' "$records_json" | python3 "$SCRIPT_DIR/prompt_assembly.py" \
+            --format-context "$role"
+    fi
 }
 
 catalog_selection_file_paths() {
@@ -866,24 +829,8 @@ for record in json.load(sys.stdin):
 }
 
 catalog_selection_summary() {
-    local ids="$1" records_json
-    records_json=$(catalog_selection_json "$ids")
-    printf '%s' "$records_json" | python3 -c '
-import json, sys
-items = []
-for record in json.load(sys.stdin):
-    locator = record.get("item", {}).get("prompt_reference", {})
-    kind = locator.get("kind")
-    path = locator.get("path", "")
-    if kind == "file":
-        items.append(f"file `{path}`")
-    elif kind == "directory":
-        items.append(f"directory `{path}/`")
-    elif kind == "heading":
-        heading = locator.get("heading", "")
-        items.append("heading `" + heading + "` in `" + path + "`")
-print(" And ".join(items))
-'
+    local ids="$1"
+    make_catalog_entity_block target "$ids"
 }
 
 
@@ -1046,13 +993,11 @@ copy_and_paste_prompt() {
 make_selected_target_reference_block() {
     local block=""
     if [[ -n "$SELECTED_TARGET_ITEM_IDS" ]]; then
-        block=$(make_catalog_entity_block \
-            "Selected editable target entities:" target "$SELECTED_TARGET_ITEM_IDS")
+        block=$(make_catalog_entity_block target "$SELECTED_TARGET_ITEM_IDS" Yes)
     fi
     if [[ -n "$SELECTED_REFERENCE_ITEM_IDS" ]]; then
         [[ -n "$block" ]] && block+=$'\n\n'
-        block+=$(make_catalog_entity_block \
-            "Selected read-only reference entities:" reference "$SELECTED_REFERENCE_ITEM_IDS")
+        block+=$(make_catalog_entity_block reference "$SELECTED_REFERENCE_ITEM_IDS" Yes)
     fi
     printf '%s' "$block"
 }
@@ -1062,8 +1007,7 @@ make_target_selection_summary() {
     if [[ -n "$SELECTED_TARGET_ITEM_IDS" ]]; then
         SELECTED_TARGET_FILES=$(catalog_selection_summary "$SELECTED_TARGET_ITEM_IDS")
         SELECTED_TARGET_FILE_PATHS=$(catalog_selection_file_paths "$SELECTED_TARGET_ITEM_IDS")
-        SELECTED_MARKDOWN_HEADINGS_BLOCK=$(make_catalog_entity_block \
-            "Selected Markdown heading targets:" target \
+        SELECTED_MARKDOWN_HEADINGS_BLOCK=$(make_catalog_entity_block target \
             "$(catalog_selection_ids_of_kind "$SELECTED_TARGET_ITEM_IDS" heading)")
         summary="$label: $SELECTED_TARGET_FILES"
     fi
@@ -1096,8 +1040,7 @@ select_prompt_target_files() {
     SELECTED_MARKDOWN_HEADING_IDS="$heading_ids"
     SELECTED_TARGET_FILES=$(catalog_selection_summary "$SELECTED_TARGET_ITEM_IDS")
     if [[ -n "$heading_ids" ]]; then
-        SELECTED_MARKDOWN_HEADINGS_BLOCK=$(make_catalog_entity_block \
-            "Selected Markdown heading targets:" target "$heading_ids")
+        SELECTED_MARKDOWN_HEADINGS_BLOCK=$(make_catalog_entity_block target "$heading_ids")
     fi
     [[ -n "$SELECTED_TARGET_ITEM_IDS" ]] || return 1
     if [[ "$selection_role" == "remove" ]]; then
@@ -1115,18 +1058,10 @@ select_sync_entities() {
 }
 
 make_sync_entities_block() {
-    local heading="$1" files="$2" sections="$3" item_ids="${4:-}" role="${5:-target}" path
+    local item_ids="$1" role="${2:-target}"
     if [[ -n "$item_ids" ]]; then
-        make_catalog_entity_block "$heading" "$role" "$item_ids"
-        return
+        make_catalog_entity_block "$role" "$item_ids"
     fi
-    printf '%s\n' "$heading"
-    while IFS= read -r path; do
-        [[ -n "$path" ]] && printf '\n- File: `%s`\n' "$path"
-    done <<< "$files"
-    while IFS= read -r path; do
-        [[ -n "$path" ]] && printf '\n- Markdown heading: `%s`\n' "$path"
-    done <<< "$sections"
 }
 
 # TSV columns: id, base64 category, base64 name, targets, target source, references,
@@ -1312,14 +1247,14 @@ builtin_prompt_definition() {
             PROMPT_DEF_REFERENCES=Yes; PROMPT_DEF_REFERENCE_SOURCE=-
             PROMPT_DEF_BODY=$(cat <<'PROMPT'
 Synchronization Instructions:
-1. Treat all Reference Entities as read-only and authoritative for this synchronization task.
-2. Compare the relevant information in the references with the selected Target Entities.
-3. Update the targets based on the references. Modify only the selected Target Entities to bring them into alignment with the references.
-4. Never edit, rewrite, reformat, or otherwise modify any reference entity.
-5. If a target overlaps any reference entity, do not modify the overlapping reference content; ask for clarification if the requested synchronization requires changing it.
-6. For target files, edit the selected files directly.
-7. For target Markdown headings, use the selected heading, file, level, line, and anchor locators to find each range. Edit only those ranges, ending immediately before the next heading of the same or higher level.
-8. Treat heading locators as navigation context. Do not require a separate section index, and do not modify unselected headings or unrelated files.
+1. Treat every parenthetical reference selection as read-only and authoritative for this synchronization task.
+2. Compare the selected target descriptions with the reference context.
+3. Update only the selected targets based on the references.
+4. Never edit, rewrite, reformat, or otherwise modify a reference selection.
+5. If a target overlaps a reference, do not modify the overlapping reference content; ask for clarification if the requested synchronization requires changing it.
+6. Edit selected files and directories directly, staying within their selected paths.
+7. For Markdown section selections, use the section title and Markdown file to locate each range, ending before the next heading of the same or higher level. Edit target ranges only; inspect reference ranges as read-only context.
+8. Do not modify unselected sections or unrelated files.
 9. If multiple targets or references are selected, preserve their associations and avoid applying unrelated reference information to a target.
 10. Preserve existing project conventions, formatting, and LaTeX notation standards where applicable.
 11. Do not inspect, read, edit, or update any file named README or README.md.
@@ -2700,22 +2635,20 @@ run_prompt_with_settings() {
     local source_placement="${13:-$PROMPT_REFERENCE_PLACEMENT_DEFAULT}"
     local target_block="" source_block="" target_has_sections=No source_has_sections=No
     local assembled64 assembled
-    local target_files="" target_headings="" target_items=""
-    local reference_files="" reference_headings="" reference_items=""
+    local target_headings="" target_items=""
+    local reference_headings="" reference_items=""
     if [[ "$targets" == Yes ]]; then
         select_custom_entities targets "$target_source" || return 0
-        target_files="$CUSTOM_SELECTED_FILES"; target_headings="$CUSTOM_SELECTED_HEADINGS"
+        target_headings="$CUSTOM_SELECTED_HEADINGS"
         target_items="$CUSTOM_SELECTED_ITEM_IDS"
-        target_block=$(make_sync_entities_block "Editable targets (process according to the prompt body):" \
-            "$target_files" "$target_headings" "$target_items" target)
+        target_block=$(make_sync_entities_block "$target_items" target)
         [[ -n "$target_headings" ]] && target_has_sections=Yes
     fi
     if [[ "$references" == Yes ]]; then
         select_custom_entities references "$reference_source" || return 0
-        reference_files="$CUSTOM_SELECTED_FILES"; reference_headings="$CUSTOM_SELECTED_HEADINGS"
+        reference_headings="$CUSTOM_SELECTED_HEADINGS"
         reference_items="$CUSTOM_SELECTED_ITEM_IDS"
-        source_block=$(make_sync_entities_block "Read-only references (do not modify):" \
-            "$reference_files" "$reference_headings" "$reference_items" reference)
+        source_block=$(make_sync_entities_block "$reference_items" reference)
         [[ -n "$reference_headings" ]] && source_has_sections=Yes
     fi
     if [[ "$requires_user_input" == Yes ]]; then
@@ -3122,33 +3055,27 @@ show_file_operations_menu() {
     case "$?" in 2) return 2 ;; 3) return 0 ;; esac
     case "$chosen_action" in
         "$SYNC_ADAPT_ACTION")
-            local SYNC_SELECTED_FILES="" SYNC_SELECTED_HEADINGS=""
-            local target_files target_headings target_item_ids
-            local reference_files reference_headings reference_item_ids sync_prompt
+            local target_item_ids reference_item_ids sync_prompt
             SELECTION_SUMMARY=""; SELECTION_GROUP_COUNT=2; SELECTION_GROUP_INDEX=1
             select_sync_entities "Select Target Entity/Entities (To Be Updated)" "target" target || return 0
-            target_files="$SYNC_SELECTED_FILES"; target_headings="$SYNC_SELECTED_HEADINGS"
             target_item_ids="$SYNC_SELECTED_ITEM_IDS"
             SELECTION_GROUP_INDEX=2
             select_sync_entities "Select Reference Entity/Entities (Read-Only)" "reference" reference || return 0
-            reference_files="$SYNC_SELECTED_FILES"; reference_headings="$SYNC_SELECTED_HEADINGS"
             reference_item_ids="$SYNC_SELECTED_ITEM_IDS"
             [[ -n "$target_item_ids" && -n "$reference_item_ids" ]] || return 0
             SELECTION_SUMMARY="Target entities selected; read-only reference entities selected"
-            sync_prompt=$(make_sync_entities_block 'Target Entities — To Be Updated' \
-                "$target_files" "$target_headings" "$target_item_ids" target)
-            sync_prompt+=$'\n\n'"$(make_sync_entities_block 'Reference Entities — Read-Only' \
-                "$reference_files" "$reference_headings" "$reference_item_ids" reference)"
+            sync_prompt=$(make_sync_entities_block "$target_item_ids" target)
+            sync_prompt+=$'\n\n'"$(make_sync_entities_block "$reference_item_ids" reference)"
             sync_prompt+=$'\n\n'$(cat <<'PROMPT'
 Synchronization Instructions:
-1. Treat all Reference Entities as read-only and authoritative for this synchronization task.
-2. Compare the relevant information in the references with the selected Target Entities.
-3. Update the targets based on the references. Modify only the selected Target Entities to bring them into alignment with the references.
-4. Never edit, rewrite, reformat, or otherwise modify any reference entity.
-5. If a target overlaps any reference entity, do not modify the overlapping reference content; ask for clarification if the requested synchronization requires changing it.
-6. For target files, edit the selected files directly.
-7. For selected directories, inspect and modify only the selected directory and its relevant contents.
-8. For selected Markdown headings, edit only the selected heading ranges in their identified files; do not modify unrelated sections. End each range immediately before the next heading of the same or higher level.
+1. Treat every parenthetical reference selection as read-only and authoritative for this synchronization task.
+2. Compare the selected target descriptions with the reference context.
+3. Update only the selected targets based on the references.
+4. Never edit, rewrite, reformat, or otherwise modify a reference selection.
+5. If a target overlaps a reference, do not modify the overlapping reference content; ask for clarification if the requested synchronization requires changing it.
+6. Edit selected files and directories directly, staying within their selected paths.
+7. For Markdown section selections, use the section title and Markdown file to locate each range, ending before the next heading of the same or higher level. Edit target ranges only; inspect reference ranges as read-only context.
+8. Do not modify unselected sections or unrelated files.
 9. If multiple targets or references are selected, preserve their associations and avoid applying unrelated reference information to a target.
 10. Preserve existing project conventions, formatting, and LaTeX notation standards where applicable.
 12. Do not embed full file contents or section bodies in this prompt.

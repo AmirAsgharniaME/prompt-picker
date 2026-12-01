@@ -69,7 +69,7 @@ class PromptDeletePayloadTests(unittest.TestCase):
 class PromptAssemblyTests(unittest.TestCase):
     def test_shared_assembly_replaces_all_tokens_then_appends_target_context(self):
         body = 'Review {{TASK}} and {{TASK}}.'
-        context = 'Editable targets (process according to the prompt body):\n\n- File: `a.py`'
+        context = 'the file `a.py`'
         expected = ('Review investigate and investigate.\n\n' + context)
         self.assertEqual(prompt_assembly.assemble_prompt(
             body, context, False, True, 'Describe the task:', '{{TASK}}', 'investigate'),
@@ -77,11 +77,14 @@ class PromptAssemblyTests(unittest.TestCase):
 
     def test_missing_token_defaults_to_top_before_the_prompt_body(self):
         result = prompt_assembly.assemble_prompt(
-            'Review this project.', 'Read-only references:\n\n- File: `notes.md`',
+            'Review this project.',
+            '(Reference only — do not modify; use this as the basis for the requested changes: '
+            'the Markdown file `notes.md`.)',
             False, True, 'Task details', '{{MISSING}}', 'Check the failing test.')
         self.assertEqual(result, (
             '## Task details\nCheck the failing test.\n\nReview this project.\n\n'
-            'Read-only references:\n\n- File: `notes.md`'))
+            '(Reference only — do not modify; use this as the basis for the requested changes: '
+            'the Markdown file `notes.md`.)'))
 
     def test_missing_token_can_prepend_input_before_the_prompt_body(self):
         self.assertEqual(prompt_assembly.assemble_prompt(
@@ -119,13 +122,14 @@ class PromptAssemblyTests(unittest.TestCase):
         self.assertNotIn('## Issue Summary', result)
 
     def test_each_reference_token_replaces_only_its_matching_selected_context(self):
-        target = 'Editable targets:\n\n- File: `target.py`'
-        source = 'Read-only references:\n\n- File: `source.md`'
+        target = 'the file `target.py`'
+        source = ('(Reference only — do not modify; use this as the basis for the requested changes: '
+                  'the file `source.py`.)')
         cases = (
             ('Inspect {{TARGET_REFERENCES}}.', target, '',
              'Inspect ' + target + '.'),
             ('Compare {{SOURCE_REFERENCES}}.', '', source,
-             'Compare ' + source + '.'),
+             'Compare ' + source[:-2] + ').'),
         )
         for body, target_block, source_block, expected in cases:
             with self.subTest(body=body):
@@ -134,21 +138,23 @@ class PromptAssemblyTests(unittest.TestCase):
                     source_references=source_block), expected)
 
     def test_reference_tokens_are_exact_and_repeated_tokens_do_not_add_fallbacks(self):
-        target = 'Editable targets:\n\n- File: `target.py`'
-        source = 'Read-only references:\n\n- File: `source.md`'
+        target = 'the file `target.py`'
+        source = ('(Reference only — do not modify; use this as the basis for the requested changes: '
+                  'the file `source.py`.)')
         result = prompt_assembly.assemble_prompt(
             'Target {{TARGET_REFERENCES}} / {{TARGET_REFERENCES}}; '
             'source {{SOURCE_REFERENCES}}.',
             target_references=target, source_references=source,
             target_placement='top', source_placement='top')
         self.assertEqual(result, (
-            'Target ' + target + ' / ' + target + '; source ' + source + '.'))
-        self.assertEqual(result.count('Editable targets:'), 2)
-        self.assertEqual(result.count('Read-only references:'), 1)
+            'Target ' + target + ' / ' + target + '; source ' + source[:-2] + ').'))
+        self.assertEqual(result.count('the file `target.py`'), 2)
+        self.assertEqual(result.count('Reference only — do not modify'), 1)
 
     def test_reference_fallbacks_use_independent_top_and_bottom_positions(self):
-        target = 'Editable targets:\n\n- File: `target.py`'
-        source = 'Read-only references:\n\n- File: `source.md`'
+        target = 'the file `target.py`'
+        source = ('(Reference only — do not modify; use this as the basis for the requested changes: '
+                  'the file `source.py`.)')
         self.assertEqual(prompt_assembly.assemble_prompt(
             'Prompt body.', target_references=target, source_references=source,
             target_placement='top', source_placement='bottom'),
@@ -159,20 +165,21 @@ class PromptAssemblyTests(unittest.TestCase):
             source + '\n\nPrompt body.\n\n' + target)
 
     def test_reference_and_input_fallback_order_is_stable_on_each_side(self):
-        target = 'Editable targets'
-        source = 'Read-only references'
+        target = 'the file `target.py`'
+        source = ('(Reference only — do not modify; use this as the basis for the requested changes: '
+                  'the file `source.py`.)')
         self.assertEqual(prompt_assembly.assemble_prompt(
             'Prompt body.', requires_user_input=True, input_label='Notes',
             placeholder='{{NOTES}}', user_input='User notes', input_placement='top',
             target_references=target, source_references=source,
             target_placement='top', source_placement='top'),
-            'Editable targets\n\nRead-only references\n\n## Notes\nUser notes\n\nPrompt body.')
+            target + '\n\n' + source + '\n\n## Notes\nUser notes\n\nPrompt body.')
         self.assertEqual(prompt_assembly.assemble_prompt(
             'Prompt body.', requires_user_input=True, input_label='Notes',
             placeholder='{{NOTES}}', user_input='User notes', input_placement='bottom',
             target_references=target, source_references=source,
             target_placement='bottom', source_placement='bottom'),
-            'Prompt body.\n\n## Notes\nUser notes\n\nEditable targets\n\nRead-only references')
+            'Prompt body.\n\n## Notes\nUser notes\n\n' + target + '\n\n' + source)
 
     def test_reference_words_are_not_tokens_and_inactive_context_adds_no_sections(self):
         body = 'The source references and target references remain ordinary prose.'
@@ -191,19 +198,12 @@ class PromptAssemblyTests(unittest.TestCase):
             'target_placement': 'top', 'source_placement': 'bottom',
         }
         _guidance, preview = prompt_assembly.sample_assembly(body, context)
-        target = ('Editable targets (process according to the prompt body):\n\n'
-                  '- File: `<sample-target-file.ext>`\n'
-                  '- Directory: `<sample-target-directory/>`\n'
-                  '- Heading: `Sample Section`\n  Level: `##`\n'
-                  '  File: `<sample-target-document.md>`\n  Line: `2`\n'
-                  '  Anchor: `sample-section`')
-        source = ('Read-only references (do not modify):\n\n'
-                  '- File: `<sample-reference-file.ext>`\n'
-                  '- Directory: `<sample-reference-directory/>`\n'
-                  '- Heading: `Sample Section`\n  Level: `##`\n'
-                  '  File: `<sample-reference-document.md>`\n  Line: `2`\n'
-                  '  Anchor: `sample-section`')
-        fields = (body, target, source, 'Yes', 'Yes', 'Yes', 'Notes:',
+        target = prompt_assembly.format_candidate_context(
+            prompt_assembly._sample_candidates('target'), 'target')
+        source = prompt_assembly.format_candidate_context(
+            prompt_assembly._sample_candidates('reference'), 'reference')
+        fields = (body, target, source,
+                  'Yes', 'Yes', 'Yes', 'Notes:',
                   '{{USER_NOTES}}', '<sample user input text>', 'top', 'top', 'bottom')
         helper = Path(__file__).resolve().parents[1] / 'prompt_assembly.py'
         process = subprocess.run(
@@ -211,7 +211,9 @@ class PromptAssemblyTests(unittest.TestCase):
             input='\0'.join(fields).encode() + b'\0', capture_output=True, check=True)
         runtime = base64.b64decode(process.stdout).decode()
         self.assertEqual(runtime, preview)
-        self.assertEqual(runtime.count('Read-only references (do not modify):'), 2)
+        self.assertEqual(runtime.count('Reference only — do not modify'), 8)
+        self.assertNotIn('Project files and Markdown headings', runtime)
+        self.assertNotIn('Source:', runtime)
 
     def test_placeholder_warning_only_applies_to_enabled_input_without_a_token(self):
         self.assertTrue(prompt_assembly.needs_placeholder_warning(
@@ -230,26 +232,18 @@ class PromptAssemblyTests(unittest.TestCase):
             'input_placeholder': '{{TASK}}', 'input_placement': 'bottom',
         }
         guidance, preview = prompt_assembly.sample_assembly(body, context)
-        sample_context = (
-            'Editable targets (process according to the prompt body):\n\n'
-            '- File: `<sample-target-file.ext>`\n'
-            '- Directory: `<sample-target-directory/>`\n'
-            '- Heading: `Sample Section`\n  Level: `##`\n'
-            '  File: `<sample-target-document.md>`\n  Line: `2`\n'
-            '  Anchor: `sample-section`\n\n'
-            'Read-only references (do not modify):\n\n'
-            '- File: `<sample-reference-file.ext>`\n'
-            '- Directory: `<sample-reference-directory/>`\n'
-            '- Heading: `Sample Section`\n  Level: `##`\n'
-            '  File: `<sample-reference-document.md>`\n  Line: `2`\n'
-            '  Anchor: `sample-section`\n\n'
-            'When Markdown headings are selected, locate each heading in its identified file by '
-            'the heading text, level, and line in the locator above. Inspect or edit only the '
-            'selected range, ending before the next heading of the same or higher level. When '
-            'parent and nested headings overlap, respect the explicit boundaries and process '
-            'the overlap only once.')
-        self.assertEqual(preview,
-                         sample_context + '\n\nApply this request: <sample user input text>')
+        self.assertIn('the file `<sample-target-file.ext>`', preview)
+        self.assertIn('the directory `<sample-target-directory>`', preview)
+        self.assertIn('the Markdown file `<sample-target-document.md>`', preview)
+        self.assertIn('the section `Sample Section` in the Markdown file '
+                      '`<sample-target-document.md>`', preview)
+        self.assertIn('(Reference only — do not modify;', preview)
+        self.assertIn('For Markdown section targets', preview)
+        self.assertIn('For Markdown section references', preview)
+        self.assertTrue(preview.endswith('Apply this request: <sample user input text>'))
+        self.assertNotIn('Editable targets', preview)
+        self.assertNotIn('Source:', preview)
+        self.assertNotIn('Project files and Markdown headings', preview)
         self.assertIn('Target references: Active', guidance)
         self.assertIn('Source references: Active', guidance)
         self.assertIn('Runtime text: Active — Label: "Task notes:", Token: \'{{TASK}}\';',
@@ -299,14 +293,157 @@ class PromptAssemblyTests(unittest.TestCase):
             'input_prompt_label': 'Notes:', 'input_placeholder': '{{USER_INPUT}}',
         }
         _guidance, preview = prompt_assembly.sample_assembly('Review this change.', context)
-        self.assertTrue(preview.startswith(
-            'Editable targets (process according to the prompt body):'))
-        self.assertIn('\n\nRead-only references (do not modify):', preview)
+        self.assertTrue(preview.startswith('the file `<sample-target-file.ext>`'))
+        self.assertIn('(Reference only — do not modify;', preview)
         self.assertIn('\n\n## Notes\n<sample user input text>\n\nReview this change.', preview)
         self.assertEqual(prompt_assembly.assemble_prompt(
             'Body', requires_user_input=True, user_input='Input',
             target_references='Targets', source_references='Sources'),
             'Targets\n\nSources\n\n## Enter your input\nInput\n\nBody')
+
+
+class CandidateContextFormattingTests(unittest.TestCase):
+    @staticmethod
+    def candidate(kind, path, *, heading=None, markdown=None):
+        locator = {'kind': kind, 'path': path}
+        if heading is not None:
+            locator['heading'] = heading
+        if markdown is not None:
+            locator['is_markdown'] = markdown
+        return {'item': {'prompt_reference': locator}}
+
+    def candidates(self):
+        return (
+            self.candidate('file', 'src/mesh.cpp', markdown=False),
+            self.candidate('directory', 'src/mesh'),
+            self.candidate('file', 'Theory_Guide.md', markdown=True),
+            self.candidate('heading', 'Theory_Guide.md', heading='Boundary Conditions'),
+        )
+
+    def test_targets_use_type_aware_project_relative_noun_phrases(self):
+        candidates = self.candidates()
+        expected = (
+            'the file `src/mesh.cpp`',
+            'the directory `src/mesh`',
+            'the Markdown file `Theory_Guide.md`',
+            'the section `Boundary Conditions` in the Markdown file `Theory_Guide.md`',
+        )
+        for candidate, description in zip(candidates, expected):
+            with self.subTest(description=description):
+                self.assertEqual(prompt_assembly.format_candidate_context(
+                    [candidate], 'target'), description)
+
+    def test_each_candidate_type_is_explicitly_read_only_when_a_reference(self):
+        expected = (
+            '(Reference only — do not modify; use this as the basis for the requested changes: '
+            'the file `src/mesh.cpp`.)',
+            '(Reference only — do not modify; use this directory only as context: '
+            'the directory `src/mesh`.)',
+            '(Reference only — do not modify; use this as the basis for the requested changes: '
+            'the Markdown file `Theory_Guide.md`.)',
+            '(Reference only — do not modify; use this section as the basis for the requested changes: '
+            'the section `Boundary Conditions` in the Markdown file `Theory_Guide.md`.)',
+        )
+        for candidate, description in zip(self.candidates(), expected):
+            with self.subTest(description=description):
+                rendered = prompt_assembly.format_candidate_context(
+                    [candidate], 'reference')
+                self.assertEqual(rendered, description)
+                self.assertIn('Reference only', rendered)
+                self.assertIn('do not modify', rendered)
+
+    def test_mixed_multiple_context_is_readable_and_preserves_the_prompt_body(self):
+        candidates = self.candidates()
+        target = prompt_assembly.format_candidate_context(
+            [candidates[1], candidates[3]], 'target')
+        reference = prompt_assembly.format_candidate_context(
+            [candidates[0], candidates[2]], 'reference')
+        body = 'Update the {{TARGET_REFERENCES}} using {{SOURCE_REFERENCES}}.'
+        result = prompt_assembly.assemble_prompt(
+            body, target_references=target, source_references=reference)
+        expected = (
+            'Update the directory `src/mesh` and the section `Boundary Conditions` in the '
+            'Markdown file `Theory_Guide.md` using '
+            '(Reference only — do not modify; use this as the basis for the requested changes: '
+            'the file `src/mesh.cpp`.)\n'
+            '(Reference only — do not modify; use this as the basis for the requested changes: '
+            'the Markdown file `Theory_Guide.md`).')
+        self.assertEqual(result, expected)
+        self.assertTrue(result.startswith('Update the directory'))
+        for internal_label in (
+                'Editable targets', 'Source:', 'Project files and Markdown headings',
+                'File:', 'Directory:'):
+            self.assertNotIn(internal_label, result)
+
+    def test_all_mixed_target_and_reference_type_combinations_render_by_role(self):
+        file_candidate, directory_candidate, markdown_candidate, section_candidate = self.candidates()
+        cases = (
+            (file_candidate, section_candidate,
+             'the file `src/mesh.cpp`', 'the section `Boundary Conditions`'),
+            (section_candidate, file_candidate,
+             'the section `Boundary Conditions`', 'the file `src/mesh.cpp`'),
+            (directory_candidate, markdown_candidate,
+             'the directory `src/mesh`', 'the Markdown file `Theory_Guide.md`'),
+        )
+        for target_candidate, reference_candidate, target_text, reference_text in cases:
+            with self.subTest(target=target_text, reference=reference_text):
+                result = prompt_assembly.assemble_prompt(
+                    'Update {{TARGET_REFERENCES}} using {{SOURCE_REFERENCES}}.',
+                    target_references=prompt_assembly.format_candidate_context(
+                        [target_candidate], 'target'),
+                    source_references=prompt_assembly.format_candidate_context(
+                        [reference_candidate], 'reference'))
+                self.assertIn(target_text, result)
+                self.assertIn(reference_text, result)
+                self.assertIn('Reference only — do not modify', result)
+
+    def test_target_article_in_body_does_not_duplicate_formatter_article(self):
+        candidate = self.candidate('file', 'AGENTS.md', markdown=True)
+        body = 'Safely remove the {{TARGET_REFERENCES}} using `git rm` and verify with `git status`.'
+        rendered = prompt_assembly.format_candidate_context([candidate], 'target')
+        result = prompt_assembly.assemble_prompt(body, target_references=rendered)
+        self.assertEqual(
+            result,
+            'Safely remove the Markdown file `AGENTS.md` using `git rm` and verify with `git status`.')
+        self.assertNotIn('the the', result)
+
+    def test_regular_file_target_generates_the_expected_natural_prompt_sentence(self):
+        candidate = self.candidate('file', 'src/mesh.cpp', markdown=False)
+        rendered = prompt_assembly.format_candidate_context([candidate], 'target')
+        result = prompt_assembly.assemble_prompt(
+            'Safely remove {{TARGET_REFERENCES}} using `git rm` so Git properly stages the '
+            'deletion, and verify with `git status`.', target_references=rendered)
+        self.assertEqual(
+            result,
+            'Safely remove the file `src/mesh.cpp` using `git rm` so Git properly stages the '
+            'deletion, and verify with `git status`.')
+
+    def test_target_and_reference_renderers_do_not_emit_internal_catalog_labels(self):
+        for role in ('target', 'reference'):
+            rendered = prompt_assembly.format_candidate_context(self.candidates(), role)
+            for internal_label in (
+                    'Editable targets', 'Source:', 'Project files and Markdown headings',
+                    'File:', 'Directory:'):
+                with self.subTest(role=role, internal_label=internal_label):
+                    self.assertNotIn(internal_label, rendered)
+
+    def test_section_guidance_keeps_targets_editable_and_references_read_only(self):
+        section = self.candidates()[3]
+        target = prompt_assembly.format_candidate_context(
+            [section], 'target', include_section_guidance=True)
+        reference = prompt_assembly.format_candidate_context(
+            [section], 'reference', include_section_guidance=True)
+        self.assertIn('For Markdown section targets, edit only', target)
+        self.assertNotIn('do not modify', target)
+        self.assertIn('For Markdown section references, inspect only', reference)
+        self.assertIn('do not modify them', reference)
+
+        helper = Path(__file__).resolve().parents[1] / 'prompt_assembly.py'
+        process = subprocess.run(
+            ['python3', str(helper), '--format-context', 'reference',
+             '--include-section-guidance'],
+            input=json.dumps([section]).encode(), capture_output=True, check=True)
+        self.assertEqual(process.stdout.decode(), reference)
 
 
 class FallbackSelectorStateTests(unittest.TestCase):
@@ -335,7 +472,7 @@ class FallbackSelectorStateTests(unittest.TestCase):
         status.set_text.assert_called_once_with('Inactive')
 
     def test_cli_assembly_used_by_shell_returns_the_shared_result(self):
-        fields = ('Review {{TASK}}.', 'Editable targets:\n\n- File: `a.py`',
+        fields = ('Review {{TASK}}.', 'the file `a.py`',
                   'No', 'Yes', 'Task notes:', '{{TASK}}', 'Check the fix.')
         helper = Path(__file__).resolve().parents[1] / 'prompt_assembly.py'
         process = subprocess.run(
@@ -2281,13 +2418,13 @@ class PromptOutputTests(unittest.TestCase):
 
     def test_single_file_prompt_contains_selected_path(self):
         output = self.run_prompt('8. Fix Markdown', groups=[['MD | Readme | README.md']])
-        self.assertIn('File: `README.md`', output)
+        self.assertIn('the Markdown file `README.md`', output)
 
     def test_multi_file_one_group_contains_all_selected_paths(self):
         output = self.run_prompt('18. Backup File', groups=[[
             'MD | Readme | README.md', 'PY | Picker UI | picker_ui.py']])
-        self.assertIn('File: `README.md`', output)
-        self.assertIn('File: `picker_ui.py`', output)
+        self.assertIn('the Markdown file `README.md`', output)
+        self.assertIn('the file `picker_ui.py`', output)
 
     def test_clipboard_failure_still_prints_prompt_and_reports_error(self):
         output = self.run_prompt('Create', with_inventory=False,
@@ -2411,7 +2548,8 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                   for item in requests]
         self.assertLess(titles.index('Select target entities:'),
                         titles.index('Describe the task:'))
-        self.assertIn('Editable targets', output)
+        self.assertIn('the directory `bin`', output)
+        self.assertNotIn('Editable targets', output)
         self.assertIn(output.rstrip('\n'), clipboard)
 
     def test_missing_placeholder_appends_input_under_its_label(self):
@@ -2443,8 +2581,10 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             body, 'Runtime notes', targets=True, references=True,
             target_placement='top', source_placement='top')
 
-        self.assertEqual(output.count('Editable targets (process according to the prompt body):'), 1)
-        self.assertEqual(output.count('Read-only references (do not modify):'), 2)
+        self.assertEqual(output.count('the directory `bin`'), 3)
+        self.assertEqual(output.count('Reference only — do not modify'), 2)
+        self.assertNotIn('Source:', output)
+        self.assertNotIn('Project files and Markdown headings', output)
         self.assertIn('Runtime notes', output)
         self.assertNotIn('{{TARGET_REFERENCES}}', output)
         self.assertNotIn('{{SOURCE_REFERENCES}}', output)
@@ -2454,10 +2594,10 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             'Prompt body.', 'Runtime notes', targets=True, references=True,
             target_placement='top', source_placement='bottom')
 
-        self.assertLess(output.index('Editable targets'), output.index('Prompt body.'))
+        self.assertLess(output.index('the directory `bin`'), output.index('Prompt body.'))
         self.assertLess(output.index('Prompt body.'), output.index('## Describe the task'))
         self.assertLess(output.index('## Describe the task'),
-                        output.index('Read-only references'))
+                        output.index('Reference only — do not modify'))
 
     def test_cancelled_runtime_input_skips_confirmation_and_clipboard(self):
         output, requests, clipboard, database_contents, record = self.run_saved_prompt(

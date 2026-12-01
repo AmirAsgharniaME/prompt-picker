@@ -43,6 +43,11 @@ class DynamicProjectScannerTests(unittest.TestCase):
         self.assertIn(("file", "docs/Guide.md"), candidates)
         self.assertIn(("file", "src/main.py"), candidates)
         self.assertIn(("file", "notes.txt"), candidates)
+        file_types = {item.prompt_reference["path"]: item.prompt_reference.get("is_markdown")
+                      for item in items if item.prompt_reference["kind"] == "file"}
+        self.assertTrue(file_types["docs/Guide.md"])
+        self.assertFalse(file_types["src/main.py"])
+        self.assertFalse(file_types["notes.txt"])
         headings = [item.prompt_reference for item in items
                     if item.prompt_reference["kind"] == "heading"]
         self.assertEqual([item["heading"] for item in headings],

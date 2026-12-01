@@ -191,7 +191,12 @@ def scan_project_candidates(selected_root: str | os.PathLike[str]) -> SourceCata
             id=item_id, source_id=source_id, display_label=label,
             origin_path=relative, line=line, locator=locator,
             allowed_roles=SUPPORTED_ROLES,
-            prompt_reference={"kind": kind, **locator},
+            prompt_reference={
+                "kind": kind,
+                **locator,
+                **({"is_markdown": relative.casefold().endswith(".md")}
+                   if kind == "file" else {}),
+            },
         ))
         return item_id
 

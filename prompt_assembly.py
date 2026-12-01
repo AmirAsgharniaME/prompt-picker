@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Shared prompt assembly and sample preview helpers."""
 import base64
+import json
 import re
 import sys
 
@@ -11,10 +12,19 @@ TARGET_REFERENCES_PLACEHOLDER = '{{TARGET_REFERENCES}}'
 SOURCE_REFERENCES_PLACEHOLDER = '{{SOURCE_REFERENCES}}'
 
 SECTION_RANGE_NOTE = (
-    'When Markdown headings are selected, locate each heading in its identified file by '
-    'the heading text, level, and line in the locator above. Inspect or edit only the selected '
-    'range, ending before the next heading of the same or higher level. When parent and nested '
-    'headings overlap, respect the explicit boundaries and process the overlap only once.'
+    'When Markdown sections are selected, locate each section in its identified Markdown file '
+    'by the heading text. Treat selected ranges as exact context boundaries; each ends before the '
+    'next heading of the same or higher level. When parent and nested headings overlap, respect '
+    'the explicit boundaries and process the overlap only once.'
+)
+TARGET_SECTION_RANGE_NOTE = (
+    'For Markdown section targets, edit only the selected ranges, ending before the next heading '
+    'of the same or higher level. Leave unselected sections unchanged, and process any overlap '
+    'between selected ranges once.'
+)
+SOURCE_SECTION_RANGE_NOTE = (
+    'For Markdown section references, inspect only the selected ranges as read-only context; '
+    'do not modify them. Each range ends before the next heading of the same or higher level.'
 )
 
 
@@ -22,6 +32,119 @@ def sanitize_input_label(label):
     """Return a single-line, punctuation-trimmed label suitable for a heading."""
     label = ' '.join((label or DEFAULT_INPUT_PROMPT_LABEL).split()).rstrip(':?').rstrip()
     return label or DEFAULT_INPUT_PROMPT_LABEL.rstrip(':?').rstrip()
+
+
+def _inline_code(value):
+    """Format one candidate value as safe, single-line Markdown inline code."""
+    value = str(value).replace("\\", "\\\\").replace("`", "\\`")
+    value = value.replace("\r", "\\r").replace("\n", "\\n")
+    return f'`{value}`'
+
+
+def _candidate_locator(candidate):
+    """Read structured locator metadata from a scanner item or selection record."""
+    item = candidate.get('item', candidate)
+    if not isinstance(item, dict):
+        return {}
+    locator = item.get('prompt_reference', item.get('locator', item))
+    return locator if isinstance(locator, dict) else {}
+
+
+def _candidate_description(locator):
+    """Return the semantic noun phrase for one structured project candidate."""
+    kind = locator.get('kind')
+    path = locator.get('path', '')
+    if not isinstance(path, str) or not path:
+        return ''
+    quoted_path = _inline_code(path)
+    if kind == 'directory':
+        return f'the directory {quoted_path}'
+    if kind == 'file':
+        # New scanner records carry this explicit type flag. The path suffix
+        # remains a structured fallback for older serialized catalog records.
+        is_markdown = locator.get('is_markdown')
+        if is_markdown is None:
+            is_markdown = path.casefold().endswith('.md')
+        if is_markdown:
+            return f'the Markdown file {quoted_path}'
+        return f'the file {quoted_path}'
+    if kind == 'heading':
+        heading = locator.get('heading', '')
+        if not isinstance(heading, str) or not heading:
+            return ''
+        return (f'the section {_inline_code(heading)} in the Markdown file '
+                f'{quoted_path}')
+    return ''
+
+
+def _join_descriptions(descriptions):
+    if len(descriptions) < 2:
+        return ''.join(descriptions)
+    if len(descriptions) == 2:
+        return ' and '.join(descriptions)
+    return ', '.join(descriptions[:-1]) + ', and ' + descriptions[-1]
+
+
+def format_candidate_context(candidates, role, include_section_guidance=False):
+    """Render selected candidates as concise target or reference context."""
+    if role not in ('target', 'reference'):
+        raise ValueError("role must be 'target' or 'reference'")
+    if not isinstance(candidates, (list, tuple)):
+        return ''
+    selected = []
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        locator = _candidate_locator(candidate)
+        description = _candidate_description(locator)
+        if description:
+            selected.append((candidate, locator, description))
+    descriptions = [description for _candidate, _locator, description in selected]
+    if role == 'target':
+        output = _join_descriptions(descriptions)
+    else:
+        references = []
+        for _candidate, locator, description in selected:
+            kind = locator.get('kind')
+            if kind == 'directory':
+                usage = 'use this directory only as context'
+            elif kind == 'heading':
+                usage = 'use this section as the basis for the requested changes'
+            else:
+                usage = 'use this as the basis for the requested changes'
+            references.append(
+                f'(Reference only — do not modify; {usage}: {description}.)')
+        output = '\n'.join(references)
+
+    if include_section_guidance and any(
+            locator.get('kind') == 'heading' for _candidate, locator, _desc in selected):
+        note = TARGET_SECTION_RANGE_NOTE if role == 'target' else SOURCE_SECTION_RANGE_NOTE
+        output += ('\n\n' if output else '') + note
+    return output
+
+
+def _replace_context_tokens(body, replacements):
+    """Replace exact context tokens and avoid doubling an article before targets."""
+    pattern = re.compile('|'.join(
+        re.escape(token) for token in sorted(replacements, key=len, reverse=True)))
+
+    def replace(match):
+        token = match.group(0)
+        replacement = replacements[token]
+        prefix = body[:match.start()]
+        if (token == TARGET_REFERENCES_PLACEHOLDER and
+                re.search(r'\b(?:the|a|an)\s+$', prefix, re.IGNORECASE) and
+                replacement.startswith('the ')):
+            replacement = replacement[4:]
+        if (token == SOURCE_REFERENCES_PLACEHOLDER and replacement.endswith('.)') and
+                body[match.end():].startswith('.')):
+            replacement = replacement[:-2] + ')'
+        elif (token in (TARGET_REFERENCES_PLACEHOLDER, SOURCE_REFERENCES_PLACEHOLDER) and
+              replacement.endswith('.') and body[match.end():].startswith('.')):
+            replacement = replacement[:-1]
+        return replacement
+
+    return pattern.sub(replace, body)
 
 
 def assemble_prompt(body, context_block='', has_sections=False,
@@ -43,15 +166,10 @@ def assemble_prompt(body, context_block='', has_sections=False,
     if target_references is not None or source_references is not None:
         target = target_references or ''
         source = source_references or ''
-        if (target_has_sections or source_has_sections) and (target or source):
-            # Keep the range guidance with selected context and add it once.
-            # Prefer the source-reference block to preserve the old appended
-            # context order; target context carries it when no source block is
-            # active.
-            if source:
-                source += '\n\n' + SECTION_RANGE_NOTE
-            else:
-                target += '\n\n' + SECTION_RANGE_NOTE
+        if target_has_sections and target:
+            target += '\n\n' + TARGET_SECTION_RANGE_NOTE
+        if source_has_sections and source:
+            source += '\n\n' + SOURCE_SECTION_RANGE_NOTE
 
         input_token = placeholder or DEFAULT_INPUT_PLACEHOLDER
         explicit_target = bool(target and TARGET_REFERENCES_PLACEHOLDER in body)
@@ -68,9 +186,7 @@ def assemble_prompt(body, context_block='', has_sections=False,
         if explicit_input:
             replacements[input_token] = user_input
         if replacements:
-            pattern = re.compile('|'.join(
-                re.escape(token) for token in sorted(replacements, key=len, reverse=True)))
-            result = pattern.sub(lambda match: replacements[match.group(0)], body)
+            result = _replace_context_tokens(body, replacements)
         else:
             result = body
 
@@ -123,18 +239,23 @@ def needs_placeholder_warning(body, requires_user_input, placeholder):
     return bool(requires_user_input and token not in body)
 
 
-def _sample_entities(role):
-    """Return representative dynamic candidates without naming catalog files."""
-    filename = '<sample-target-file.ext>' if role == 'target' else '<sample-reference-file.ext>'
-    directory = '<sample-target-directory/>' if role == 'target' else '<sample-reference-directory/>'
-    markdown = '<sample-target-document.md>' if role == 'target' else '<sample-reference-document.md>'
-    return (
-        f'- File: `{filename}`\n'
-        f'- Directory: `{directory}`\n'
-        '- Heading: `Sample Section`\n'
-        f'  Level: `##`\n  File: `{markdown}`\n  Line: `2`\n'
-        '  Anchor: `sample-section`'
-    )
+def _sample_candidates(role):
+    """Return representative structured candidates for the live prompt preview."""
+    prefix = 'target' if role == 'target' else 'reference'
+    return [
+        {'item': {'prompt_reference': {
+            'kind': 'file', 'path': f'<sample-{prefix}-file.ext>',
+            'is_markdown': False}}},
+        {'item': {'prompt_reference': {
+            'kind': 'directory', 'path': f'<sample-{prefix}-directory>'}}},
+        {'item': {'prompt_reference': {
+            'kind': 'file', 'path': f'<sample-{prefix}-document.md>',
+            'is_markdown': True}}},
+        {'item': {'prompt_reference': {
+            'kind': 'heading', 'path': f'<sample-{prefix}-document.md>',
+            'heading': 'Sample Section', 'level': 2, 'line': 2,
+            'anchor': 'sample-section'}}},
+    ]
 
 
 def sample_assembly(body, context):
@@ -163,14 +284,14 @@ def sample_assembly(body, context):
          f'{"Explicitly placed in body" if body_has_target_token else "fallback applies when token is omitted"}; '
          f'token {TARGET_REFERENCES_PLACEHOLDER!r}; '
          f'if omitted, automatically {"prepended" if target_placement == "top" else "appended"} '
-         f'under “Editable targets” ({"Top (Prepend)" if target_placement == "top" else "Bottom (Append)"}) '
+         f'as target context ({"Top (Prepend)" if target_placement == "top" else "Bottom (Append)"}) '
          'from the active project tree'
          if targets else 'Target references: Inactive'),
         (f'Source references: Active — '
          f'{"Explicitly placed in body" if body_has_source_token else "fallback applies when token is omitted"}; '
          f'token {SOURCE_REFERENCES_PLACEHOLDER!r}; '
          f'if omitted, automatically {"prepended" if source_placement == "top" else "appended"} '
-         f'under “Read-only references” ({"Top (Prepend)" if source_placement == "top" else "Bottom (Append)"}) '
+         f'as reference context ({"Top (Prepend)" if source_placement == "top" else "Bottom (Append)"}) '
          'from the active project tree'
          if references else 'Source references: Inactive'),
     ]
@@ -189,20 +310,15 @@ def sample_assembly(body, context):
         guidance.append('Runtime text: Inactive')
     guidance.append('The sample data below is illustrative; selected items supply the real paths and locators.')
 
-    blocks = []
-    if targets:
-        blocks.append('Editable targets (process according to the prompt body):\n\n' +
-                      _sample_entities('target'))
-    if references:
-        blocks.append('Read-only references (do not modify):\n\n' +
-                      _sample_entities('reference'))
+    target_context = format_candidate_context(_sample_candidates('target'), 'target') if targets else ''
+    source_context = format_candidate_context(_sample_candidates('reference'), 'reference') if references else ''
     assembled = assemble_prompt(
         body, requires_user_input=requires_input, input_label=label,
         placeholder=placeholder,
         user_input='<sample user input text>' if requires_input else '',
         input_placement=placement,
-        target_references=blocks[0] if targets else '',
-        source_references=blocks[-1] if references else '',
+        target_references=target_context,
+        source_references=source_context,
         target_has_sections=targets,
         source_has_sections=references,
         target_placement=target_placement, source_placement=source_placement)
@@ -210,6 +326,16 @@ def sample_assembly(body, context):
 
 
 def _cli():
+    if (len(sys.argv) in (3, 4) and sys.argv[1] == '--format-context' and
+            (len(sys.argv) == 3 or sys.argv[3] == '--include-section-guidance')):
+        try:
+            candidates = json.load(sys.stdin)
+            output = format_candidate_context(
+                candidates, sys.argv[2], include_section_guidance=len(sys.argv) == 4)
+        except (ValueError, TypeError, KeyError):
+            return 2
+        sys.stdout.write(output)
+        return 0
     if sys.argv[1:] == ['--assemble']:
         fields = sys.stdin.buffer.read().split(b'\0')
         if fields and fields[-1] == b'':
