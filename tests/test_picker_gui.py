@@ -262,6 +262,71 @@ class PickerGuiTests(unittest.TestCase):
         self.assertIn('Apply First line\nSecond line.',
                       self.clipboard_log.read_text(encoding='utf-8'))
 
+    def test_git_diff_toggle_in_prompt_editor_is_saved(self):
+        store = self.root / 'config' / 'prompt-picker'
+        store.mkdir(parents=True, exist_ok=True)
+        database = store / 'custom-prompts.tsv'
+        record = self.custom_prompt_record(
+            'gui-git-diff', 'GUI Git Diff', 'Git Diff Prompt',
+            'Review the project changes.')
+        database.write_text(record + '\n', encoding='utf-8')
+
+        self.restart_picker()
+        self.type_text('GUI Git Diff')
+        self.keys('Return')
+        self.wait_menu('MENU 1 GUI Git Diff:', 1)
+        self.type_text('Git Diff Prompt')
+        self.click_prompt_action('Edit')
+        dialog = self.wait_dialog('Edit Prompt: Git Diff Prompt')
+        # The editor starts at Prompt Name; User Input precedes References in
+        # GTK focus order even though its checkbox appears below Git Diff.
+        self.keys('Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'space')
+        self.xdo('mousemove', '--window', dialog, '420', '650')
+        self.xdo('click', '1')
+        self.keys('ctrl+Return')
+        self.wait_menu('MENU 1 GUI Git Diff:', 2)
+
+        fields = database.read_text(encoding='utf-8').strip().split('\t')
+        self.assertEqual(fields[14], 'Yes')
+        self.keys('Escape')
+        self.keys('Escape')
+        output, _ = self.app.communicate(timeout=5)
+        self.assertEqual(output, '')
+
+    def test_empty_git_diff_cancel_uses_native_confirmation_and_returns_to_category(self):
+        project = self.root / 'alpha'
+        subprocess.run(['git', 'init', '-q'], cwd=project, check=True)
+        subprocess.run(['git', 'config', 'user.email', 'picker-tests@example.invalid'],
+                       cwd=project, check=True)
+        subprocess.run(['git', 'config', 'user.name', 'Prompt Picker Tests'],
+                       cwd=project, check=True)
+        subprocess.run(['git', 'add', 'FILEPATH.md'], cwd=project, check=True)
+        subprocess.run(['git', 'commit', '-qm', 'initial'], cwd=project, check=True)
+        store = self.root / 'config' / 'prompt-picker'
+        store.mkdir(parents=True, exist_ok=True)
+        encode = lambda value: base64.b64encode(value.encode()).decode()
+        record = self.custom_prompt_record(
+            'gui-empty-diff', 'GUI Git Diff', 'Git Diff Prompt',
+            'Review the project changes.') + '\tNo\t' + encode('Enter your input:') + \
+            '\t' + encode('{{USER_INPUT}}') + '\tbottom\tbottom\tbottom\tYes'
+        (store / 'custom-prompts.tsv').write_text(record + '\n', encoding='utf-8')
+
+        self.restart_picker()
+        self.type_text('GUI Git Diff')
+        self.keys('Return')
+        self.wait_menu('MENU 1 GUI Git Diff:', 1)
+        self.type_text('Git Diff Prompt')
+        self.keys('Return')
+        dialog = self.wait_dialog('No current git diff:')
+        self.keys('Escape')
+        self.wait_menu('MENU 2 GUI Git Diff:', 1)
+        self.assertIsNone(self.app.poll(), 'cancel must return to the category menu')
+        self.assertFalse(self.clipboard_log.exists())
+        self.keys('Escape')
+        self.keys('Escape')
+        output, _ = self.app.communicate(timeout=5)
+        self.assertEqual(output, '')
+
     def test_git_prompt_is_nested_under_prompts_and_generates(self):
         self.type_text('1. Git')
         self.keys('Return')
@@ -490,6 +555,48 @@ class PickerGuiTests(unittest.TestCase):
         category_order = [row[2] for row in ordering
                           if base64.b64decode(row[0]).decode() == 'GUI Create Category']
         self.assertEqual(category_order, ['gui-create-seed', created[0]])
+
+    def test_add_prompt_with_only_git_diff_saves_and_runs_after_reopening_category(self):
+        project = self.root / 'alpha'
+        subprocess.run(['git', 'init', '-q'], cwd=project, check=True)
+        subprocess.run(['git', 'config', 'user.email', 'picker-tests@example.invalid'],
+                       cwd=project, check=True)
+        subprocess.run(['git', 'config', 'user.name', 'Prompt Picker Tests'],
+                       cwd=project, check=True)
+        subprocess.run(['git', 'add', 'FILEPATH.md'], cwd=project, check=True)
+        subprocess.run(['git', 'commit', '-qm', 'initial'], cwd=project, check=True)
+        with (project / 'FILEPATH.md').open('a') as tracked:
+            tracked.write('Changed for diff test\n')
+
+        self.type_text('1. Git')
+        self.click_prompt_action('Add Prompt')
+        dialog = self.wait_dialog('Add Prompt: Git')
+        self.type_text('GUI Created Diff')
+        self.xdo('mousemove', '--window', dialog, '577', '156')
+        self.xdo('click', '1')
+        self.xdo('mousemove', '--window', dialog, '420', '650')
+        self.xdo('click', '1')
+        self.type_text('Review the working tree.')
+        self.xdo('mousemove', '--window', dialog, '1125', '870')
+        self.xdo('click', '1')
+        self.wait_menu('MENU 0 Prompts:', 2)
+
+        database = self.root / 'config' / 'prompt-picker' / 'custom-prompts.tsv'
+        fields = database.read_text().strip().split('\t')
+        self.assertEqual(fields[3:7], ['No', '-', 'No', '-'])
+        self.assertEqual(fields[14], 'Yes')
+        self.assertEqual(base64.b64decode(fields[7]).decode(), 'Review the working tree.')
+        self.type_text('1. Git')
+        self.keys('Return')
+        self.wait_menu('MENU 1 1. Git:', 1)
+        self.type_text('GUI Created Diff')
+        self.keys('Return')
+        self.wait_menu('Prompt action:', 1)
+        self.keys('Return')
+        output, _ = self.app.communicate(timeout=8)
+        self.assertIn('+Changed for diff test', output)
+        self.assertIn('Review the working tree.', output)
+        self.assertIn('+Changed for diff test', self.clipboard_log.read_text())
 
     def test_add_category_creates_empty_category_at_selected_position(self):
         store = self.root / 'config' / 'prompt-picker'

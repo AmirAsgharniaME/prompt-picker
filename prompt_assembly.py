@@ -3,6 +3,7 @@
 import base64
 import json
 import re
+import subprocess
 import sys
 
 
@@ -10,6 +11,108 @@ DEFAULT_INPUT_PROMPT_LABEL = 'Enter your input:'
 DEFAULT_INPUT_PLACEHOLDER = '{{USER_INPUT}}'
 TARGET_ITEMS_PLACEHOLDER = '{{TARGET_ITEMS}}'
 REFERENCE_ITEMS_PLACEHOLDER = '{{REFERENCE_ITEMS}}'
+GIT_DIFF_PLACEHOLDER = '{{GIT_DIFF}}'
+GIT_DIFF_MAX_BYTES = 256 * 1024
+GIT_DIFF_TRUNCATION_NOTICE = (
+    '\n\n[Git diff truncated after 256 KiB to keep the generated prompt manageable.]')
+
+
+class GitDiffError(RuntimeError):
+    """Raised when the active project root cannot provide a Git diff."""
+
+
+def _capture_git_output(project_root, arguments, max_bytes=GIT_DIFF_MAX_BYTES):
+    """Run Git in the project root and capture a bounded UTF-8 diff payload."""
+    try:
+        process = subprocess.Popen(
+            ['git', *arguments], cwd=project_root, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE)
+    except (OSError, TypeError) as error:
+        raise GitDiffError(f'Could not start git in the project root: {error}.') from error
+
+    chunks = []
+    output_size = 0
+    while output_size <= max_bytes:
+        chunk = process.stdout.read(min(65536, max_bytes + 1 - output_size))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        output_size += len(chunk)
+    output = b''.join(chunks)
+    truncated = output_size > max_bytes
+    if truncated:
+        process.terminate()
+        try:
+            process.wait(timeout=0.25)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        process.communicate()
+        output = output[:max_bytes]
+    else:
+        rest, error_output = process.communicate()
+        output += rest
+        if len(output) > max_bytes:
+            truncated = True
+            output = output[:max_bytes]
+        if process.returncode:
+            detail = error_output.decode('utf-8', errors='replace').strip()
+            raise GitDiffError(detail or 'Git could not capture the project diff.')
+
+    text = output.decode('utf-8', errors='replace')
+    if truncated:
+        # Decode only complete UTF-8 sequences at the boundary. Git output is
+        # usually UTF-8; replacement still keeps unusual path bytes safe.
+        text = output.decode('utf-8', errors='ignore')
+        notice = GIT_DIFF_TRUNCATION_NOTICE
+        while len(text.encode('utf-8')) + len(notice.encode('utf-8')) > max_bytes:
+            text = text[:-1]
+        text += notice
+    return text
+
+
+def capture_git_diff(project_root, max_bytes=GIT_DIFF_MAX_BYTES):
+    """Capture tracked staged and unstaged changes against HEAD."""
+    try:
+        subprocess.run(
+            ['git', 'rev-parse', '--show-toplevel'], cwd=project_root,
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    except (OSError, TypeError, subprocess.CalledProcessError) as error:
+        raise GitDiffError(
+            'The selected project root is not inside a Git repository, or Git could not '
+            'resolve it.') from error
+    try:
+        subprocess.run(
+            ['git', 'rev-parse', '--verify', 'HEAD'], cwd=project_root,
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, TypeError, subprocess.CalledProcessError) as error:
+        raise GitDiffError(
+            'This Git repository has no commits yet, so there is no git diff to capture.') from error
+    return _capture_git_output(project_root, ['diff', 'HEAD'], max_bytes)
+
+
+def capture_last_commit_diff(project_root, max_bytes=GIT_DIFF_MAX_BYTES):
+    """Capture the latest commit, including when it is the repository root commit."""
+    try:
+        subprocess.run(
+            ['git', 'rev-parse', '--show-toplevel'], cwd=project_root,
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            ['git', 'rev-parse', '--verify', 'HEAD'], cwd=project_root,
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, TypeError, subprocess.CalledProcessError) as error:
+        raise GitDiffError(
+            'This Git repository has no commits yet; there is no last commit diff to include.') from error
+    return _capture_git_output(project_root, ['show', '--format=', '--patch', 'HEAD'], max_bytes)
+
+
+def format_git_diff(diff):
+    """Wrap Git's patch in a Markdown section and a fence that cannot collide."""
+    if not diff:
+        return ''
+    longest = max((len(run) for run in re.findall(r'`+', diff)), default=0)
+    fence = '`' * max(3, longest + 1)
+    return f'## Git Diff\n{fence}diff\n{diff.rstrip()}\n{fence}'
 
 SECTION_RANGE_NOTE = (
     'When Markdown sections are selected, locate each section in its identified Markdown file '
@@ -162,7 +265,8 @@ def assemble_prompt(body, context_block='', has_sections=False,
                     source_references=None, target_has_sections=False,
                     source_has_sections=False, target_placement='top',
                     source_placement='top', reference_items=None,
-                    reference_has_sections=None, reference_placement=None):
+                    reference_has_sections=None, reference_placement=None,
+                    git_diff=''):
     """Assemble prompt text using shared placeholder and fallback rules.
 
     When target and reference blocks are supplied separately, top
@@ -198,6 +302,9 @@ def assemble_prompt(body, context_block='', has_sections=False,
             replacements[REFERENCE_ITEMS_PLACEHOLDER] = reference
         if explicit_input:
             replacements[input_token] = user_input
+        explicit_git_diff = bool(git_diff and GIT_DIFF_PLACEHOLDER in body)
+        if explicit_git_diff:
+            replacements[GIT_DIFF_PLACEHOLDER] = format_git_diff(git_diff)
         if replacements:
             result = _replace_context_tokens(body, replacements)
         else:
@@ -221,6 +328,9 @@ def assemble_prompt(body, context_block='', has_sections=False,
                 # precedes the target and reference context at the bottom.
                 bottom_sections.insert(0, input_section)
 
+        if git_diff and not explicit_git_diff:
+            bottom_sections.append(format_git_diff(git_diff))
+
         return '\n\n'.join(section for section in
                             top_sections + ([result] if result else []) + bottom_sections
                             if section)
@@ -238,11 +348,17 @@ def assemble_prompt(body, context_block='', has_sections=False,
             else:
                 result += f'\n\n{input_section}'
 
+    explicit_git_diff = bool(git_diff and GIT_DIFF_PLACEHOLDER in result)
+    if explicit_git_diff:
+        result = result.replace(GIT_DIFF_PLACEHOLDER, format_git_diff(git_diff))
+
     context = context_block
     if has_sections:
         context += ('\n\n' if context else '') + SECTION_RANGE_NOTE
     if context:
         result += '\n\n' + context
+    if git_diff and not explicit_git_diff:
+        result += ('\n\n' if result else '') + format_git_diff(git_diff)
     return result
 
 
@@ -292,6 +408,8 @@ def sample_assembly(body, context):
     body_has_target_token = TARGET_ITEMS_PLACEHOLDER in body
     body_has_reference_token = REFERENCE_ITEMS_PLACEHOLDER in body
     body_has_input_token = bool(placeholder and placeholder in body)
+    git_diff_enabled = context.get('git_diff') == 'Yes'
+    body_has_git_diff_token = GIT_DIFF_PLACEHOLDER in body
 
     guidance = [
         (f'Target: Active — '
@@ -323,6 +441,10 @@ def sample_assembly(body, context):
         )
     else:
         guidance.append('User Input: Inactive')
+    guidance.append(
+        (f'Git Diff: Active — token {GIT_DIFF_PLACEHOLDER!r}; '
+         f'{"Explicitly placed in body" if body_has_git_diff_token else "appended at the bottom (Bottom / Append)"}.')
+        if git_diff_enabled else 'Git Diff: Inactive')
     guidance.append('The sample data below is illustrative; selected items supply the real paths and locators.')
 
     target_context = format_candidate_context(_sample_candidates('target'), 'target') if targets else ''
@@ -338,11 +460,24 @@ def sample_assembly(body, context):
         target_has_sections=targets,
         reference_has_sections=references,
         target_placement=target_placement,
-        reference_placement=reference_placement)
+        reference_placement=reference_placement,
+        git_diff=('diff --git a/sample.txt b/sample.txt\n'
+                  '--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-old\n+new'
+                  if git_diff_enabled else ''))
     return '\n'.join(guidance), assembled
 
 
 def _cli():
+    if len(sys.argv) == 3 and sys.argv[1] in ('--git-diff', '--last-commit-diff'):
+        capture = (capture_git_diff if sys.argv[1] == '--git-diff'
+                   else capture_last_commit_diff)
+        try:
+            output = capture(sys.argv[2])
+        except GitDiffError as error:
+            print(str(error), file=sys.stderr)
+            return 1
+        sys.stdout.write(base64.b64encode(output.encode('utf-8')).decode('ascii'))
+        return 0
     if (len(sys.argv) in (3, 4) and sys.argv[1] == '--format-context' and
             (len(sys.argv) == 3 or sys.argv[3] == '--include-section-guidance')):
         try:
@@ -357,12 +492,13 @@ def _cli():
         fields = sys.stdin.buffer.read().split(b'\0')
         if fields and fields[-1] == b'':
             fields.pop()
-        if len(fields) not in (7, 8, 12):
+        if len(fields) not in (7, 8, 12, 13):
             return 2
-        if len(fields) == 12:
+        if len(fields) in (12, 13):
             (body, target, reference, target_sections, reference_sections, requires,
              label, token, user_input, input_placement, target_placement,
-             reference_placement) = [field.decode('utf-8') for field in fields]
+             reference_placement) = [field.decode('utf-8') for field in fields[:12]]
+            git_diff = fields[12].decode('utf-8') if len(fields) == 13 else ''
             output = assemble_prompt(
                 body, requires_user_input=requires == 'Yes', input_label=label,
                 placeholder=token, user_input=user_input,
@@ -371,7 +507,7 @@ def _cli():
                 target_has_sections=target_sections == 'Yes',
                 reference_has_sections=reference_sections == 'Yes',
                 target_placement=target_placement,
-                reference_placement=reference_placement)
+                reference_placement=reference_placement, git_diff=git_diff)
             sys.stdout.write(base64.b64encode(output.encode('utf-8')).decode('ascii'))
             return 0
         body, block, has_sections, requires, label, token, user_input = [

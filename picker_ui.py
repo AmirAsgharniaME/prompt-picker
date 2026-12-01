@@ -101,7 +101,7 @@ def menu_stream_client():
 
 def append_prompt_edit_record_fields(values):
     """Decode a packed set of raw edit records from the Bash worker."""
-    if len(values) not in (19, 25, 27, 31):
+    if len(values) not in (19, 25, 27, 31, 33):
         return None
     try:
         row, kind, prompt_id, category, name = values[:5]
@@ -118,8 +118,17 @@ def append_prompt_edit_record_fields(values):
             'default_references': values[15],
             'default_reference_source': values[16],
             'default_body': values[17], 'position': int(values[18]),
+            'git_diff': 'No', 'default_git_diff': 'No',
         }
-        if len(values) == 27:
+        if len(values) == 33:
+            (record['requires_user_input'], record['input_prompt_label'],
+             record['input_placeholder'], record['default_requires_user_input'],
+             record['default_input_prompt_label'], record['default_input_placeholder'],
+             record['input_placement'], record['default_input_placement'],
+             record['target_placement'], record['default_target_placement'],
+             record['reference_placement'], record['default_reference_placement'],
+             record['git_diff'], record['default_git_diff']) = values[19:33]
+        elif len(values) == 27:
             (record['requires_user_input'], record['input_prompt_label'],
              record['input_placeholder'], record['default_requires_user_input'],
              record['default_input_prompt_label'], record['default_input_placeholder'],
@@ -157,7 +166,9 @@ def append_prompt_edit_record_fields(values):
                 record['target_placement'] not in ('bottom', 'top') or
                 record['default_target_placement'] not in ('bottom', 'top') or
                 record['reference_placement'] not in ('bottom', 'top') or
-                record['default_reference_placement'] not in ('bottom', 'top')):
+                record['default_reference_placement'] not in ('bottom', 'top') or
+                record.get('git_diff', 'No') not in ('Yes', 'No') or
+                record.get('default_git_diff', 'No') not in ('Yes', 'No')):
             return None
         # The shell's packed prompt rows still store this field under the
         # legacy source_placement name; keep a decoded alias for older callers.
@@ -171,7 +182,7 @@ def append_prompt_edit_record_fields(values):
 def decode_prompt_edit_records(records_text):
     """Decode packed edit rows, retaining support for the original row format."""
     version = records_text[:3]
-    if version not in ('v1:', 'v2:', 'v3:', 'v4:'):
+    if version not in ('v1:', 'v2:', 'v3:', 'v4:', 'v5:'):
         return [record for record in
                 (decode_prompt_edit_record(line) for line in records_text.splitlines())
                 if record]
@@ -182,7 +193,7 @@ def decode_prompt_edit_records(records_text):
         return []
     if fields and fields[-1] == '':
         fields.pop()
-    width = {'v1:': 19, 'v2:': 25, 'v3:': 27, 'v4:': 31}[version]
+    width = {'v1:': 19, 'v2:': 25, 'v3:': 27, 'v4:': 31, 'v5:': 33}[version]
     if not fields or len(fields) % width:
         return []
     records = []
@@ -411,7 +422,7 @@ def menu_row_value(items, row_index, by_index=False, multi=False):
 def decode_prompt_edit_record(record):
     """Decode one shell-provided prompt descriptor for the Edit dialog."""
     fields = record.split('\t')
-    if len(fields) not in (18, 19, 25, 27, 31):
+    if len(fields) not in (18, 19, 25, 27, 31, 33):
         return None
 
     def decoded(value):
@@ -432,8 +443,18 @@ def decode_prompt_edit_record(record):
             'default_references': fields[15], 'default_reference_source': fields[16],
             'default_body': decoded(fields[17]),
             'position': int(fields[18]) if len(fields) >= 19 else 1,
+            'git_diff': 'No', 'default_git_diff': 'No',
         }
-        if len(fields) == 31:
+        if len(fields) == 33:
+            (decoded_record['requires_user_input'], decoded_record['input_prompt_label'],
+             decoded_record['input_placeholder'], decoded_record['default_requires_user_input'],
+             decoded_record['default_input_prompt_label'],
+             decoded_record['default_input_placeholder'], decoded_record['input_placement'],
+             decoded_record['default_input_placement'], decoded_record['target_placement'],
+             decoded_record['default_target_placement'], decoded_record['reference_placement'],
+             decoded_record['default_reference_placement'], decoded_record['git_diff'],
+             decoded_record['default_git_diff']) = fields[19:33]
+        elif len(fields) == 31:
             (decoded_record['requires_user_input'], decoded_record['input_prompt_label'],
              decoded_record['input_placeholder'], decoded_record['default_requires_user_input'],
              decoded_record['default_input_prompt_label'],
@@ -474,7 +495,9 @@ def decode_prompt_edit_record(record):
                 decoded_record['target_placement'] not in ('bottom', 'top') or
                 decoded_record['default_target_placement'] not in ('bottom', 'top') or
                 decoded_record['reference_placement'] not in ('bottom', 'top') or
-                decoded_record['default_reference_placement'] not in ('bottom', 'top')):
+                decoded_record['default_reference_placement'] not in ('bottom', 'top') or
+                decoded_record['git_diff'] not in ('Yes', 'No') or
+                decoded_record['default_git_diff'] not in ('Yes', 'No')):
             return None
         decoded_record['source_placement'] = decoded_record['reference_placement']
         decoded_record['default_source_placement'] = decoded_record['default_reference_placement']
@@ -610,15 +633,42 @@ def category_add_action_payload(name, mode, position):
 
 def prompt_creation_action_payload(fields):
     """Encode the existing prompt editor values for a new custom prompt."""
-    category, name, targets, target_source, references, reference_source, body, mode, position, requires_input, input_label, input_placeholder, input_placement, target_placement, reference_placement = fields
+    (category, name, targets, target_source, references, reference_source, body,
+     mode, position, requires_input, input_label, input_placeholder, input_placement,
+     target_placement, reference_placement) = fields[:15]
+    git_diff = fields[15] if len(fields) > 15 else 'No'
     encoded = (base64.b64encode(category.encode()).decode('ascii'),
                base64.b64encode(name.encode()).decode('ascii'), targets, target_source,
                references, reference_source,
                base64.b64encode(body.encode()).decode('ascii') or '-', mode, str(position),
                requires_input, base64.b64encode(input_label.encode()).decode('ascii'),
                base64.b64encode(input_placeholder.encode()).decode('ascii'),
-               input_placement, target_placement, reference_placement)
+               input_placement, target_placement, reference_placement, git_diff)
     return '\x1cCREATE_PROMPT\x1c' + '\t'.join(encoded)
+
+
+def confirmation_request(arguments):
+    """Return the GTK confirmation title and message for a worker request."""
+    if '-confirm-message' not in arguments:
+        return None
+    index = arguments.index('-confirm-message') + 1
+    if index >= len(arguments) or not arguments[index]:
+        return None
+    title_index = arguments.index('-p') + 1 if '-p' in arguments else -1
+    title = arguments[title_index] if 0 <= title_index < len(arguments) else 'Confirm'
+    return title, arguments[index]
+
+
+def error_message_request(arguments):
+    """Return a worker error title and message for a native GTK dialog."""
+    if '-error-message' not in arguments:
+        return None
+    index = arguments.index('-error-message') + 1
+    if index >= len(arguments) or not arguments[index]:
+        return None
+    title_index = arguments.index('-p') + 1 if '-p' in arguments else -1
+    title = arguments[title_index] if 0 <= title_index < len(arguments) else 'Error'
+    return title, arguments[index]
 
 
 def attach_category_order_controls(grid, Gtk, position, count, adding=False):
@@ -643,8 +693,11 @@ def attach_category_order_controls(grid, Gtk, position, count, adding=False):
 
 
 def prompt_display_label(position, record):
-    """Show the current list position separately from the saved prompt name."""
-    return f'{position}. {clean_legacy_prompt_name(record["name"])}'
+    """Show prompt order and enabled Git Diff state beside the saved name."""
+    label = f'{position}. {clean_legacy_prompt_name(record["name"])}'
+    if record.get('git_diff', 'No') == 'Yes':
+        label += ' [Git Diff]'
+    return label
 
 
 def prompt_delete_confirmation(record):
@@ -1086,9 +1139,42 @@ def run_window(script):
             warning.destroy()
             return response == Gtk.ResponseType.OK
 
+        def show_worker_confirmation(self, conn, title, message):
+            """Answer a worker confirmation without adding it to menu history."""
+            dialog = Gtk.MessageDialog(
+                transient_for=self, flags=Gtk.DialogFlags.MODAL,
+                message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.NONE,
+                text=message)
+            dialog.set_title(title)
+            dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
+            dialog.add_button('OK', Gtk.ResponseType.OK)
+            dialog.set_default_response(Gtk.ResponseType.CANCEL)
+            response = dialog.run()
+            dialog.destroy()
+            self.reply(conn, 'OK' if response == Gtk.ResponseType.OK else 'Cancel')
+
+        def show_worker_error(self, conn, title, message):
+            """Show a worker error without adding it to menu history."""
+            dialog = Gtk.MessageDialog(
+                transient_for=self, flags=Gtk.DialogFlags.MODAL,
+                message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.OK,
+                text=message)
+            dialog.set_title(title)
+            dialog.run()
+            dialog.destroy()
+            self.reply(conn, '')
+
         def receive_menu(self, conn, request):
             if self.closing or request['generation'] != str(self.generation):
                 conn.close()
+                return False
+            confirmation = confirmation_request(request['arguments'])
+            if confirmation:
+                self.show_worker_confirmation(conn, *confirmation)
+                return False
+            error_message = error_message_request(request['arguments'])
+            if error_message:
+                self.show_worker_error(conn, *error_message)
                 return False
             if self.repeat_rewind:
                 index = max(0, self.requests - self.repeat_rewind)
@@ -1611,7 +1697,7 @@ def run_window(script):
                 'input_prompt_label': DEFAULT_INPUT_PROMPT_LABEL,
                 'input_placeholder': DEFAULT_INPUT_PLACEHOLDER,
                 'input_placement': 'top', 'target_placement': 'top',
-                'reference_placement': 'top',
+                'reference_placement': 'top', 'git_diff': 'No',
                 'default_category': category, 'default_name': '',
                 'default_targets': 'No', 'default_target_source': '-',
                 'default_references': 'No', 'default_reference_source': '-',
@@ -1620,6 +1706,7 @@ def run_window(script):
                 'default_input_placeholder': DEFAULT_INPUT_PLACEHOLDER,
                 'default_input_placement': 'top',
                 'default_target_placement': 'top', 'default_reference_placement': 'top',
+                'default_git_diff': 'No',
             }
             self.prompt_editor_dialog(record, create=True)
 
@@ -1671,6 +1758,11 @@ def run_window(script):
             references_check.set_active(record['references'] == 'Yes')
             grid.attach(Gtk.Label(label='References:', xalign=0), 0, 4, 1, 1)
             grid.attach(references_check, 1, 4, 1, 1)
+
+            git_diff_check = Gtk.CheckButton(label='Include current project git diff?')
+            git_diff_check.set_active(record.get('git_diff', 'No') == 'Yes')
+            grid.attach(Gtk.Label(label='Git Diff:', xalign=0), 0, 5, 1, 1)
+            grid.attach(git_diff_check, 1, 5, 1, 1)
 
             input_required = Gtk.CheckButton(label='Requires custom text input at runtime?')
             input_required.set_active(record['requires_user_input'] == 'Yes')
@@ -1772,6 +1864,7 @@ def run_window(script):
                     'requires_user_input': 'Yes' if input_required.get_active() else 'No',
                     'input_prompt_label': input_label_entry.get_text(),
                     'input_placeholder': input_placeholder_entry.get_text(),
+                    'git_diff': 'Yes' if git_diff_check.get_active() else 'No',
                 }
                 body_buffer = body_view.get_buffer()
                 body_text = body_buffer.get_text(
@@ -1803,7 +1896,7 @@ def run_window(script):
 
             body_view.connect('key-press-event', confirm_edit_on_ctrl_enter)
             preview_view.connect('key-press-event', confirm_edit_on_ctrl_enter)
-            for widget in (targets_check, references_check,
+            for widget in (targets_check, references_check, git_diff_check,
                            input_required, input_label_entry, input_placeholder_entry):
                 widget.connect('changed' if isinstance(widget, (Gtk.ComboBox, Gtk.Entry))
                                else 'toggled', refresh_edit_preview)
@@ -1834,6 +1927,7 @@ def run_window(script):
                         if record.get('default_target_placement', 'bottom') in placement_options
                         else 'bottom'))
                     references_check.set_active(record['default_references'] == 'Yes')
+                    git_diff_check.set_active(record.get('default_git_diff', 'No') == 'Yes')
                     reference_selector = placement_controls['reference_placement'][0]
                     reference_selector.set_active(placement_options.index(
                         record.get('default_reference_placement', 'bottom')
@@ -1886,6 +1980,7 @@ def run_window(script):
                                     targets_check.get_active() == (record['default_targets'] == 'Yes') and
                                     placement_options[target_placement.get_active()] == record.get('default_target_placement', 'bottom') and
                                     references_check.get_active() == (record['default_references'] == 'Yes') and
+                                    git_diff_check.get_active() == (record.get('default_git_diff', 'No') == 'Yes') and
                                     placement_options[reference_placement.get_active()] == record.get('default_reference_placement', 'bottom') and
                                     input_required.get_active() == (record['default_requires_user_input'] == 'Yes') and
                                     input_label_value == record['default_input_prompt_label'] and
@@ -1910,6 +2005,7 @@ def run_window(script):
                           if target_placement.get_active() >= 0 else 'bottom',
                           placement_options[reference_placement.get_active()]
                           if reference_placement.get_active() >= 0 else 'bottom']
+                fields.append('Yes' if git_diff_check.get_active() else 'No')
                 if create:
                     value = prompt_creation_action_payload([
                         category_value, name_value,
@@ -1926,6 +2022,7 @@ def run_window(script):
                         if target_placement.get_active() >= 0 else 'top',
                         placement_options[reference_placement.get_active()]
                         if reference_placement.get_active() >= 0 else 'top',
+                        'Yes' if git_diff_check.get_active() else 'No',
                     ])
                     self.repeat_rewind = 1
                 else:

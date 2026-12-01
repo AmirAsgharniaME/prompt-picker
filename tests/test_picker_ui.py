@@ -67,6 +67,73 @@ class PromptDeletePayloadTests(unittest.TestCase):
         self.assertEqual(button, 'Delete')
 
 
+class GitDiffUITests(unittest.TestCase):
+    def test_v5_edit_records_round_trip_git_diff_flags(self):
+        fields = [
+            '0', 'custom', 'stable-id', 'Review', 'Prompt Name',
+            'No', '-', 'No', '-', 'Review {{GIT_DIFF}}', 'No',
+            'Review', 'Prompt Name', 'No', '-', 'No', '-', 'Review {{GIT_DIFF}}', '1',
+            'No', 'Enter your input:', '{{USER_INPUT}}',
+            'No', 'Enter your input:', '{{USER_INPUT}}',
+            'bottom', 'bottom', 'bottom', 'bottom', 'bottom', 'bottom',
+            'Yes', 'No',
+        ]
+        payload = base64.b64encode(('\0'.join(fields) + '\0').encode()).decode()
+
+        record, = picker.decode_prompt_edit_records('v5:' + payload)
+
+        self.assertEqual(record['git_diff'], 'Yes')
+        self.assertEqual(record['default_git_diff'], 'No')
+
+    def test_legacy_edit_record_defaults_git_diff_off(self):
+        fields = [
+            '0', 'custom', 'stable-id', 'Review', 'Prompt Name',
+            'No', '-', 'No', '-', 'Review', 'No',
+            'Review', 'Prompt Name', 'No', '-', 'No', '-', 'Review', '1',
+            'No', 'Enter your input:', '{{USER_INPUT}}',
+            'No', 'Enter your input:', '{{USER_INPUT}}',
+            'bottom', 'bottom', 'bottom', 'bottom', 'bottom', 'bottom',
+        ]
+        payload = base64.b64encode(('\0'.join(fields) + '\0').encode()).decode()
+
+        record, = picker.decode_prompt_edit_records('v4:' + payload)
+
+        self.assertEqual(record['git_diff'], 'No')
+        self.assertEqual(record['default_git_diff'], 'No')
+
+    def test_git_diff_confirmation_request_carries_clear_message_and_title(self):
+        message = ('All changes are already committed and there is no current git diff. '
+                   'Include the git diff of the last commit instead?')
+        self.assertEqual(picker.confirmation_request([
+            '-dmenu', '-p', 'No current git diff:', '-confirm-message', message,
+        ]), ('No current git diff:', message))
+        self.assertIsNone(picker.confirmation_request(['-dmenu', '-p', 'Ordinary menu:']))
+
+    def test_worker_error_request_carries_clear_message_and_title(self):
+        message = 'The selected category no longer exists.'
+        self.assertEqual(picker.error_message_request([
+            '-dmenu', '-p', 'Prompt Not Saved:', '-error-message', message,
+        ]), ('Prompt Not Saved:', message))
+        self.assertIsNone(picker.error_message_request(['-dmenu', '-p', 'Ordinary menu:']))
+
+    def test_prompt_creation_payload_persists_git_diff_toggle(self):
+        payload = picker.prompt_creation_action_payload([
+            'Review', 'Git Aware', 'No', '-', 'No', '-', 'Review {{GIT_DIFF}}',
+            'Last', 1, 'No', 'Enter your input:', '{{USER_INPUT}}',
+            'top', 'top', 'top', 'Yes',
+        ])
+
+        fields = payload.split('\x1cCREATE_PROMPT\x1c', 1)[1].split('\t')
+        self.assertEqual(fields[-1], 'Yes')
+
+    def test_prompt_list_marks_saved_git_diff_state(self):
+        enabled = {'name': 'Git Review', 'git_diff': 'Yes'}
+        disabled = {'name': 'Plain Review', 'git_diff': 'No'}
+
+        self.assertEqual(picker.prompt_display_label(2, enabled), '2. Git Review [Git Diff]')
+        self.assertEqual(picker.prompt_display_label(3, disabled), '3. Plain Review')
+
+
 class PromptAssemblyTests(unittest.TestCase):
     def test_shared_assembly_replaces_all_tokens_then_appends_target_context(self):
         body = 'Review {{TASK}} and {{TASK}}.'
@@ -187,6 +254,39 @@ class PromptAssemblyTests(unittest.TestCase):
         self.assertEqual(prompt_assembly.assemble_prompt(body), body)
         _guidance, preview = prompt_assembly.sample_assembly(body, {})
         self.assertEqual(preview, body)
+
+    def test_git_diff_marker_substitutes_inline_without_appending_a_second_block(self):
+        diff = 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n-old\n+new'
+        result = prompt_assembly.assemble_prompt(
+            'Review this patch: {{GIT_DIFF}}', git_diff=diff)
+
+        self.assertIn('Review this patch: ## Git Diff', result)
+        self.assertIn('+new', result)
+        self.assertEqual(result.count('## Git Diff'), 1)
+        self.assertNotIn('{{GIT_DIFF}}', result)
+
+    def test_git_diff_without_marker_appends_after_other_bottom_context(self):
+        diff = 'diff --git a/a.txt b/a.txt\n+new'
+        result = prompt_assembly.assemble_prompt(
+            'Review this patch.', requires_user_input=True,
+            input_label='Task:', placeholder='{{TASK}}', user_input='Check carefully',
+            input_placement='bottom', target_references='the file `a.txt`',
+            target_placement='bottom', git_diff=diff)
+
+        self.assertLess(result.index('Review this patch.'), result.index('## User Input'))
+        self.assertLess(result.index('the file `a.txt`'), result.index('## Git Diff'))
+        self.assertTrue(result.endswith('+new\n```'))
+
+    def test_git_diff_editor_preview_shows_inline_and_bottom_default_guidance(self):
+        guidance, appended = prompt_assembly.sample_assembly(
+            'Review the change.', {'git_diff': 'Yes'})
+        self.assertIn('Bottom / Append', guidance)
+        self.assertIn('## Git Diff', appended)
+
+        guidance, inline = prompt_assembly.sample_assembly(
+            'Review {{GIT_DIFF}}', {'git_diff': 'Yes'})
+        self.assertIn('Explicitly placed in body', guidance)
+        self.assertEqual(inline.count('## Git Diff'), 1)
 
     def test_target_items_reference_items_and_user_input_are_distinct_in_final_prompt(self):
         target = prompt_assembly.format_candidate_context([
@@ -337,6 +437,76 @@ class PromptAssemblyTests(unittest.TestCase):
             'Body', requires_user_input=True, user_input='Input',
             target_references='Targets', source_references='Sources'),
             'Targets\n\nSources\n\n## User Input — Enter your input\nInput\n\nBody')
+
+
+class GitDiffCaptureTests(unittest.TestCase):
+    @staticmethod
+    def git(root, *arguments):
+        return subprocess.run(
+            ['git', *arguments], cwd=root, check=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout
+
+    def initialize_repository(self, root, commit=True):
+        root.mkdir(parents=True)
+        self.git(root, 'init', '-q')
+        self.git(root, 'config', 'user.email', 'picker-tests@example.invalid')
+        self.git(root, 'config', 'user.name', 'Prompt Picker Tests')
+        if commit:
+            (root / 'unstaged.txt').write_text('before\n')
+            (root / 'staged.txt').write_text('before\n')
+            self.git(root, 'add', 'unstaged.txt', 'staged.txt')
+            self.git(root, 'commit', '-qm', 'initial')
+
+    def test_project_diff_includes_staged_and_unstaged_changes(self):
+        with tempfile.TemporaryDirectory(prefix='picker-git-diff-') as directory:
+            root = Path(directory) / 'project'
+            self.initialize_repository(root)
+            (root / 'unstaged.txt').write_text('before\nunstaged change\n')
+            (root / 'staged.txt').write_text('before\nstaged change\n')
+            self.git(root, 'add', 'staged.txt')
+
+            result = prompt_assembly.capture_git_diff(root)
+
+        self.assertIn('unstaged change', result)
+        self.assertIn('staged change', result)
+        self.assertIn('diff --git a/unstaged.txt', result)
+        self.assertIn('diff --git a/staged.txt', result)
+
+    def test_clean_repository_returns_empty_and_last_commit_diff_handles_root_commit(self):
+        with tempfile.TemporaryDirectory(prefix='picker-git-diff-') as directory:
+            root = Path(directory) / 'project'
+            self.initialize_repository(root)
+
+            self.assertEqual(prompt_assembly.capture_git_diff(root), '')
+            previous_commit = prompt_assembly.capture_last_commit_diff(root)
+
+        self.assertIn('diff --git a/unstaged.txt b/unstaged.txt', previous_commit)
+        self.assertIn('+before', previous_commit)
+
+    def test_non_git_directory_and_unborn_repository_return_clear_errors(self):
+        with tempfile.TemporaryDirectory(prefix='picker-git-diff-') as directory:
+            root = Path(directory) / 'plain'
+            root.mkdir()
+            with self.assertRaisesRegex(prompt_assembly.GitDiffError, 'not inside a Git repository'):
+                prompt_assembly.capture_git_diff(root)
+
+            unborn = Path(directory) / 'unborn'
+            self.initialize_repository(unborn, commit=False)
+            with self.assertRaisesRegex(prompt_assembly.GitDiffError, 'no commits yet'):
+                prompt_assembly.capture_git_diff(unborn)
+            with self.assertRaisesRegex(prompt_assembly.GitDiffError, 'no commits yet'):
+                prompt_assembly.capture_last_commit_diff(unborn)
+
+    def test_extremely_large_diff_is_bounded_and_has_a_notice(self):
+        with tempfile.TemporaryDirectory(prefix='picker-git-diff-') as directory:
+            root = Path(directory) / 'project'
+            self.initialize_repository(root)
+            (root / 'unstaged.txt').write_text('before\n' + ('large change\n' * 30000))
+
+            result = prompt_assembly.capture_git_diff(root)
+
+        self.assertLessEqual(len(result.encode('utf-8')), prompt_assembly.GIT_DIFF_MAX_BYTES)
+        self.assertIn('Git diff truncated after 256 KiB', result)
 
 
 class CandidateContextFormattingTests(unittest.TestCase):
@@ -634,7 +804,7 @@ class CategoryActionUITests(unittest.TestCase):
         ])
         self.assertEqual(base64.b64decode(fields[10]).decode(), 'Task details:')
         self.assertEqual(base64.b64decode(fields[11]).decode(), '{{TASK}}')
-        self.assertEqual(fields[12:], ['top', 'bottom', 'top'])
+        self.assertEqual(fields[12:], ['top', 'bottom', 'top', 'No'])
 
     def test_category_order_control_is_bounded_by_the_category_count(self):
         grid = Mock()
@@ -905,13 +1075,13 @@ class PromptDeleteFlowTests(unittest.TestCase):
                             input_prompt_label='Enter your input:',
                             input_placeholder='{{USER_INPUT}}',
                             input_placement='bottom', target_placement='bottom',
-                            source_placement='bottom'):
+                            source_placement='bottom', git_diff='No'):
         fields = (
             'custom', prompt_id, self.encoded(category), self.encoded(name),
             'No', '-', 'No', '-', self.encoded(body), 'Save',
             order_mode, str(order_position), requires_user_input,
             self.encoded(input_prompt_label), self.encoded(input_placeholder),
-            input_placement, target_placement, source_placement,
+            input_placement, target_placement, source_placement, git_diff,
         )
         return '\x1cEDIT\x1c' + '\t'.join(fields)
 
@@ -940,7 +1110,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(process.returncode, 0, process.stderr)
         return requests, visible
 
-    def run_picker(self, config_home, choose):
+    def run_picker(self, config_home, choose, project_root=None):
         with tempfile.TemporaryDirectory(prefix='picker-delete-test-') as directory:
             root = Path(directory)
             tool_dir = root / 'tool'
@@ -996,6 +1166,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
                                PICKER_SOCKET=socket_path, PICKER_GENERATION='delete-test',
                                XDG_CONFIG_HOME=str(config_home),
                                PATH=str(bindir) + ':' + environment['PATH'])
+            if project_root is not None:
+                environment['PICKER_PROJECT_ROOT'] = str(project_root)
             try:
                 process = subprocess.run(['bash', str(script_copy), '--worker'], cwd=root,
                                          env=environment, capture_output=True, text=True,
@@ -1060,7 +1232,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                        input_prompt_label='Enter your input:',
                        input_placeholder='{{USER_INPUT}}',
                        input_placement='top', target_placement='top',
-                       source_placement='top'):
+                       source_placement='top', git_diff='No'):
         state = {'created_category': False, 'created_prompt': False}
         encoded_body = base64.b64encode(body.encode()).decode()
         encoded_label = base64.b64encode(
@@ -1071,7 +1243,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
             self.encoded(category), self.encoded(name), targets,
             '-', references, '-', encoded_body,
             order_mode, str(position), requires_user_input, encoded_label,
-            encoded_placeholder, input_placement, target_placement, source_placement))
+            encoded_placeholder, input_placement, target_placement, source_placement,
+            git_diff))
 
         def choose(request_data, _index):
             title = self.menu_title(request_data)
@@ -1540,16 +1713,17 @@ class PromptDeleteFlowTests(unittest.TestCase):
         requests, process = self.run_add_prompt(
             config.name, placement='New Category', category='Runtime Input',
             name='Task Prompt', body='Do {{USER_INPUT}}.', requires_user_input='Yes',
-            input_prompt_label='', input_placeholder='')
+            input_prompt_label='', input_placeholder='', git_diff='Yes')
         self.assertEqual(process.stdout, '')
         database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
         fields = database.read_text().strip().split('\t')
-        self.assertEqual(len(fields), 14)
+        self.assertEqual(len(fields), 15)
         self.assertEqual(fields[8], 'Yes')
         self.assertEqual(base64.b64decode(fields[9]).decode(), 'Enter your input:')
         self.assertEqual(base64.b64decode(fields[10]).decode(), '{{USER_INPUT}}')
         self.assertEqual(fields[11], 'top')
         self.assertEqual(fields[12:14], ['top', 'top'])
+        self.assertEqual(fields[14], 'Yes')
         self.assertFalse(any(self.menu_title(item) == 'Requires custom text input at runtime? (Yes / No)'
                              for item in requests))
 
@@ -1573,6 +1747,68 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(loaded['input_prompt_label'], 'Enter your input:')
         self.assertEqual(loaded['input_placeholder'], '{{USER_INPUT}}')
         self.assertEqual(loaded['input_placement'], 'top')
+        self.assertEqual(loaded['git_diff'], 'Yes')
+
+    def test_add_prompt_then_run_git_diff_from_category(self):
+        for body in ('Review {{GIT_DIFF}} now.', 'Review the changes.'):
+            for clean in (False, True):
+                with self.subTest(body=body, clean=clean), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    project = root / 'project'
+                    project.mkdir()
+                    for args in (('init', '-q'), ('config', 'user.email', 'test@example.invalid'),
+                                 ('config', 'user.name', 'Test')):
+                        subprocess.run(['git', *args], cwd=project, check=True)
+                    tracked = project / 'tracked.txt'
+                    tracked.write_text('before\n')
+                    subprocess.run(['git', 'add', 'tracked.txt'], cwd=project, check=True)
+                    subprocess.run(['git', 'commit', '-qm', 'initial'], cwd=project, check=True)
+                    if not clean:
+                        tracked.write_text('after\n')
+                    payload = picker.prompt_creation_action_payload([
+                        '1. Git', 'Created Diff', 'No', '-', 'No', '-', body,
+                        'Last', 1, 'No', 'Enter your input:', '{{USER_INPUT}}',
+                        'top', 'top', 'top', 'Yes',
+                    ])
+                    state = {'created': False, 'selected': False, 'reopened': False}
+
+                    def choose(request_data, _index):
+                        title = self.menu_title(request_data)
+                        if title == 'Prompts:':
+                            if not state['created']:
+                                state['created'] = True
+                                return payload
+                            return '1. Git' if not state['selected'] else None
+                        if title == '1. Git:':
+                            if state['selected']:
+                                state['reopened'] = True
+                                return None
+                            args = request_data['arguments']
+                            records = picker.decode_prompt_edit_records(
+                                args[args.index('-prompt-edit-records') + 1])
+                            record = next(item for item in records if item['name'] == 'Created Diff')
+                            self.assertEqual(record['git_diff'], 'Yes')
+                            self.assertEqual(record['body'], body)
+                            state['selected'] = True
+                            return str(record['row'])
+                        if title == 'No current git diff:':
+                            return 'Cancel'
+                        if title == 'Prompt action:':
+                            return 'Generate prompt'
+                        return None
+
+                    requests, process = self.run_picker(root / 'config', choose, project)
+                    titles = [self.menu_title(item) for item in requests]
+                    if clean:
+                        self.assertTrue(state['reopened'])
+                        self.assertIn('No current git diff:', titles)
+                        self.assertNotIn('Prompt action:', titles)
+                        self.assertEqual(process.stdout, '')
+                    else:
+                        self.assertNotIn('No current git diff:', titles)
+                        self.assertIn('+after', process.stdout)
+                        self.assertNotIn('{{GIT_DIFF}}', process.stdout)
+                        self.assertEqual(process.stdout.count('## Git Diff'), 1)
 
     def test_add_prompt_persists_structure_input_body_and_order_after_preview_step(self):
         config = self.make_no_list_config()
@@ -1808,7 +2044,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         updated = self.custom_record(
             'custom-1', 'Test Category', 'Renamed Prompt', 'updated body') + '\tNo\t' + \
             self.encoded('Enter your input:') + '\t' + self.encoded('{{USER_INPUT}}') + \
-            '\tbottom\tbottom\tbottom'
+            '\tbottom\tbottom\tbottom\tNo'
         self.assertCountEqual(db.read_text().splitlines(), [updated, sibling])
 
     def test_custom_edit_persists_runtime_input_metadata(self):
@@ -1822,7 +2058,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             'custom-runtime', 'Runtime Input', 'Task Prompt', 'Do {{TASK}}.',
             requires_user_input='Yes', input_prompt_label='Describe the task:',
             input_placeholder='{{TASK}}', input_placement='top',
-            target_placement='top', source_placement='bottom')
+            target_placement='top', source_placement='bottom', git_diff='Yes')
 
         self.run_prompt_order_flow(config.name, 'Runtime Input', payload)
 
@@ -1832,6 +2068,32 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(row[10]).decode(), '{{TASK}}')
         self.assertEqual(row[11], 'top')
         self.assertEqual(row[12:14], ['top', 'bottom'])
+        self.assertEqual(row[14], 'Yes')
+
+    def test_custom_edit_can_disable_a_previously_enabled_git_diff_setting(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        db = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
+        db.parent.mkdir()
+        enabled = self.custom_record(
+            'toggle-git-diff', 'Git Diff Tests', 'Toggle Prompt', 'Review {{GIT_DIFF}}') + \
+            '\tNo\t' + self.encoded('Enter your input:') + '\t' + \
+            self.encoded('{{USER_INPUT}}') + '\tbottom\tbottom\tbottom\tYes'
+        db.write_text(enabled + '\n')
+        payload = self.prompt_edit_payload(
+            'toggle-git-diff', 'Git Diff Tests', 'Toggle Prompt',
+            'Review {{GIT_DIFF}}', git_diff='No')
+
+        requests, _visible = self.run_prompt_order_flow(
+            config.name, 'Git Diff Tests', payload)
+
+        row = db.read_text().strip().split('\t')
+        self.assertEqual(row[14], 'No')
+        submenu = [item for item in requests
+                   if self.menu_title(item) == 'Git Diff Tests:'][-1]
+        records = picker.decode_prompt_edit_records(
+            submenu['arguments'][submenu['arguments'].index('-prompt-edit-records') + 1])
+        self.assertEqual(records[0]['git_diff'], 'No')
 
     def test_custom_delete_preserves_sibling_and_refreshes_menu(self):
         config = self.make_no_list_config()
@@ -2155,7 +2417,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertIn('state.create', rows)
         self.assertEqual(overrides.read_text().splitlines(), [
             other + '\tNo\t' + self.encoded('Enter your input:') + '\t' +
-            self.encoded('{{USER_INPUT}}') + '\tbottom\tbottom\tbottom',
+            self.encoded('{{USER_INPUT}}') + '\tbottom\tbottom\tbottom\tNo',
         ])
         self.assertFalse(hidden.exists())
 
@@ -2726,6 +2988,177 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                   for item in requests]
         self.assertIn('Describe the task:', titles)
         self.assertNotIn('Prompt action:', titles)
+
+
+class SavedPromptGitDiffTests(unittest.TestCase):
+    script = Path(__file__).resolve().parents[1] / 'prompt_picker.sh'
+
+    @staticmethod
+    def encoded(value):
+        return base64.b64encode(value.encode()).decode()
+
+    @staticmethod
+    def git(root, *arguments):
+        return subprocess.run(
+            ['git', *arguments], cwd=root, check=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout
+
+    def initialize_repository(self, root, commit=True):
+        root.mkdir(parents=True)
+        self.git(root, 'init', '-q')
+        self.git(root, 'config', 'user.email', 'picker-tests@example.invalid')
+        self.git(root, 'config', 'user.name', 'Prompt Picker Tests')
+        if commit:
+            (root / 'first.txt').write_text('first before\n', encoding='utf-8')
+            (root / 'second.txt').write_text('second before\n', encoding='utf-8')
+            self.git(root, 'add', 'first.txt', 'second.txt')
+            self.git(root, 'commit', '-qm', 'root commit')
+
+    def run_saved_prompt(self, *, changes=False, confirm_answer='OK', git_repository=True,
+                         commit=True):
+        with tempfile.TemporaryDirectory(prefix='picker-runtime-git-diff-') as directory:
+            parent = Path(directory)
+            root = parent / 'project'
+            if git_repository:
+                self.initialize_repository(root, commit=commit)
+            else:
+                root.mkdir()
+            if changes:
+                (root / 'first.txt').write_text('first before\nstaged update\n', encoding='utf-8')
+                self.git(root, 'add', 'first.txt')
+                (root / 'second.txt').write_text('second before\nunstaged update\n', encoding='utf-8')
+
+            tool_dir = parent / 'tool'
+            tool_dir.mkdir()
+            for name in ('picker_ui.py', 'prompt_assembly.py', 'project_candidate_scanner.py'):
+                shutil.copyfile(self.script.with_name(name), tool_dir / name)
+            store = parent / 'config' / 'prompt-picker'
+            store.mkdir(parents=True)
+            record = '\t'.join((
+                'git-diff-prompt', self.encoded('Git Diff Tests'),
+                self.encoded('Git Diff Prompt'), 'No', '-', 'No', '-',
+                self.encoded('Review the project changes.'), 'No',
+                self.encoded('Enter your input:'), self.encoded('{{USER_INPUT}}'),
+                'bottom', 'bottom', 'bottom', 'Yes',
+            ))
+            database = store / 'custom-prompts.tsv'
+            database.write_text(record + '\n', encoding='utf-8')
+
+            bindir = parent / 'bin'
+            bindir.mkdir()
+            clipboard_log = parent / 'clipboard.log'
+            clipboard = bindir / 'xclip'
+            clipboard.write_text('#!/bin/sh\ncat >> "$CLIPBOARD_LOG"\n', encoding='utf-8')
+            clipboard.chmod(0o755)
+            socket_path = str(parent / 'menu.sock')
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(socket_path)
+            server.listen(1)
+            server.settimeout(.2)
+            stopped = threading.Event()
+            requests = []
+            errors = []
+
+            def serve():
+                while not stopped.is_set():
+                    try:
+                        connection, _ = server.accept()
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        return
+                    with connection:
+                        request_data = json.loads(connection.makefile('rb').readline())
+                        requests.append(request_data)
+                        args = request_data['arguments']
+                        if '-confirm-message' in args:
+                            answer = confirm_answer
+                        elif '-p' in args and args[args.index('-p') + 1] == 'Prompt action:':
+                            answer = 'Generate prompt'
+                        else:
+                            errors.append(f'Unexpected menu: {args}')
+                            answer = None
+                        response = {'cancel': True} if answer is None else {'value': answer}
+                        connection.sendall((json.dumps(response) + '\n').encode())
+                        if (answer is None or
+                                ('-p' in args and args[args.index('-p') + 1] == 'Prompt action:')):
+                            return
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            source = self.script.read_text(encoding='utf-8')
+            prefix = source.split('\nshow_prompts_menu || exit 1\n', 1)[0]
+            runner = tool_dir / 'run_saved.sh'
+            runner.write_text(prefix + '\nrun_saved_prompt "git-diff-prompt"\n', encoding='utf-8')
+            environment = os.environ.copy()
+            environment.update(
+                PICKER_TEST_MODE='1', PICKER_ACTIVE_WIN='', PICKER_PROJECT_ROOT=str(root),
+                PICKER_SOCKET=socket_path, PICKER_GENERATION='git-diff-test',
+                XDG_CONFIG_HOME=str(parent / 'config'), CLIPBOARD_LOG=str(clipboard_log),
+                PATH=str(bindir) + ':' + environment['PATH'])
+            try:
+                process = subprocess.run(
+                    ['bash', str(runner), '--worker'], cwd=root, env=environment,
+                    capture_output=True, text=True, timeout=10)
+            finally:
+                stopped.set()
+                server.close()
+                thread.join(timeout=1)
+            self.assertFalse(errors, errors)
+            return (
+                process, requests,
+                clipboard_log.read_text(encoding='utf-8') if clipboard_log.exists() else None,
+                record,
+            )
+
+    def test_enabled_prompt_captures_staged_and_unstaged_changes_across_root(self):
+        process, requests, clipboard, _record = self.run_saved_prompt(changes=True)
+
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertIn('staged update', process.stdout)
+        self.assertIn('unstaged update', process.stdout)
+        self.assertIn('diff --git a/first.txt', process.stdout)
+        self.assertIn('diff --git a/second.txt', process.stdout)
+        self.assertIsNotNone(clipboard)
+        self.assertIn('staged update', clipboard)
+        self.assertFalse(any('-confirm-message' in request['arguments'] for request in requests))
+
+    def test_empty_diff_ok_uses_root_commit_diff(self):
+        process, requests, _clipboard, _record = self.run_saved_prompt()
+
+        confirmation = next(request for request in requests
+                            if '-confirm-message' in request['arguments'])
+        message = confirmation['arguments'][confirmation['arguments'].index('-confirm-message') + 1]
+        self.assertIn('all changes are already committed', message.lower())
+        self.assertIn('last commit', message.lower())
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertIn('diff --git a/first.txt b/first.txt', process.stdout)
+        self.assertIn('+first before', process.stdout)
+
+    def test_empty_diff_cancel_aborts_before_prompt_confirmation_or_clipboard(self):
+        process, requests, clipboard, _record = self.run_saved_prompt(confirm_answer='Cancel')
+
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual(process.stdout, '')
+        self.assertIsNone(clipboard)
+        titles = [request['arguments'][request['arguments'].index('-p') + 1]
+                  for request in requests]
+        self.assertIn('No current git diff:', titles)
+        self.assertNotIn('Prompt action:', titles)
+
+    def test_non_git_and_unborn_repositories_abort_with_clear_errors(self):
+        for git_repository, commit, expected in (
+                (False, False, 'not inside a Git repository'),
+                (True, False, 'no commits yet')):
+            with self.subTest(git_repository=git_repository, commit=commit):
+                process, requests, clipboard, _record = self.run_saved_prompt(
+                    git_repository=git_repository, commit=commit)
+                self.assertEqual(process.returncode, 0, process.stderr)
+                self.assertEqual(process.stdout, '')
+                self.assertIn(expected, process.stderr)
+                self.assertIsNone(clipboard)
+                self.assertFalse(any('-confirm-message' in request['arguments']
+                                     for request in requests))
 
 
 if __name__ == '__main__':

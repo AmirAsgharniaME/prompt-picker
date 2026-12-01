@@ -33,6 +33,7 @@ if [[ -n "$PICKER_PROJECT_ROOT" && -d "$PICKER_PROJECT_ROOT" ]]; then
 fi
 
 PROJECT_CATALOG_LOADED=0
+PROMPT_RUN_CANCELLED=No
 
 # Send each menu request to the persistent window. The UI replays earlier
 # answers when navigating backward, stopping before any prompt is generated.
@@ -616,7 +617,7 @@ show_git_prompts_menu() {
         "$GIT_CREATE_BRANCH_ACTION" "$GIT_SWITCH_BRANCH_ACTION" \
         "$GIT_DELETE_CURRENT_BRANCH_ACTION" "$GIT_DELETE_NAMED_BRANCH_ACTION") || return 0
     handle_prompt_submenu_selection "$chosen_action"
-    case "$?" in 2) return 2 ;; 3) return 0 ;; esac
+    case "$?" in 2) return 2 ;; 3) return 0 ;; 4) return 4 ;; esac
 
     case "$chosen_action" in
         "$GIT_COMMIT_CFD_ACTION") run_git_prompt_operation git.commit_changes_cfd; return 2 ;;
@@ -635,6 +636,7 @@ show_git_prompts_menu() {
 
 report_prompt_error() {
     local message="$1"
+    PROMPT_LAST_ERROR="$message"
     printf 'Prompt Picker error: %s\n' "$message" >&2
     if [[ "${PICKER_TEST_MODE:-0}" != 1 ]] && command -v notify-send >/dev/null 2>&1; then
         notify-send --wait "Prompt Picker error" "$message" -i dialog-error 2>/dev/null || true
@@ -1067,8 +1069,8 @@ make_sync_entities_block() {
 # TSV columns: id, base64 category, base64 name, targets, legacy target source,
 # references, legacy reference source, base64 body, User Input flag, base64
 # input label, base64 placeholder token, input placement, Target placement,
-# and legacy source_placement. Keep those source-named columns for stored-row
-# compatibility; dynamic selections always come from the active project tree.
+# legacy source_placement, and git_diff. Keep those source-named columns for
+# stored-row compatibility; dynamic selections always come from the active tree.
 # Older rows default missing placements to bottom.
 custom_prompt_storage() {
     CUSTOM_PROMPT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/prompt-picker"
@@ -1094,7 +1096,7 @@ CUSTOM_PROMPT_CACHE_CONTENTS=""
 load_custom_prompts() {
     local id category64 name64 targets target_source references reference_source body64
     local requires_user_input input_prompt_label64 input_placeholder64 input_placement
-    local target_placement reference_placement extra category name
+    local target_placement reference_placement git_diff extra category name
     CUSTOM_IDS=(); CUSTOM_CATEGORIES=(); CUSTOM_NAMES=(); CUSTOM_RECORDS=()
     custom_prompt_storage || return 1
     [[ -f "$CUSTOM_PROMPT_DB" ]] || return 0
@@ -1110,7 +1112,7 @@ load_custom_prompts() {
     fi
     while IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
         requires_user_input input_prompt_label64 input_placeholder64 input_placement \
-        target_placement reference_placement extra; do
+        target_placement reference_placement git_diff extra; do
         if [[ -z "$body64" && -z "$extra" ]]; then
             body64="$reference_source"; reference_source="$references"; references="$target_source"
             target_source="$targets"; targets="$name64"; name64="$category64"; category64="SW1wb3J0ZWQ="
@@ -1121,11 +1123,13 @@ load_custom_prompts() {
         [[ -n "$input_placement" ]] || input_placement="$PROMPT_INPUT_PLACEMENT_DEFAULT"
         [[ -n "$target_placement" ]] || target_placement="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
         [[ -n "$reference_placement" ]] || reference_placement="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
+        [[ -n "$git_diff" ]] || git_diff=No
         [[ -n "$id" && -n "$category64" && -n "$name64" && -n "$body64" && -z "$extra" &&
             ( "$requires_user_input" == Yes || "$requires_user_input" == No ) &&
             ( "$input_placement" == bottom || "$input_placement" == top ) &&
             ( "$target_placement" == bottom || "$target_placement" == top ) &&
-            ( "$reference_placement" == bottom || "$reference_placement" == top ) ]] || {
+            ( "$reference_placement" == bottom || "$reference_placement" == top ) &&
+            ( "$git_diff" == Yes || "$git_diff" == No ) ]] || {
             report_prompt_error "Invalid saved prompt record."
             return 1
         }
@@ -1137,7 +1141,7 @@ load_custom_prompts() {
         }
         [[ -n "$category" && -n "$name" && "$category$name" != *$'\n'* ]] || { report_prompt_error "Invalid saved prompt name or category."; return 1; }
         CUSTOM_IDS+=("$id"); CUSTOM_CATEGORIES+=("$category"); CUSTOM_NAMES+=("$name")
-        CUSTOM_RECORDS+=("$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement")
+        CUSTOM_RECORDS+=("$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"$'\t'"$git_diff")
     done <<< "$CUSTOM_PROMPT_CACHE_CONTENTS"
 }
 
@@ -1213,6 +1217,7 @@ builtin_prompt_definition() {
     PROMPT_DEF_INPUT_PLACEMENT="$PROMPT_INPUT_PLACEMENT_DEFAULT"
     PROMPT_DEF_TARGET_PLACEMENT="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
     PROMPT_DEF_REFERENCE_PLACEMENT="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
+    PROMPT_DEF_GIT_DIFF=No
 
     case "$prompt_id" in
         git.commit_changes_cfd) PROMPT_DEF_CATEGORY="$GIT_PROMPTS_ACTION"; PROMPT_DEF_NAME="$GIT_COMMIT_CFD_ACTION"; PROMPT_DEF_BODY=$(make_commit_changes_prompt) ;;
@@ -1286,12 +1291,13 @@ PROMPT
     PROMPT_DEF_DEFAULT_INPUT_PLACEMENT="$PROMPT_DEF_INPUT_PLACEMENT"
     PROMPT_DEF_DEFAULT_TARGET_PLACEMENT="$PROMPT_DEF_TARGET_PLACEMENT"
     PROMPT_DEF_DEFAULT_REFERENCE_PLACEMENT="$PROMPT_DEF_REFERENCE_PLACEMENT"
+    PROMPT_DEF_DEFAULT_GIT_DIFF="$PROMPT_DEF_GIT_DIFF"
 }
 
 load_builtin_prompt_overrides() {
     local id category64 name64 targets target_source references reference_source body64
     local requires_user_input input_prompt_label64 input_placeholder64 input_placement
-    local target_placement reference_placement extra
+    local target_placement reference_placement git_diff extra
     local default_input_label64 default_input_placeholder64
     local candidate known_id hidden_id duplicate temporary override_temp=""
     local -A known_builtin_ids=() hidden_ids=() active_ids=() override_ids=()
@@ -1360,7 +1366,7 @@ load_builtin_prompt_overrides() {
         }
         while IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
             requires_user_input input_prompt_label64 input_placeholder64 input_placement \
-            target_placement reference_placement extra; do
+            target_placement reference_placement git_diff extra; do
             [[ -n "$id" && -n "$category64" && -n "$name64" && -n "$body64" && -z "$extra" &&
                 -n "${known_builtin_ids[$id]+x}" ]] || {
                 rm -f -- "$override_temp"; report_prompt_error "Invalid built-in prompt override record."; return 1;
@@ -1372,21 +1378,23 @@ load_builtin_prompt_overrides() {
             [[ -n "$input_placement" ]] || input_placement="$PROMPT_INPUT_PLACEMENT_DEFAULT"
             [[ -n "$target_placement" ]] || target_placement="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
             [[ -n "$reference_placement" ]] || reference_placement="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
+            [[ -n "$git_diff" ]] || git_diff=No
             [[ "$requires_user_input" == Yes || "$requires_user_input" == No ]] &&
                 [[ "$input_placement" == bottom || "$input_placement" == top ]] &&
                 [[ "$target_placement" == bottom || "$target_placement" == top ]] &&
                 [[ "$reference_placement" == bottom || "$reference_placement" == top ]] &&
+                [[ "$git_diff" == Yes || "$git_diff" == No ]] &&
                 printf '%s' "$input_prompt_label64" | base64 -d >/dev/null 2>&1 &&
                 printf '%s' "$input_placeholder64" | base64 -d >/dev/null 2>&1 || {
                 rm -f -- "$override_temp"
                 report_prompt_error "Invalid built-in prompt input metadata."
                 return 1
             }
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
                 "$id" "$category64" "$name64" "$targets" "$target_source" \
                 "$references" "$reference_source" "$body64" "$requires_user_input" \
                 "$input_prompt_label64" "$input_placeholder64" "$input_placement" \
-                "$target_placement" "$reference_placement" >> "$override_temp" || {
+                "$target_placement" "$reference_placement" "$git_diff" >> "$override_temp" || {
                 rm -f -- "$override_temp"; report_prompt_error "Could not migrate built-in prompt overrides."; return 1;
             }
         done < "$BUILTIN_OVERRIDE_DB"
@@ -1415,19 +1423,21 @@ load_builtin_prompt_overrides() {
     if [[ -f "$BUILTIN_OVERRIDE_DB" ]]; then
         while IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
             requires_user_input input_prompt_label64 input_placeholder64 input_placement \
-            target_placement reference_placement extra; do
+            target_placement reference_placement git_diff extra; do
             [[ -n "$requires_user_input" ]] || requires_user_input=No
             [[ -n "$input_prompt_label64" ]] || input_prompt_label64="$default_input_label64"
             [[ -n "$input_placeholder64" ]] || input_placeholder64="$default_input_placeholder64"
             [[ -n "$input_placement" ]] || input_placement="$PROMPT_INPUT_PLACEMENT_DEFAULT"
             [[ -n "$target_placement" ]] || target_placement="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
             [[ -n "$reference_placement" ]] || reference_placement="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
+            [[ -n "$git_diff" ]] || git_diff=No
             [[ -n "$id" && -n "$category64" && -n "$name64" && -n "$body64" && -z "$extra" &&
                 -n "${active_ids[$id]+x}" &&
                 ( "$requires_user_input" == Yes || "$requires_user_input" == No ) &&
                 ( "$input_placement" == bottom || "$input_placement" == top ) &&
                 ( "$target_placement" == bottom || "$target_placement" == top ) &&
-                ( "$reference_placement" == bottom || "$reference_placement" == top ) ]] || {
+                ( "$reference_placement" == bottom || "$reference_placement" == top ) &&
+                ( "$git_diff" == Yes || "$git_diff" == No ) ]] || {
                 report_prompt_error "Invalid built-in prompt override record."
                 return 1
             }
@@ -1441,7 +1451,7 @@ load_builtin_prompt_overrides() {
                 return 1
             }
             BUILTIN_OVERRIDE_IDS+=("$id")
-            BUILTIN_OVERRIDE_RECORDS+=("$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement")
+            BUILTIN_OVERRIDE_RECORDS+=("$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"$'\t'"$git_diff")
             BUILTIN_OVERRIDE_CATEGORIES+=("$(printf '%s' "$category64" | base64 -d 2>/dev/null)")
         done < "$BUILTIN_OVERRIDE_DB"
     fi
@@ -1610,7 +1620,7 @@ delete_prompt_record() {
 apply_builtin_prompt_override() {
     local prompt_id="$1" index id category64 name64 targets target_source references reference_source body64
     local requires_user_input input_prompt_label64 input_placeholder64 input_placement
-    local target_placement reference_placement
+    local target_placement reference_placement git_diff
     local active_id active=0
     local default_category default_name default_targets default_target_source default_references default_reference_source default_body
     PROMPT_DEF_OVERRIDDEN=No
@@ -1624,6 +1634,7 @@ apply_builtin_prompt_override() {
     local default_input_placement="$PROMPT_DEF_DEFAULT_INPUT_PLACEMENT"
     local default_target_placement="$PROMPT_DEF_DEFAULT_TARGET_PLACEMENT"
     local default_reference_placement="$PROMPT_DEF_DEFAULT_REFERENCE_PLACEMENT"
+    local default_git_diff="$PROMPT_DEF_DEFAULT_GIT_DIFF"
     for active_id in "${BUILTIN_ACTIVE_IDS[@]}"; do
         [[ "$active_id" == "$prompt_id" ]] && active=1 && break
     done
@@ -1633,7 +1644,7 @@ apply_builtin_prompt_override() {
         IFS=$'\t' read -r id category64 name64 PROMPT_DEF_TARGETS PROMPT_DEF_TARGET_SOURCE \
             PROMPT_DEF_REFERENCES PROMPT_DEF_REFERENCE_SOURCE PROMPT_DEF_BODY \
             requires_user_input input_prompt_label64 input_placeholder64 input_placement \
-            target_placement reference_placement <<< "${BUILTIN_OVERRIDE_RECORDS[index]}"
+            target_placement reference_placement git_diff <<< "${BUILTIN_OVERRIDE_RECORDS[index]}"
         PROMPT_DEF_CATEGORY=$(printf '%s' "$category64" | base64 -d) || return 1
         # The old numeric prefixes were part of persisted override categories.
         # Carry an override that still names its built-in's old default along
@@ -1659,6 +1670,7 @@ apply_builtin_prompt_override() {
         PROMPT_DEF_INPUT_PLACEMENT="${input_placement:-$PROMPT_INPUT_PLACEMENT_DEFAULT}"
         PROMPT_DEF_TARGET_PLACEMENT="${target_placement:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}"
         PROMPT_DEF_REFERENCE_PLACEMENT="${reference_placement:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}"
+        PROMPT_DEF_GIT_DIFF="${git_diff:-No}"
         [[ "$PROMPT_DEF_CATEGORY" == "$default_category" && "$PROMPT_DEF_NAME" == "$default_name" &&
             "$PROMPT_DEF_TARGETS" == "$default_targets" && "$PROMPT_DEF_TARGET_SOURCE" == "$default_target_source" &&
             "$PROMPT_DEF_REFERENCES" == "$default_references" && "$PROMPT_DEF_REFERENCE_SOURCE" == "$default_reference_source" &&
@@ -1668,7 +1680,8 @@ apply_builtin_prompt_override() {
             "$PROMPT_DEF_INPUT_PLACEHOLDER" == "$default_input_placeholder" &&
             "$PROMPT_DEF_INPUT_PLACEMENT" == "$default_input_placement" &&
             "$PROMPT_DEF_TARGET_PLACEMENT" == "$default_target_placement" &&
-            "$PROMPT_DEF_REFERENCE_PLACEMENT" == "$default_reference_placement" ]] || PROMPT_DEF_OVERRIDDEN=Yes
+            "$PROMPT_DEF_REFERENCE_PLACEMENT" == "$default_reference_placement" &&
+            "$PROMPT_DEF_GIT_DIFF" == "$default_git_diff" ]] || PROMPT_DEF_OVERRIDDEN=Yes
         return 0
     done
     return 0
@@ -2034,6 +2047,7 @@ save_prompt_edit() {
     local input_placement="${16:-$PROMPT_INPUT_PLACEMENT_DEFAULT}"
     local target_placement="${17:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}"
     local reference_placement="${18:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}"
+    local git_diff="${19:-No}"
     local category name body input_prompt_label input_placeholder record existing_id temporary lock_fd index
     local identifier id_temp found_id found_category
     category=$(printf '%s' "$category64" | base64 -d 2>/dev/null) || { report_prompt_error "Invalid prompt category encoding."; return 1; }
@@ -2078,6 +2092,10 @@ save_prompt_edit() {
     }
     [[ "$reference_placement" == bottom || "$reference_placement" == top ]] || {
         report_prompt_error "Invalid Reference fallback placement."
+        return 1
+    }
+    [[ "$git_diff" == Yes || "$git_diff" == No ]] || {
+        report_prompt_error "Invalid Git Diff setting."
         return 1
     }
     [[ -n "$(trim_input "$category")" && -n "$(trim_input "$name")" && "$category$name" != *[[:cntrl:]]* ]] || {
@@ -2132,7 +2150,7 @@ save_prompt_edit() {
             done
             ((found_id)) || break
         done
-        record="$identifier"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"
+        record="$identifier"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"$'\t'"$git_diff"
         for existing_record in "${CUSTOM_RECORDS[@]}"; do
             printf '%s\n' "$existing_record" >> "$temporary" || {
                 rm -f -- "$temporary"; exec {lock_fd}>&-
@@ -2164,7 +2182,7 @@ save_prompt_edit() {
             report_prompt_error "The custom prompt no longer exists."
             return 1
         }
-        record="$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"
+        record="$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"$'\t'"$git_diff"
         while IFS= read -r existing_record || [[ -n "$existing_record" ]]; do
             [[ -n "$existing_record" ]] || continue
             IFS=$'\t' read -r existing_id _ <<< "$existing_record"
@@ -2203,7 +2221,7 @@ save_prompt_edit() {
             }
         done
         if [[ "$disposition" == Save ]]; then
-            record="$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"
+            record="$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"$'\t'"$git_diff"
             printf '%s\n' "$record" >> "$temporary" || {
                 rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not write built-in prompt override."; return 1;
             }
@@ -2299,7 +2317,7 @@ rename_prompt_category() {
     local old_category="$1" new_category="$2" mode="$3" requested_position="$4"
     local index record id category64 name64 targets target_source references reference_source body64
     local requires_user_input input_prompt_label64 input_placeholder64 input_placement
-    local target_placement reference_placement
+    local target_placement reference_placement git_diff
     local existing category existing_id line temporary lock_fd new_category64 encoded_body
     local existing_clean new_category_clean
     local custom_temp="" builtin_temp="" order_temp="" found=0 changed_id changed
@@ -2346,15 +2364,16 @@ rename_prompt_category() {
             record="${CUSTOM_RECORDS[index]}"
             IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
                 requires_user_input input_prompt_label64 input_placeholder64 input_placement \
-                target_placement reference_placement <<< "$record"
+                target_placement reference_placement git_diff <<< "$record"
             if [[ "${CUSTOM_CATEGORIES[index]}" == "$old_category" ]]; then
                 changed=1
-                printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
                     "$id" "$new_category64" "$name64" "$targets" "$target_source" \
                     "$references" "$reference_source" "$body64" "$requires_user_input" \
                     "$input_prompt_label64" "$input_placeholder64" "$input_placement" \
                     "${target_placement:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}" \
-                    "${reference_placement:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}" >> "$custom_temp" || {
+                    "${reference_placement:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}" \
+                    "${git_diff:-No}" >> "$custom_temp" || {
                     rm -f -- "$custom_temp"; exec {lock_fd}>&-
                     report_prompt_error "Could not write renamed custom prompts."; return 1;
                 }
@@ -2404,14 +2423,14 @@ rename_prompt_category() {
             }
             encoded_body=$(printf '%s' "$PROMPT_DEF_BODY" | base64 -w 0)
             [[ -n "$encoded_body" ]] || encoded_body=-
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
                 "$id" "$new_category64" "$(printf '%s' "$PROMPT_DEF_NAME" | base64 -w 0)" \
                 "$PROMPT_DEF_TARGETS" "$PROMPT_DEF_TARGET_SOURCE" "$PROMPT_DEF_REFERENCES" \
                 "$PROMPT_DEF_REFERENCE_SOURCE" "$encoded_body" "$PROMPT_DEF_REQUIRES_USER_INPUT" \
                 "$(printf '%s' "$PROMPT_DEF_INPUT_PROMPT_LABEL" | base64 -w 0)" \
                 "$(printf '%s' "$PROMPT_DEF_INPUT_PLACEHOLDER" | base64 -w 0)" \
                 "$PROMPT_DEF_INPUT_PLACEMENT" "$PROMPT_DEF_TARGET_PLACEMENT" \
-                "$PROMPT_DEF_REFERENCE_PLACEMENT" >> "$builtin_temp" || {
+                "$PROMPT_DEF_REFERENCE_PLACEMENT" "$PROMPT_DEF_GIT_DIFF" >> "$builtin_temp" || {
                 [[ -n "$custom_temp" ]] && rm -f -- "$custom_temp"
                 rm -f -- "$builtin_temp"; exec {lock_fd}>&-
                 report_prompt_error "Could not write renamed built-in prompts."; return 1;
@@ -2635,10 +2654,12 @@ run_prompt_with_settings() {
     local input_placement="${11:-$PROMPT_INPUT_PLACEMENT_DEFAULT}"
     local target_placement="${12:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}"
     local reference_placement="${13:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}"
+    local git_diff_enabled="${14:-No}" git_diff64="" git_diff="" confirmation
     local target_block="" reference_block="" target_has_sections=No reference_has_sections=No
     local assembled64 assembled
     local target_headings="" target_items=""
     local reference_headings="" reference_items=""
+    PROMPT_RUN_CANCELLED=No
     if [[ "$targets" == Yes ]]; then
         select_custom_entities targets "$target_source" || return 0
         target_headings="$CUSTOM_SELECTED_HEADINGS"
@@ -2653,6 +2674,38 @@ run_prompt_with_settings() {
         reference_block=$(make_sync_entities_block "$reference_items" reference)
         [[ -n "$reference_headings" ]] && reference_has_sections=Yes
     fi
+    if [[ "$git_diff_enabled" == Yes ]]; then
+        git_diff64=$(python3 "$SCRIPT_DIR/prompt_assembly.py" --git-diff \
+            "${PICKER_PROJECT_ROOT:-$PWD}" 2>&1) || {
+            report_prompt_error "$git_diff64"
+            PROMPT_RUN_CANCELLED=Yes
+            return 0
+        }
+        if [[ -z "$git_diff64" ]]; then
+            confirmation=$(printf '\n' | rofi -dmenu -no-custom \
+                -p "No current git diff:" \
+                -confirm-message "All changes are already committed and there is no current git diff. Include the git diff of the last commit instead?") || {
+                PROMPT_RUN_CANCELLED=Yes
+                return 0
+            }
+            [[ "$confirmation" == OK ]] || {
+                PROMPT_RUN_CANCELLED=Yes
+                return 0
+            }
+            git_diff64=$(python3 "$SCRIPT_DIR/prompt_assembly.py" --last-commit-diff \
+                "${PICKER_PROJECT_ROOT:-$PWD}" 2>&1) || {
+                report_prompt_error "$git_diff64"
+                PROMPT_RUN_CANCELLED=Yes
+                return 0
+            }
+        fi
+        git_diff=$(printf '%s' "$git_diff64" | base64 -d && printf '\034') || {
+            report_prompt_error "Could not decode the captured git diff."
+            PROMPT_RUN_CANCELLED=Yes
+            return 0
+        }
+        git_diff="${git_diff%$'\034'}"
+    fi
     if [[ "$requires_user_input" == Yes ]]; then
         user_input=$(rofi -dmenu -multiline -runtime-input -p "$input_prompt_label" </dev/null && printf '\034') || return 0
         [[ "$user_input" == *$'\034' ]] || return 0
@@ -2664,7 +2717,7 @@ run_prompt_with_settings() {
     assembled64=$(printf '%s\0' "$body" "$target_block" "$reference_block" \
         "$target_has_sections" "$reference_has_sections" "$requires_user_input" \
         "$input_prompt_label" "$input_placeholder" "$user_input" "$input_placement" \
-        "$target_placement" "$reference_placement" |
+        "$target_placement" "$reference_placement" "$git_diff" |
         python3 "$SCRIPT_DIR/prompt_assembly.py" --assemble) || {
         report_prompt_error "Could not assemble the selected prompt."
         return 0
@@ -2681,7 +2734,7 @@ run_prompt_with_settings() {
 run_saved_prompt() {
     local selected_id="$1" id category64 name64 targets target_source references reference_source body64
     local requires_user_input input_prompt_label64 input_placeholder64 input_placement
-    local target_placement reference_placement input_prompt_label input_placeholder body index selected=-1
+    local target_placement reference_placement git_diff input_prompt_label input_placeholder body index selected=-1
     load_custom_prompts || return 0
     for index in "${!CUSTOM_IDS[@]}"; do [[ "${CUSTOM_IDS[index]}" == "$selected_id" ]] && selected="$index" && break; done
     if ((selected < 0)); then
@@ -2690,7 +2743,7 @@ run_saved_prompt() {
     fi
     IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
         requires_user_input input_prompt_label64 input_placeholder64 input_placement \
-        target_placement reference_placement <<< "${CUSTOM_RECORDS[selected]}"
+        target_placement reference_placement git_diff <<< "${CUSTOM_RECORDS[selected]}"
     body=$(decode_prompt_body "$body64" && printf '\034') || { report_prompt_error "Invalid custom prompt body."; return 0; }
     body="${body%$'\034'}"
     input_prompt_label=$(printf '%s' "$input_prompt_label64" | base64 -d) || return 0
@@ -2698,7 +2751,7 @@ run_saved_prompt() {
     run_prompt_with_settings "${CUSTOM_CATEGORIES[selected]}" "${CUSTOM_NAMES[selected]}" \
         "$targets" "$target_source" "$references" "$reference_source" "$body" \
         "$requires_user_input" "$input_prompt_label" "$input_placeholder" "$input_placement" \
-        "$target_placement" "$reference_placement"
+        "$target_placement" "$reference_placement" "${git_diff:-No}"
 }
 
 run_builtin_prompt_override() {
@@ -2711,14 +2764,15 @@ run_builtin_prompt_override() {
         "$PROMPT_DEF_REFERENCES" "$PROMPT_DEF_REFERENCE_SOURCE" "$PROMPT_DEF_BODY" \
         "$PROMPT_DEF_REQUIRES_USER_INPUT" "$PROMPT_DEF_INPUT_PROMPT_LABEL" \
         "$PROMPT_DEF_INPUT_PLACEHOLDER" "$PROMPT_DEF_INPUT_PLACEMENT" \
-        "$PROMPT_DEF_TARGET_PLACEMENT" "$PROMPT_DEF_REFERENCE_PLACEMENT"
+        "$PROMPT_DEF_TARGET_PLACEMENT" "$PROMPT_DEF_REFERENCE_PLACEMENT" \
+        "$PROMPT_DEF_GIT_DIFF"
 }
 
 show_prompt_submenu() {
     local prompt="$1" selected index prompt_id old_category new_category edit_payload
     local action_rows="" edit_records="" category64 name64 targets target_source references reference_source body64 disposition order_mode order_position
     local requires_user_input input_prompt_label64 input_placeholder64 input_placement
-    local target_placement reference_placement
+    local target_placement reference_placement git_diff
     shift
     local -a menu_entries=() menu_names=() menu_kinds=() menu_ids=() menu_actions=() menu_overridden=()
 
@@ -2757,12 +2811,13 @@ show_prompt_submenu() {
                     "$PROMPT_DEF_DEFAULT_INPUT_PROMPT_LABEL" "$PROMPT_DEF_DEFAULT_INPUT_PLACEHOLDER" \
                     "$PROMPT_DEF_INPUT_PLACEMENT" "$PROMPT_DEF_DEFAULT_INPUT_PLACEMENT" \
                     "$PROMPT_DEF_TARGET_PLACEMENT" "$PROMPT_DEF_DEFAULT_TARGET_PLACEMENT" \
-                    "$PROMPT_DEF_REFERENCE_PLACEMENT" "$PROMPT_DEF_DEFAULT_REFERENCE_PLACEMENT"
+                    "$PROMPT_DEF_REFERENCE_PLACEMENT" "$PROMPT_DEF_DEFAULT_REFERENCE_PLACEMENT" \
+                    "$PROMPT_DEF_GIT_DIFF" "$PROMPT_DEF_DEFAULT_GIT_DIFF"
             else
-                local custom_index custom_record custom_id custom_category64 custom_name64 custom_targets custom_target_source custom_references custom_reference_source custom_body64 custom_body custom_requires custom_label64 custom_placeholder64 custom_placement custom_target_placement custom_reference_placement custom_label custom_placeholder
+                local custom_index custom_record custom_id custom_category64 custom_name64 custom_targets custom_target_source custom_references custom_reference_source custom_body64 custom_body custom_requires custom_label64 custom_placeholder64 custom_placement custom_target_placement custom_reference_placement custom_git_diff custom_label custom_placeholder
                 custom_id="${menu_ids[index]}"; custom_index=-1
                 for custom_index in "${!CUSTOM_IDS[@]}"; do [[ "${CUSTOM_IDS[custom_index]}" == "$custom_id" ]] && break; done
-                IFS=$'\t' read -r custom_id custom_category64 custom_name64 custom_targets custom_target_source custom_references custom_reference_source custom_body64 custom_requires custom_label64 custom_placeholder64 custom_placement custom_target_placement custom_reference_placement <<< "${CUSTOM_RECORDS[custom_index]}"
+                IFS=$'\t' read -r custom_id custom_category64 custom_name64 custom_targets custom_target_source custom_references custom_reference_source custom_body64 custom_requires custom_label64 custom_placeholder64 custom_placement custom_target_placement custom_reference_placement custom_git_diff <<< "${CUSTOM_RECORDS[custom_index]}"
                 custom_body=$(decode_prompt_body "$custom_body64" && printf '\034') || return 1
                 custom_body="${custom_body%$'\034'}"
                 custom_label=$(printf '%s' "$custom_label64" | base64 -d) || return 1
@@ -2776,12 +2831,13 @@ show_prompt_submenu() {
                     "$custom_requires" "$custom_label" "$custom_placeholder" \
                     "$custom_placement" "$custom_placement" \
                     "$custom_target_placement" "$custom_target_placement" \
-                    "$custom_reference_placement" "$custom_reference_placement"
+                    "$custom_reference_placement" "$custom_reference_placement" \
+                    "${custom_git_diff:-No}" "${custom_git_diff:-No}"
             fi
         done
 
         if ((${#PROMPT_EDIT_RECORD_FIELDS[@]})); then
-            edit_records="v4:$(printf '%s\0' "${PROMPT_EDIT_RECORD_FIELDS[@]}" | base64 -w 0)"
+            edit_records="v5:$(printf '%s\0' "${PROMPT_EDIT_RECORD_FIELDS[@]}" | base64 -w 0)"
         fi
 
         selected=$(printf '%s\n' "${menu_entries[@]}" | rofi -dmenu -i -no-custom -format i \
@@ -2791,7 +2847,7 @@ show_prompt_submenu() {
 
         if [[ "$selected" == $'\034EDIT\034'* ]]; then
             edit_payload="${selected#$'\034EDIT\034'}"
-            IFS=$'\t' read -r edit_kind edit_id category64 name64 targets target_source references reference_source body64 disposition order_mode order_position requires_user_input input_prompt_label64 input_placeholder64 input_placement target_placement reference_placement <<< "$edit_payload"
+            IFS=$'\t' read -r edit_kind edit_id category64 name64 targets target_source references reference_source body64 disposition order_mode order_position requires_user_input input_prompt_label64 input_placeholder64 input_placement target_placement reference_placement git_diff <<< "$edit_payload"
             old_category=""
             if [[ "$edit_kind" == custom ]]; then
                 for index in "${!CUSTOM_IDS[@]}"; do [[ "${CUSTOM_IDS[index]}" == "$edit_id" ]] && old_category="${CUSTOM_CATEGORIES[index]}" && break; done
@@ -2802,7 +2858,7 @@ show_prompt_submenu() {
             if save_prompt_edit "$edit_kind" "$edit_id" "$category64" "$name64" "$targets" "$target_source" \
                 "$references" "$reference_source" "$body64" "$disposition" "$order_mode" "$order_position" \
                 "$requires_user_input" "$input_prompt_label64" "$input_placeholder64" "$input_placement" \
-                "$target_placement" "$reference_placement"; then
+                "$target_placement" "$reference_placement" "$git_diff"; then
                 new_category=$(printf '%s' "$category64" | base64 -d)
                 if [[ "$new_category" != "$old_category" ]]; then
                     printf '\034CATEGORY_CHANGED\n'
@@ -2842,6 +2898,7 @@ show_prompt_submenu() {
 
 handle_prompt_submenu_selection() {
     local selection="$1" prompt_id
+    PROMPT_RUN_CANCELLED=No
     case "$selection" in
         $'\034CATEGORY_CHANGED') return 3 ;;
         $'\034BUILTIN\034'*)
@@ -2856,15 +2913,21 @@ handle_prompt_submenu_selection() {
                       "$PROMPT_DEF_REQUIRES_USER_INPUT" == "$PROMPT_DEF_DEFAULT_REQUIRES_USER_INPUT" &&
                       "$PROMPT_DEF_INPUT_PROMPT_LABEL" == "$PROMPT_DEF_DEFAULT_INPUT_PROMPT_LABEL" &&
                       "$PROMPT_DEF_INPUT_PLACEHOLDER" == "$PROMPT_DEF_DEFAULT_INPUT_PLACEHOLDER" &&
-                      "$PROMPT_DEF_INPUT_PLACEMENT" == "$PROMPT_DEF_DEFAULT_INPUT_PLACEMENT" ]]; then
+                      "$PROMPT_DEF_INPUT_PLACEMENT" == "$PROMPT_DEF_DEFAULT_INPUT_PLACEMENT" &&
+                      "$PROMPT_DEF_GIT_DIFF" == "$PROMPT_DEF_DEFAULT_GIT_DIFF" ]]; then
                     run_git_prompt_operation "$prompt_id"
                     return 2
                 fi
             fi
             run_builtin_prompt_override "$prompt_id"
+            [[ "$PROMPT_RUN_CANCELLED" == Yes ]] && return 4
             return 2
             ;;
-        $'\034'*) run_saved_prompt "${selection#$'\034'}"; return 2 ;;
+        $'\034'*)
+            run_saved_prompt "${selection#$'\034'}"
+            [[ "$PROMPT_RUN_CANCELLED" == Yes ]] && return 4
+            return 2
+            ;;
         *) return 0 ;;
     esac
 }
@@ -2874,7 +2937,7 @@ show_agents_prompts_menu() {
 
     chosen_action=$(show_prompt_submenu "AGENTS.md:" "$AGENTS_ACTION") || return 0
     handle_prompt_submenu_selection "$chosen_action"
-    case "$?" in 2) return 2 ;; 3) return 0 ;; esac
+    case "$?" in 2) return 2 ;; 3) return 0 ;; 4) return 4 ;; esac
     case "$chosen_action" in
         "$AGENTS_ACTION") copy_and_paste_prompt "$(make_agents_prompt)"; return 2 ;;
         *) return 0 ;;
@@ -2886,7 +2949,7 @@ show_filepath_prompts_menu() {
 
     chosen_action=$(show_prompt_submenu "FILEPATH.md:" "$LIST_ACTION") || return 0
     handle_prompt_submenu_selection "$chosen_action"
-    case "$?" in 2) return 2 ;; 3) return 0 ;; esac
+    case "$?" in 2) return 2 ;; 3) return 0 ;; 4) return 4 ;; esac
     [[ "$chosen_action" == "$LIST_ACTION" ]] || return 0
     copy_and_paste_prompt "$(make_list_prompt)"
     return 2
@@ -2897,7 +2960,7 @@ show_state_prompts_menu() {
 
     chosen_action=$(show_prompt_submenu "STATE.md:" "$CREATE_STATE_ACTION" "$STATE_ACTION") || return 0
     handle_prompt_submenu_selection "$chosen_action"
-    case "$?" in 2) return 2 ;; 3) return 0 ;; esac
+    case "$?" in 2) return 2 ;; 3) return 0 ;; 4) return 4 ;; esac
     case "$chosen_action" in
         "$CREATE_STATE_ACTION") copy_and_paste_prompt "$(make_create_state_prompt)"; return 2 ;;
         "$STATE_ACTION") copy_and_paste_prompt "$(make_state_update_prompt)"; return 2 ;;
@@ -2910,7 +2973,7 @@ show_agent_report_prompts_menu() {
 
     chosen_action=$(show_prompt_submenu "AGENT_REPORT.md:" "$CREATE_AGENT_REPORT_ACTION") || return 0
     handle_prompt_submenu_selection "$chosen_action"
-    case "$?" in 2) return 2 ;; 3) return 0 ;; esac
+    case "$?" in 2) return 2 ;; 3) return 0 ;; 4) return 4 ;; esac
     [[ "$chosen_action" == "$CREATE_AGENT_REPORT_ACTION" ]] || return 0
     copy_and_paste_prompt "$(make_agent_report_prompt)"
     return 2
@@ -2921,7 +2984,7 @@ show_task_plan_prompts_menu() {
 
     chosen_action=$(show_prompt_submenu "TASK_PLAN.md:" "$CREATE_TASK_PLAN_ACTION" "$EXEC_TASK_ACTION") || return 0
     handle_prompt_submenu_selection "$chosen_action"
-    case "$?" in 2) return 2 ;; 3) return 0 ;; esac
+    case "$?" in 2) return 2 ;; 3) return 0 ;; 4) return 4 ;; esac
     case "$chosen_action" in
         "$CREATE_TASK_PLAN_ACTION") copy_and_paste_prompt "$(make_task_plan_prompt)"; return 2 ;;
         "$EXEC_TASK_ACTION") copy_and_paste_prompt "$(make_exec_task_prompt)"; return 2 ;;
@@ -2934,7 +2997,7 @@ show_theory_guide_sections_menu() {
 
     chosen_action=$(show_prompt_submenu "Theory Guide Sections:" "$CREATE_THEORY_GUIDE_SECTIONS_ACTION" "$UPDATE_THEORY_GUIDE_SECTIONS_ACTION") || return 0
     handle_prompt_submenu_selection "$chosen_action"
-    case "$?" in 2) return 2 ;; 3) return 0 ;; esac
+    case "$?" in 2) return 2 ;; 3) return 0 ;; 4) return 4 ;; esac
     case "$chosen_action" in
         "$CREATE_THEORY_GUIDE_SECTIONS_ACTION") copy_and_paste_prompt "$(make_theory_guide_sections_prompt)"; return 2 ;;
         "$UPDATE_THEORY_GUIDE_SECTIONS_ACTION") copy_and_paste_prompt "$(make_update_theory_guide_sections_prompt)"; return 2 ;;
@@ -2948,7 +3011,7 @@ show_markdown_prompts_menu() {
 
     chosen_action=$(show_prompt_submenu "Markdown:" "$FIX_MARKDOWN_ACTION" "$SCIENTIFIC_COPY_EDITOR_ACTION") || return 0
     handle_prompt_submenu_selection "$chosen_action"
-    case "$?" in 2) return 2 ;; 3) return 0 ;; esac
+    case "$?" in 2) return 2 ;; 3) return 0 ;; 4) return 4 ;; esac
     case "$chosen_action" in
         "$FIX_MARKDOWN_ACTION")
             select_prompt_target_files || return 0
@@ -2974,7 +3037,7 @@ show_cpp_prompts_menu() {
 
     chosen_action=$(show_prompt_submenu "C++:" "$FIX_COMPILER_ACTION" "$REFACTOR_ACTION" "$REWRITE_ACTION" "$CLASS_PIPELINE_ACTION" "$FUNCTION_PIPELINE_ACTION") || return 0
     handle_prompt_submenu_selection "$chosen_action"
-    case "$?" in 2) return 2 ;; 3) return 0 ;; esac
+    case "$?" in 2) return 2 ;; 3) return 0 ;; 4) return 4 ;; esac
     case "$chosen_action" in
         "$FIX_COMPILER_ACTION")
             select_prompt_target_files || return 0
@@ -3021,7 +3084,7 @@ show_cfd_prompts_menu() {
 
     chosen_action=$(show_prompt_submenu "CFD:" "$FIX_LOGIC_ACTION" "$PROJECT_PIPELINE_ACTION") || return 0
     handle_prompt_submenu_selection "$chosen_action"
-    case "$?" in 2) return 2 ;; 3) return 0 ;; esac
+    case "$?" in 2) return 2 ;; 3) return 0 ;; 4) return 4 ;; esac
     case "$chosen_action" in
         "$FIX_LOGIC_ACTION")
             select_prompt_target_files || return 0
@@ -3054,7 +3117,7 @@ show_file_operations_menu() {
 
     chosen_action=$(show_prompt_submenu "File Operations:" "$SYNC_ADAPT_ACTION" "$BACKUP_FILE_ACTION" "$RESTORE_FILE_ACTION") || return 0
     handle_prompt_submenu_selection "$chosen_action"
-    case "$?" in 2) return 2 ;; 3) return 0 ;; esac
+    case "$?" in 2) return 2 ;; 3) return 0 ;; 4) return 4 ;; esac
     case "$chosen_action" in
         "$SYNC_ADAPT_ACTION")
             local target_item_ids reference_item_ids sync_prompt
@@ -3105,6 +3168,15 @@ PROMPT
     return 2
 }
 
+run_category_menu() {
+    local status
+    while true; do
+        "$1"
+        status=$?
+        [[ "$status" -eq 4 ]] || return "$status"
+    done
+}
+
 show_prompts_menu() {
     local chosen_action
     local file_path
@@ -3115,7 +3187,7 @@ show_prompts_menu() {
     local create_category64 create_name64 create_targets create_target_source
     local create_references create_reference_source create_body64 create_order_mode create_order_position
     local create_requires_input create_input_label64 create_input_placeholder64
-    local create_input_placement create_target_placement create_reference_placement
+    local create_input_placement create_target_placement create_reference_placement create_git_diff
     local -a menu_options=() category_record_fields=()
 
     while true; do
@@ -3157,7 +3229,8 @@ show_prompts_menu() {
                 create_references create_reference_source create_body64 create_order_mode \
                 create_order_position create_requires_input create_input_label64 \
                 create_input_placeholder64 create_input_placement create_target_placement \
-                create_reference_placement create_extra <<< "$create_payload"
+                create_reference_placement create_git_diff create_extra <<< "$create_payload"
+            [[ -n "$create_git_diff" ]] || create_git_diff=No
             if [[ -n "$create_extra" || -z "$create_category64" || -z "$create_name64" ||
                   -z "$create_targets" || -z "$create_target_source" ||
                   -z "$create_references" || -z "$create_reference_source" ||
@@ -3169,12 +3242,17 @@ show_prompts_menu() {
                 report_prompt_error "Invalid prompt creation request."
                 continue
             fi
-            save_prompt_edit new "" "$create_category64" "$create_name64" \
+            PROMPT_LAST_ERROR=""
+            if ! save_prompt_edit new "" "$create_category64" "$create_name64" \
                 "$create_targets" "$create_target_source" "$create_references" \
                 "$create_reference_source" "$create_body64" Save "$create_order_mode" \
                 "$create_order_position" "$create_requires_input" "$create_input_label64" \
                 "$create_input_placeholder64" "$create_input_placement" \
-                "$create_target_placement" "$create_reference_placement" || true
+                "$create_target_placement" "$create_reference_placement" \
+                "$create_git_diff"; then
+                rofi -error-message "${PROMPT_LAST_ERROR:-Prompt creation failed.}" \
+                    -p "Prompt Not Saved:" </dev/null >/dev/null || true
+            fi
             continue
         fi
         if [[ "$chosen_action" == $'\034CATEGORY_EDIT\034'* ]]; then
@@ -3208,66 +3286,66 @@ show_prompts_menu() {
         fi
         PROMPT_CATEGORY="$chosen_action"
         if [[ "$chosen_action" == "$GIT_PROMPTS_ACTION" ]]; then
-            show_git_prompts_menu
+            run_category_menu show_git_prompts_menu
             [[ "$?" -eq 2 ]] && return 0
             continue
         fi
         if [[ "$chosen_action" == "$AGENTS_PROMPTS_ACTION" ]]; then
-            show_agents_prompts_menu
+            run_category_menu show_agents_prompts_menu
             [[ "$?" -eq 2 ]] && return 0
             continue
         fi
 
         if [[ "$chosen_action" == "$FILEPATH_PROMPTS_ACTION" ]]; then
-            show_filepath_prompts_menu
+            run_category_menu show_filepath_prompts_menu
             [[ "$?" -eq 2 ]] && return 0
             continue
         fi
 
         if [[ "$chosen_action" == "$STATE_PROMPTS_ACTION" ]]; then
-            show_state_prompts_menu
+            run_category_menu show_state_prompts_menu
             [[ "$?" -eq 2 ]] && return 0
             continue
         fi
 
         if [[ "$chosen_action" == "$AGENT_REPORT_PROMPTS_ACTION" ]]; then
-            show_agent_report_prompts_menu
+            run_category_menu show_agent_report_prompts_menu
             [[ "$?" -eq 2 ]] && return 0
             continue
         fi
 
         if [[ "$chosen_action" == "$TASK_PLAN_PROMPTS_ACTION" ]]; then
-            show_task_plan_prompts_menu
+            run_category_menu show_task_plan_prompts_menu
             [[ "$?" -eq 2 ]] && return 0
             continue
         fi
 
         if [[ "$chosen_action" == "$MARKDOWN_PROMPTS_ACTION" ]]; then
-            show_markdown_prompts_menu
+            run_category_menu show_markdown_prompts_menu
             [[ "$?" -eq 2 ]] && return 0
             continue
         fi
 
         if [[ "$chosen_action" == "$CPP_PROMPTS_ACTION" ]]; then
-            show_cpp_prompts_menu
+            run_category_menu show_cpp_prompts_menu
             [[ "$?" -eq 2 ]] && return 0
             continue
         fi
 
         if [[ "$chosen_action" == "$CFD_PROMPTS_ACTION" ]]; then
-            show_cfd_prompts_menu
+            run_category_menu show_cfd_prompts_menu
             [[ "$?" -eq 2 ]] && return 0
             continue
         fi
 
         if [[ "$chosen_action" == "$FILE_OPERATIONS_PROMPTS_ACTION" ]]; then
-            show_file_operations_menu
+            run_category_menu show_file_operations_menu
             [[ "$?" -eq 2 ]] && return 0
             continue
         fi
 
         if [[ "$chosen_action" == "$THEORY_GUIDE_PROMPTS_ACTION" ]]; then
-            show_theory_guide_sections_menu
+            run_category_menu show_theory_guide_sections_menu
             [[ "$?" -eq 2 ]] && return 0
             continue
         fi
@@ -3277,12 +3355,16 @@ show_prompts_menu() {
             [[ "$chosen_action" == "$category_entry" ]] && category_found=1 && break
         done
         ((category_found)) || return 0
-        saved_choice=$(show_prompt_submenu "$chosen_action:") || continue
-        handle_prompt_submenu_selection "$saved_choice"
-        case "$?" in
-            2) return 0 ;;
-            3) continue ;;
-        esac
+        while true; do
+            saved_choice=$(show_prompt_submenu "$chosen_action:") || break
+            handle_prompt_submenu_selection "$saved_choice"
+            case "$?" in
+                2) return 0 ;;
+                3) break ;;
+                4) continue ;;
+                *) break ;;
+            esac
+        done
     done
 }
 
