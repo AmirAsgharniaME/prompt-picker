@@ -693,11 +693,8 @@ def attach_category_order_controls(grid, Gtk, position, count, adding=False):
 
 
 def prompt_display_label(position, record):
-    """Show prompt order and enabled Git Diff state beside the saved name."""
-    label = f'{position}. {clean_legacy_prompt_name(record["name"])}'
-    if record.get('git_diff', 'No') == 'Yes':
-        label += ' [Git Diff]'
-    return label
+    """Show prompt order and the saved name."""
+    return f'{position}. {clean_legacy_prompt_name(record["name"])}'
 
 
 def prompt_delete_confirmation(record):
@@ -1726,15 +1723,25 @@ def run_window(script):
             content = dialog.get_content_area()
             content.set_border_width(12)
             content.set_spacing(8)
-            grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+            grid = Gtk.Grid(column_spacing=10, row_spacing=6)
             grid.set_hexpand(True)
             grid.set_vexpand(True)
             content.pack_start(grid, True, True, 0)
 
+            def attach_form_row(label_text, widget, row):
+                line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                label = Gtk.Label(label=label_text, xalign=0)
+                label.set_size_request(220, -1)
+                label.set_halign(Gtk.Align.START)
+                line.pack_start(label, False, False, 0)
+                widget.set_hexpand(True)
+                line.pack_start(widget, True, True, 0)
+                grid.attach(line, 0, row, 2, 1)
+                return line
+
             name_entry = Gtk.Entry()
             name_entry.set_text(prompt_name)
-            grid.attach(Gtk.Label(label='Prompt Name:', xalign=0), 0, 0, 1, 1)
-            grid.attach(name_entry, 1, 0, 1, 1)
+            attach_form_row('Prompt Name:', name_entry, 0)
 
             category_combo = Gtk.ComboBoxText.new_with_entry()
             for category in self.prompt_edit_categories:
@@ -1744,56 +1751,58 @@ def run_window(script):
             if create:
                 category_entry.set_editable(False)
                 category_combo.set_sensitive(False)
-            grid.attach(Gtk.Label(label='Category:', xalign=0), 0, 1, 1, 1)
-            grid.attach(category_combo, 1, 1, 1, 1)
+            attach_form_row('Category:', category_combo, 1)
 
             targets_check = Gtk.CheckButton(label='Has Targets?')
             targets_check.set_active(record['targets'] == 'Yes')
-            grid.attach(Gtk.Label(label='Targets:', xalign=0), 0, 2, 1, 1)
-            grid.attach(targets_check, 1, 2, 1, 1)
-
             placement_options = ('bottom', 'top')
             placement_labels = ('Bottom (Append)', 'Top (Prepend)')
             references_check = Gtk.CheckButton(label='Has References?')
             references_check.set_active(record['references'] == 'Yes')
-            grid.attach(Gtk.Label(label='References:', xalign=0), 0, 4, 1, 1)
-            grid.attach(references_check, 1, 4, 1, 1)
-
             git_diff_check = Gtk.CheckButton(label='Include current project git diff?')
             git_diff_check.set_active(record.get('git_diff', 'No') == 'Yes')
-            grid.attach(Gtk.Label(label='Git Diff:', xalign=0), 0, 5, 1, 1)
-            grid.attach(git_diff_check, 1, 5, 1, 1)
-
             input_required = Gtk.CheckButton(label='Requires custom text input at runtime?')
             input_required.set_active(record['requires_user_input'] == 'Yes')
-            grid.attach(input_required, 1, 6, 1, 1)
+
+            options_grid = Gtk.Grid(column_spacing=20, row_spacing=3)
+            options_grid.attach(targets_check, 0, 0, 1, 1)
+            options_grid.attach(references_check, 1, 0, 1, 1)
+            options_grid.attach(git_diff_check, 0, 1, 1, 1)
+            options_grid.attach(input_required, 1, 1, 1, 1)
+            grid.attach(options_grid, 0, 2, 2, 1)
+
             input_label_entry = Gtk.Entry()
             input_label_entry.set_text(record['input_prompt_label'])
-            grid.attach(Gtk.Label(label='Input Dialog Title / Prompt Label:', xalign=0),
-                        0, 7, 1, 1)
-            grid.attach(input_label_entry, 1, 7, 1, 1)
+            input_label_row = attach_form_row(
+                'Input Dialog Title / Prompt Label:', input_label_entry, 3)
             input_placeholder_entry = Gtk.Entry()
             input_placeholder_entry.set_text(record['input_placeholder'])
-            grid.attach(Gtk.Label(label='Input Placeholder Token:', xalign=0), 0, 8, 1, 1)
-            grid.attach(input_placeholder_entry, 1, 8, 1, 1)
+            input_placeholder_row = attach_form_row(
+                'Input Placeholder Token:', input_placeholder_entry, 4)
             input_label_entry.set_sensitive(input_required.get_active())
             input_placeholder_entry.set_sensitive(input_required.get_active())
+            for row in (input_label_row, input_placeholder_row):
+                row.set_no_show_all(True)
+                row.set_visible(input_required.get_active())
             input_required.connect(
                 'toggled',
                 lambda check: (input_label_entry.set_sensitive(check.get_active()),
-                               input_placeholder_entry.set_sensitive(check.get_active())))
+                               input_placeholder_entry.set_sensitive(check.get_active()),
+                               input_label_row.set_visible(check.get_active()),
+                               input_placeholder_row.set_visible(check.get_active())))
 
             preview_guidance = Gtk.Label(xalign=0)
             preview_guidance.set_line_wrap(True)
             preview_guidance.set_selectable(True)
-            grid.attach(preview_guidance, 0, 10, 2, 1)
+            preview_guidance.set_max_width_chars(150)
+            grid.attach(preview_guidance, 0, 5, 2, 1)
 
             body_panes = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
             body_panes.set_wide_handle(True)
             body_panes.set_hexpand(True)
             body_panes.set_vexpand(True)
-            placement_bar = Gtk.Box(
-                orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            placement_bar = Gtk.Grid(column_spacing=10, row_spacing=6)
+            placement_bar.set_column_homogeneous(True)
             body_view = Gtk.TextView()
             body_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
             body_view.get_buffer().set_text(record['body'])
@@ -1804,35 +1813,52 @@ def run_window(script):
             body_column.pack_start(Gtk.Label(label='Prompt Body', xalign=0), False, False, 0)
             placement_controls = {}
 
-            def add_placement_control(key, label, token, saved_value):
-                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-                row.pack_start(Gtk.Label(label=label, xalign=0), False, False, 0)
+            def add_placement_control(key, label, token, saved_value, column,
+                                      active=True):
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+                title = Gtk.Label(label=label, xalign=0)
+                card.pack_start(title, False, False, 0)
                 selector = Gtk.ComboBoxText()
-                for option in placement_labels:
+                choices = (placement_labels[:1] if key == 'git_diff_placement'
+                           else placement_labels)
+                for option in choices:
                     selector.append_text(option)
                 if saved_value not in placement_options:
                     saved_value = 'bottom'
-                selector.set_active(placement_options.index(saved_value))
-                row.pack_start(selector, False, False, 0)
+                selector.set_active(
+                    0 if key == 'git_diff_placement' else
+                    placement_options.index(saved_value))
+                selector.set_sensitive(active)
+                card.pack_start(selector, False, False, 0)
                 status = Gtk.Label(xalign=0)
                 status.set_line_wrap(True)
-                status.set_max_width_chars(16)
-                row.pack_start(status, False, False, 0)
-                placement_bar.pack_start(row, False, False, 0)
+                status.set_max_width_chars(34)
+                card.pack_start(status, False, False, 0)
+                placement_bar.attach(card, column, 0, 1, 1)
                 placement_controls[key] = (selector, status, token)
 
             add_placement_control(
-                'input_placement', 'User Input Fallback Placement:',
+                'input_placement', 'User Input Fallback Placement',
                 record.get('input_placeholder') or DEFAULT_INPUT_PLACEHOLDER,
-                record.get('input_placement', 'bottom'))
+                record.get('input_placement', 'bottom'), 0,
+                active=input_required.get_active())
             add_placement_control(
-                'target_placement', 'Target Fallback Placement:',
+                'target_placement', 'Target Fallback Placement',
                 prompt_assembly.TARGET_ITEMS_PLACEHOLDER,
-                record.get('target_placement', 'bottom'))
+                record.get('target_placement', 'bottom'), 1,
+                active=targets_check.get_active())
             add_placement_control(
-                'reference_placement', 'Reference Fallback Placement:',
+                'reference_placement', 'Reference Fallback Placement',
                 prompt_assembly.REFERENCE_ITEMS_PLACEHOLDER,
-                record.get('reference_placement', 'bottom'))
+                record.get('reference_placement', 'bottom'), 2,
+                active=references_check.get_active())
+            add_placement_control(
+                'git_diff_placement', 'Git Diff Fallback Placement',
+                prompt_assembly.GIT_DIFF_PLACEHOLDER, 'bottom', 3,
+                active=False)
+            placement_controls['git_diff_placement'][0].set_tooltip_text(
+                'Git Diff is appended at the bottom when {{GIT_DIFF}} is omitted. '
+                'Place the marker in Prompt Body to choose an explicit location.')
             body_column.pack_start(body_scroller, True, True, 0)
             preview_view = Gtk.TextView()
             preview_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
@@ -1848,11 +1874,11 @@ def run_window(script):
             preview_column.pack_start(preview_scroller, True, True, 0)
             body_panes.pack1(body_column, True, False)
             body_panes.pack2(preview_column, True, False)
-            grid.attach(placement_bar, 0, 11, 2, 1)
-            grid.attach(body_panes, 0, 12, 2, 1)
+            grid.attach(placement_bar, 0, 6, 2, 1)
+            grid.attach(body_panes, 0, 7, 2, 1)
 
             order_combo, order_position = attach_prompt_order_controls(
-                grid, Gtk, record.get('position', 1), row=13,
+                grid, Gtk, record.get('position', 1), row=8,
                 initial_mode='Last' if create else 'Position')
 
             def refresh_edit_preview(*_args):
@@ -1873,14 +1899,25 @@ def run_window(script):
                     'input_placement': input_required.get_active(),
                     'target_placement': targets_check.get_active(),
                     'reference_placement': references_check.get_active(),
+                    'git_diff_placement': git_diff_check.get_active(),
                 }
                 for key, (selector, status, token) in placement_controls.items():
                     if selector.get_active() >= 0:
                         context[key] = placement_options[selector.get_active()]
-                    update_fallback_selector(
-                        body_text, input_placeholder_entry.get_text() or DEFAULT_INPUT_PLACEHOLDER
-                        if key == 'input_placement' else token,
-                        active_components[key], selector, status)
+                    if key == 'git_diff_placement':
+                        explicit = bool(active_components[key] and token in body_text)
+                        selector.set_sensitive(False)
+                        status.set_text(
+                            'Explicitly placed in body' if explicit else
+                            ('Appended at bottom when marker is omitted'
+                             if active_components[key] else 'Inactive'))
+                        status.set_sensitive(active_components[key])
+                    else:
+                        update_fallback_selector(
+                            body_text,
+                            input_placeholder_entry.get_text() or DEFAULT_INPUT_PLACEHOLDER
+                            if key == 'input_placement' else token,
+                            active_components[key], selector, status)
                 guidance_text, assembled_text = prompt_assembly.sample_assembly(
                     body_text, context)
                 preview_guidance.set_text(guidance_text)

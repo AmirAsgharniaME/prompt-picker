@@ -126,11 +126,11 @@ class GitDiffUITests(unittest.TestCase):
         fields = payload.split('\x1cCREATE_PROMPT\x1c', 1)[1].split('\t')
         self.assertEqual(fields[-1], 'Yes')
 
-    def test_prompt_list_marks_saved_git_diff_state(self):
+    def test_prompt_list_shows_name_regardless_of_git_diff_state(self):
         enabled = {'name': 'Git Review', 'git_diff': 'Yes'}
         disabled = {'name': 'Plain Review', 'git_diff': 'No'}
 
-        self.assertEqual(picker.prompt_display_label(2, enabled), '2. Git Review [Git Diff]')
+        self.assertEqual(picker.prompt_display_label(2, enabled), '2. Git Review')
         self.assertEqual(picker.prompt_display_label(3, disabled), '3. Plain Review')
 
 
