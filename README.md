@@ -5,17 +5,16 @@
 ![Python: 3](https://img.shields.io/badge/Python-3-3776AB)
 ![UI: GTK 3](https://img.shields.io/badge/UI-GTK%203-4A86CF)
 
-**Project-aware prompt generation for Linux desktops.** Prompt Picker resolves the active window's project directory, opens directly to prompt categories, and lets you choose files or indexed Markdown sections when a prompt needs them. A Bash launcher coordinates the workflow, a PyGObject GTK 3 window provides the interactive menu, and a Python catalog module parses built-in and project-defined sources.
+**Project-aware prompt generation for Linux desktops.** Prompt Picker resolves the active window's project directory, opens directly to prompt categories, and discovers files, directories, and Markdown headings when a prompt needs context. A Bash launcher coordinates the workflow, a PyGObject GTK 3 window provides the interactive menu, and a Python scanner reads the active project tree.
 
 ## Key Features
 
 - **Active project context:** on each shortcut invocation, before GTK opens, the launcher captures the active X11 window ID, title, and PID. `project_context.py` reads its CWD from `/proc`, matches shared terminal-server children to the captured terminal title, resolves the containing Git root, and shows that folder name in the picker title. If active-window lookup fails, it uses the launch directory.
 - **Direct prompt launch:** the first screen is the **Prompts** category list. The picker never asks the user to choose a project or `FILEPATH.md` inventory.
-- **Dynamic source catalog:** after a selected prompt requests **Target** or **Reference** context, the active root's optional `.prompt_sources.json` can provide file inventories or Markdown section indexes. Use **Manage Sources…** on the **Prompts** screen to edit that manifest. A root-local `FILEPATH.md` can remain the built-in file inventory source; it does not select or qualify the project root.
-- **Two focused parsers:** `filepath_inventory` reads `TYPE | LABEL | PATH` rows, including the inventory's raw-row fallback. `markdown_section_table` reads linked section titles, heading levels, and anchors from a Markdown table.
-- **Keyboard-first GTK interface:** use the Left Arrow to return to the previous stage. Menus have no textual **Back** rows. Enter confirms a single choice; in multi-select lists, Enter toggles the highlighted row. **Done** is revealed when appropriate, and Ctrl+Enter can confirm a multi-selection from the file list.
-- **Useful prompt context:** generated prompts name selected file paths and provide section headings, levels, content paths, and anchors. They direct the receiving tool to inspect the relevant files or ranges instead of embedding redundant full file contents.
-- **Prompt library:** built-in and saved prompts support target/reference selection and optional runtime text input. **Add Category** creates and orders a category, including empty categories that persist after restart. Each category row has **Add Prompt**, **Edit Category**, and **Delete Category** actions in that order. **Add Prompt** opens the full **Edit Prompt** form in create mode, with the selected category fixed, a blank prompt name and body, no copied prompt settings, and the normal new-prompt defaults. The form includes source settings, optional runtime input, independent fallbacks, **Prompt Body**, **Assembled Preview**, and ordering controls. Save creates the prompt in that category at the chosen order; Cancel leaves storage unchanged. Editing a prompt remains a separate action on its prompt row. The creation and edit forms share the fallback controls above the body and preview panes: **Input Fallback**, **Target Fallback**, and **Source Fallback**. A selector locks and reports **Explicitly placed in body** while its active token is present; removing the token re-enables its fallback choice. Edit retains each saved fallback. New prompts default to **Top (Prepend)** when a token is absent. Use `{{TARGET_REFERENCES}}` for editable targets and `{{SOURCE_REFERENCES}}` for read-only source references; every exact token occurrence is replaced with its selected section. An explicit token takes precedence over its fallback, and inactive references add no section. When all fallbacks share a placement, top sections appear as targets, source references, then runtime input before the body; bottom sections appear after the body as runtime input, targets, then source references. Runtime input replaces every configured placeholder (by default `{{USER_INPUT}}`); if absent, input is added under a single-line Markdown heading derived from the configured label, with trailing colons and question marks removed. Clipboard generation and the preview share the same assembly rules. Canceling the input dialog skips generation and clipboard changes. Edit or permanently delete a prompt from its row, or manage a category from the **Prompts** list. Category names update their associated prompts, and categories can move to a chosen one-based position. Confirmed deletion removes prompt IDs, custom records, built-in overrides, and ordering records from user storage. Active built-in IDs, built-in overrides, saved prompts, input labels and placeholders, fallback placements, and ordering are stored per user under `${XDG_CONFIG_HOME:-$HOME/.config}/prompt-picker/`.
+- **Lazy project-tree discovery:** the first target or reference request scans the active root for non-ignored files and directories, then reads `*.md` files for H1–H3 headings. Results are cached for the picker session. `FILEPATH.md`, Theory Guide files, and source manifests are ordinary project files when present; discovery does not depend on them.
+- **Keyboard-first GTK interface:** use the Left Arrow to return to the previous stage. Menus have no textual **Back** rows. Enter confirms a single choice; in multi-select lists, Enter toggles the highlighted row. **Done** is revealed when appropriate, and Ctrl+Enter can confirm a multi-selection from the candidate list.
+- **Universal prompt context:** every discovered file, directory, and Markdown heading can be selected as either an editable target or a read-only reference. Markdown headings appear under their file in the candidate list, and generated prompts include the heading level, line, and anchor.
+- **Prompt library:** built-in and saved prompts declare whether they require target/reference selection and optional runtime text input. **Add Category** creates and orders a category, including empty categories that persist after restart. Each category row has **Add Prompt**, **Edit Category**, and **Delete Category** actions in that order. **Add Prompt** opens the full **Edit Prompt** form in create mode, with the selected category fixed, a blank prompt name and body, no copied prompt settings, and the normal new-prompt defaults. The form includes target/reference capability flags, optional runtime input, independent fallbacks, **Prompt Body**, **Assembled Preview**, and ordering controls. Save creates the prompt in that category at the chosen order; Cancel leaves storage unchanged. Editing a prompt remains a separate action on its prompt row. The creation and edit forms share the fallback controls above the body and preview panes: **Input Fallback**, **Target Fallback**, and **Source Fallback**. A selector locks and reports **Explicitly placed in body** while its active token is present; removing the token re-enables its fallback choice. Edit retains each saved fallback. New prompts default to **Top (Prepend)** when a token is absent. Use `{{TARGET_REFERENCES}}` for editable targets and `{{SOURCE_REFERENCES}}` for read-only references; every exact token occurrence is replaced with its selected context. An explicit token takes precedence over its fallback, and inactive references add no context. When all fallbacks share a placement, top sections appear as targets, source references, then runtime input before the body; bottom sections appear after the body as runtime input, targets, then source references. Runtime input replaces every configured placeholder (by default `{{USER_INPUT}}`); if absent, input is added under a single-line Markdown heading derived from the configured label, with trailing colons and question marks removed. Clipboard generation and the preview share the same assembly rules. Canceling the input dialog skips generation and clipboard changes. Edit or permanently delete a prompt from its row, or manage a category from the **Prompts** list. Category names update their associated prompts, and categories can move to a chosen one-based position. Confirmed deletion removes prompt IDs, custom records, built-in overrides, and ordering records from user storage. Active built-in IDs, built-in overrides, saved prompts, input labels and placeholders, fallback placements, and ordering are stored per user under `${XDG_CONFIG_HOME:-$HOME/.config}/prompt-picker/`.
 - **Clipboard and paste flow:** after a final **Generate prompt** confirmation, the prompt is printed to standard output, copied to the clipboard, and pasted into the previously active window when available.
 
 ## Project Architecture
@@ -27,10 +26,10 @@ The repository is a flattened, standalone utility with its launcher and Python m
 ├── prompt_picker.sh       # Entry launcher and prompt workflow
 ├── picker_ui.py           # Persistent GTK 3 UI and menu orchestrator
 ├── project_context.py     # Active-window CWD and Git-root resolution
-├── source_catalog.py      # Project manifest loading, validation, and parsers
+├── source_catalog.py      # Lazy project-tree and Markdown-heading scanner
 ├── prompt_assembly.py     # Shared clipboard assembly and sample preview rules
 ├── AGENTS.md              # Repository-specific development and maintenance guide
-├── FILEPATH.md            # Optional built-in target-file inventory
+├── FILEPATH.md            # Project file; not used for discovery
 ├── README.md
 └── tests/                 # Headless unit and integration tests; opt-in X11 UI tests
     ├── test_git_remove.py
@@ -40,7 +39,7 @@ The repository is a flattened, standalone utility with its launcher and Python m
     └── test_source_catalog.py
 ```
 
-`prompt_picker.sh` captures the active window context before opening the UI and starts directly at the **Prompts** categories. `project_context.py` reads process working directories from Linux `/proc`, matches child shells for shared terminal windows using the captured title, and uses `git rev-parse --show-toplevel` to resolve the project folder displayed in the GTK title. Its fallback is the launch directory. Menu requests use a Rofi `dmenu`-style argument and selection model; `picker_ui.py` handles those requests in the GTK 3 window. `source_catalog.py` loads sources from the active root only when a selected prompt asks for target or reference context and returns stable source and item identities to the workflow. `prompt_assembly.py` replaces target, source-reference, and runtime-input tokens and places missing sections at their independent configured top or bottom positions for both the GTK preview and clipboard output.
+`prompt_picker.sh` captures the active window context before opening the UI and starts directly at the **Prompts** categories. `project_context.py` reads process working directories from Linux `/proc`, matches child shells for shared terminal windows using the captured title, and uses `git rev-parse --show-toplevel` to resolve the project folder displayed in the GTK title. Its fallback is the launch directory. Menu requests use a Rofi `dmenu`-style argument and selection model; `picker_ui.py` handles those requests in the GTK 3 window. `source_catalog.py` scans the active root only when a selected prompt asks for target or reference context and returns stable identities for files, directories, and headings. `prompt_assembly.py` replaces target, source-reference, and runtime-input tokens and places missing sections at their independent configured top or bottom positions for both the GTK preview and clipboard output.
 
 Each shortcut invocation starts a GTK window with a newly captured active-window context, so switching terminals starts the next picker with that terminal's project root. During a picker session, the Bash worker keeps one Python menu client open and the GTK window saves each request with its response. Back restores a saved menu directly. Prompt and category edit data travels as packed records, preserving tabs and newlines in prompt text across the Bash/GTK boundary.
 
@@ -51,7 +50,7 @@ The worker also keeps the serialized custom-prompt catalog in memory between men
 | Component | Purpose |
 | --- | --- |
 | Bash 4 or newer | Launches the picker and coordinates prompt workflows. |
-| Python 3 | Runs the GTK UI and source catalog. |
+| Python 3 | Runs the GTK UI and dynamic project scanner. |
 | Git | Resolves the active directory to its repository root when it is inside a repository. |
 | PyGObject (`python3-gi`) with GTK 3 | Provides the picker window and interactive menus. |
 | Rofi `dmenu` conventions | Defines the menu request interface; the included GTK window renders it. |
@@ -79,7 +78,7 @@ chmod +x prompt_picker.sh
 
 Before the GTK window opens, the launcher captures the active X11 window ID, title, and PID, then resolves the working directory through `/proc/<pid>/cwd`. For shared terminal-server processes, it reads the child shell CWD matching that window's title. Git repositories display the Git root folder name in the window title; other directories display their own folder name. If active-window lookup fails, the launch directory supplies the context. The first screen always shows **Prompts** categories, regardless of whether the active root contains `FILEPATH.md`.
 
-When a selected prompt requests targets or references, the picker loads the active root's catalog. If that root has `FILEPATH.md`, its entries can be selected as prompt context. The inventory is never used to discover or choose the active project.
+When a selected prompt requests targets or references, the picker lazily scans the active root and caches the result for that worker session. The candidate list includes non-ignored directories and files, plus H1–H3 headings nested under each Markdown file. Every candidate is available for both roles. Git ignore rules and common metadata directories are respected; roots without Markdown files or with no candidates are handled without requiring catalog files.
 
 ### Keyboard navigation
 
@@ -101,61 +100,17 @@ bash /home/your-user/Documents/prompt-picker/prompt_picker.sh
 
 Bind it to **Super+F** or another available key combination. Launching through the shortcut lets Prompt Picker capture the active window before opening its interface.
 
-## Project Roots and Source Configuration
+## Project Roots and Candidate Discovery
 
-### Active project context and source configuration
+### Active project context and scanning
 
-Every launch captures the currently active X11 window before creating the GTK window. The launcher reads the active process CWD through `/proc`; when a terminal emulator PID is shared by several windows, it identifies the shell associated with the captured window title and uses that shell's CWD. Inside a Git repository, the Git top-level directory becomes the project root. If active-window lookup fails, the launch CWD is used. No inventory selection is shown, and `FILEPATH.md` is never needed to launch or open the prompt categories.
+Every launch captures the currently active X11 window before creating the GTK window. The launcher reads the active process CWD through `/proc`; when a terminal emulator PID is shared by several windows, it identifies the shell associated with the captured window title and uses that shell's CWD. Inside a Git repository, the Git top-level directory becomes the project root. If active-window lookup fails, the launch CWD is used. No project, inventory, or source selection screen is shown.
 
-Only after a selected prompt requests target or reference context does the catalog load the active root's optional `.prompt_sources.json` and `FILEPATH.md` inventory. These files provide selectable sources within the active project; they never discover or select projects. Manifest paths, including a section parser's `contentPath`, must be non-empty root-relative paths to files within the active root. Invalid entries are reported and omitted, and malformed configuration is not silently replaced. The built-in `FILEPATH.md` source is protected from editing or removal.
-
-### Manifest schema
-
-The manifest has schema version `1` and a top-level `sources` array. Each source has a stable `id`, `path`, `displayName`, `parser`, and non-empty `allowedRoles` array. Roles can be `target`, `reference`, or both. Paths use `/` separators and are relative to the active project root.
-
-```json
-{
-  "version": 1,
-  "sources": [
-    {
-      "id": "docs.files",
-      "path": "catalogs/Docs_FILEPATH.md",
-      "displayName": "Documentation files",
-      "parser": {
-        "type": "filepath_inventory",
-        "options": {}
-      },
-      "allowedRoles": ["target", "reference"]
-    },
-    {
-      "id": "guide.sections",
-      "path": "guides/Guide_Sections.md",
-      "displayName": "Guide sections",
-      "parser": {
-        "type": "markdown_section_table",
-        "options": {
-          "contentPath": "guides/Guide.md"
-        }
-      },
-      "allowedRoles": ["target"]
-    }
-  ]
-}
-```
-
-Both paths named in each entry must exist within the active project root. For `filepath_inventory`, the source file contains rows in `TYPE | LABEL | PATH` form. For `markdown_section_table`, the index file must contain a Markdown table with `Section Title` and `Level` columns. Section-title cells must be links into the configured `contentPath`, with a `#anchor`; level values use `H1` through `H6`. For example:
-
-```markdown
-| Section Title | Level |
-| --- | --- |
-| [Quick Start](guides/Guide.md#quick-start) | H2 |
-```
-
-Each registered source is offered only for the roles listed in `allowedRoles`. Project-managed entries are stored in the active root's `.prompt_sources.json`; the built-in `FILEPATH.md` source remains protected. Source IDs should remain stable so saved prompt settings and selections continue to refer to the same source.
+The candidate scan runs only after a selected prompt asks for target or reference context. It walks the resolved project root, observes Git ignore rules (or local `.gitignore` rules outside a Git worktree), skips metadata directories, and parses Markdown headings while excluding fenced code blocks. Each file or directory has a stable project-relative locator. A heading locator includes its Markdown path, heading text, level, line, and anchor. The GTK list keeps each Markdown file beside its indented heading rows; selections use stable identities so duplicate labels cannot redirect a choice. All candidate types support both roles; prompt definitions declare only whether each role is enabled.
 
 ## Prompt Generation
 
-File selections become explicit project-relative paths in the generated prompt. Section selections carry the index path, content path, heading, heading level, and exact anchor. The generated instructions use those locators to inspect only the requested files or section ranges. Sync workflows keep edit targets and read-only references in separate groups, and a file selected in both roles remains identified as a target as well as context.
+Selections become explicit project-relative locators in the generated prompt. File and directory selections name their paths; heading selections include the heading, level, source file, line, and anchor so a receiving tool can locate only the requested range. Sync workflows keep editable targets and read-only references in separate groups, and a candidate selected in both roles retains both meanings.
 
 The picker shows a final **Generate prompt** action before output. On confirmation it writes the generated text to standard output, copies it to the X11 clipboard, and attempts to paste into the window that was active at launch. If no clipboard utility is installed, the prompt is still printed, but clipboard copying cannot complete.
 
@@ -167,7 +122,7 @@ Run the headless unit and integration suite with Python's standard `unittest` ru
 python3 -m unittest discover -s tests -v
 ```
 
-The suite covers active-window project context resolution, root discovery, manifest validation and management, source parsing, prompt UI flows, stable selection identities, and Git prompt behavior. `test_picker_gui.py` is opt-in and is skipped unless an X11 desktop is available, `xdotool` is installed, and `PICKER_GUI_TESTS=1` is set. To include those interactive tests from an X11 session, run:
+The suite covers active-window project context resolution, dynamic project scanning and candidate roles, prompt UI flows, stable selection identities, and Git prompt behavior. `test_picker_gui.py` is opt-in and is skipped unless an X11 desktop is available, `xdotool` is installed, and `PICKER_GUI_TESTS=1` is set. To include those interactive tests from an X11 session, run:
 
 ```bash
 PICKER_GUI_TESTS=1 python3 -m unittest discover -s tests -v

@@ -32,14 +32,12 @@ if [[ -n "$PICKER_PROJECT_ROOT" && -d "$PICKER_PROJECT_ROOT" ]]; then
     cd -- "$PICKER_PROJECT_ROOT" || true
 fi
 
-FILE_PATH=""
-FILE_MENU_LIST=""
 PROJECT_CATALOG_LOADED=0
 
 # Send each menu request to the persistent window. The UI replays earlier
 # answers when navigating backward, stopping before any prompt is generated.
 rofi() {
-    local status value argument source_catalog_json source_catalog_diagnostics
+    local status value argument
     local -a arguments=("$@") menu_items=()
     mapfile -t menu_items
 
@@ -52,14 +50,7 @@ rofi() {
         } >&"$MENU_BRIDGE_IN" || return 1
         IFS= read -r -d '' status <&"$MENU_BRIDGE_OUT" || return 1
         IFS= read -r -d '' value <&"$MENU_BRIDGE_OUT" || return 1
-        IFS= read -r -d '' source_catalog_json <&"$MENU_BRIDGE_OUT" || return 1
-        IFS= read -r -d '' source_catalog_diagnostics <&"$MENU_BRIDGE_OUT" || return 1
         [[ "$status" == 0 ]] || return 1
-        if [[ -n "$source_catalog_json" ]]; then
-            printf '%s\n\034PICKER_SOURCE_CATALOG\034\n%s\n\034PICKER_SOURCE_DIAGNOSTICS\034\n%s\n' \
-                "$value" "$source_catalog_json" "$source_catalog_diagnostics"
-            return 0
-        fi
         printf '%s\n' "$value"
         return 0
     fi
@@ -128,7 +119,6 @@ BACKUP_FILE_ACTION="Backup File"
 RESTORE_FILE_ACTION="Restore Files"
 DELETE_BRANCH_ACTION="Delete Current Branch"
 PROMPTS_ACTION="1. Prompts"
-THEORY_GUIDE_INDEX_ACTION="Theory Guide Sections"
 PROJECT_PIPELINE_ACTION="ApexFVM: The 5-Stage C++ Performance Pipeline for Project"
 CLASS_PIPELINE_ACTION="The 3-Stage C++ Performance Pipeline for Class"
 FUNCTION_PIPELINE_ACTION="The 3-Stage C++ Performance Pipeline for Function"
@@ -139,15 +129,13 @@ TARGET_DESC=""
 SELECTED_COUNT=0
 CHOSEN_ACTION=""
 PIPELINE_SELECTED=0
-THEORY_GUIDE_INDEX=""
-SELECTED_THEORY_SECTIONS_BLOCK=""
-SELECTED_THEORY_SECTION_LINES=""
+SELECTED_MARKDOWN_HEADINGS_BLOCK=""
+SELECTED_MARKDOWN_HEADING_IDS=""
 SELECTED_TARGET_FILE_PATHS=""
-SELECTED_SOURCE_FILE_PATHS=""
 SELECTED_TARGET_ITEM_IDS=""
 SELECTED_REFERENCE_ITEM_IDS=""
 declare -a CATALOG_SOURCE_ORDER=() CATALOG_ITEM_ORDER=()
-declare -A CATALOG_SOURCE_ID=() CATALOG_SOURCE_LABEL=() CATALOG_SOURCE_LEGACY_THEORY=() CATALOG_ITEM_SOURCE=()
+declare -A CATALOG_SOURCE_ID=() CATALOG_SOURCE_LABEL=() CATALOG_ITEM_SOURCE=()
 declare -A CATALOG_ITEM_LABEL=() CATALOG_ITEM_ROLES=() CATALOG_ITEM_JSON=()
 declare -A MODIFIED_PROMPTS=()
 declare -A PROMPT_CATEGORY_CUSTOM_COUNTS=() PROMPT_CATEGORY_BUILTIN_COUNTS=()
@@ -417,7 +405,7 @@ RULES_FILE: Markdown_Rules.md
 
 Procedure:
 1. Read RULES_FILE completely. Follow every rule in it, including the detection steps and the final checklist.
-2. Read each selected complete file target fully, if any. For selected Theory Guide sections, inspect only the selected section range(s) listed below. Find every place within those targets that breaks a rule in RULES_FILE.
+2. Read each selected complete file target fully, if any. For selected Markdown headings, inspect only the selected heading range(s) listed below. Find every place within those targets that breaks a rule in RULES_FILE.
 3. Fix each place with the edit tool. Group nearby changes into one edit.
 4. Do not change any words, numbers, LaTeX content, or meaning. Do not change prose except where a rule requires it.
 5. Go through the checklist in RULES_FILE and confirm each item against the selected targets. Fix any item that still fails.
@@ -451,8 +439,8 @@ Priority:
 - Never change the meaning of a sentence to make it read better.
 
 Procedure:
-1. Before editing, make an exact `.bak` copy beside each selected complete target file. If section ranges are selected, also make one exact backup of their source file, `Theory_Guide.md`, as `Theory_Guide.md.bak`.
-2. Read RULES_FILE completely. Read each selected complete file target fully, if any; for selected Theory Guide sections, inspect only the selected section range(s) listed below. List every symbol, term, and abbreviation within the inspected targets, and note where each is defined.
+1. Before editing, make an exact `.bak` copy beside each selected complete target file. For selected Markdown heading ranges, make one exact backup of each heading's source file, unless that file is already selected as a complete target.
+2. Read RULES_FILE completely. Read each selected complete file target fully, if any; for selected Markdown headings, inspect only the selected heading range(s) listed below. List every symbol, term, and abbreviation within the inspected targets, and note where each is defined.
 3. Make the prose fixes below with the edit tool. Group nearby changes into one edit.
 4. Edit selected targets directly. Do not print the file or the changes in the chat.
 5. Reply with a short summary: the number of edits made, then one line for each flagged item, giving its location and reason.
@@ -654,13 +642,12 @@ report_prompt_error() {
 }
 
 catalog_load_items() {
-    local rows row source_token source_label64 item_token item_label64 roles record64 legacy_theory
+    local rows row source_token source_label64 item_token item_label64 roles record64
     local catalog_root="${PICKER_PROJECT_ROOT:-}"
     CATALOG_SOURCE_ORDER=()
     CATALOG_ITEM_ORDER=()
     CATALOG_SOURCE_ID=()
     CATALOG_SOURCE_LABEL=()
-    CATALOG_SOURCE_LEGACY_THEORY=()
     CATALOG_ITEM_SOURCE=()
     CATALOG_ITEM_LABEL=()
     CATALOG_ITEM_ROLES=()
@@ -685,16 +672,6 @@ except (ValueError, TypeError):
 for source in catalog.get("sources", []):
     source_id = source.get("id", "")
     source_label = source.get("display_label", "")
-    if source_id == "builtin.filepath":
-        source_label = "FILEPATH.md files"
-    parser_options = source.get("parser_options", {})
-    legacy_theory = (
-        source_id == "builtin.theory-guide-sections"
-        or (source.get("origin_path") == "Theory_Guide_Sections.md"
-            and source.get("parser_type") == "markdown_section_table"
-            and parser_options.get("contentPath") == "Theory_Guide.md"
-            and set(source.get("allowed_roles", [])) == {"target", "reference"})
-    )
     source_token = token(source_id)
     for item in source.get("items", []):
         item_id = item.get("id", "")
@@ -709,18 +686,16 @@ for source in catalog.get("sources", []):
             encoded(item.get("display_label", "")),
             ",".join(item.get("allowed_roles", [])),
             encoded(json.dumps(record, ensure_ascii=False, separators=(",", ":"))),
-            "1" if legacy_theory else "0",
         )
         print("\t".join(fields))
-    ' "${catalog_root:-$(dirname -- "$FILE_PATH")}") || return 1
+    ' "${catalog_root:-$PICKER_PROJECT_ROOT}") || return 1
 
-    while IFS=$'\t' read -r source_token source_id64 source_label64 item_token item_label64 roles record64 legacy_theory; do
+    while IFS=$'\t' read -r source_token source_id64 source_label64 item_token item_label64 roles record64; do
         [[ -n "$item_token" ]] || continue
         if [[ -z "${CATALOG_SOURCE_ID[$source_token]+x}" ]]; then
             CATALOG_SOURCE_ORDER+=("$source_token")
             CATALOG_SOURCE_ID["$source_token"]=$(printf '%s' "$source_id64" | base64 -d 2>/dev/null) || continue
             CATALOG_SOURCE_LABEL["$source_token"]=$(printf '%s' "$source_label64" | base64 -d 2>/dev/null) || continue
-            CATALOG_SOURCE_LEGACY_THEORY["$source_token"]="$legacy_theory"
         fi
         CATALOG_ITEM_ORDER+=("$item_token")
         CATALOG_ITEM_SOURCE["$item_token"]="$source_token"
@@ -735,31 +710,23 @@ load_project_catalog() {
     ((PROJECT_CATALOG_LOADED)) && return 0
     PROJECT_CATALOG_LOADED=1
 
-    if [[ -z "$project_root" && -n "$FILE_PATH" ]]; then
-        project_root=$(dirname -- "$FILE_PATH")
-    fi
     [[ -n "$project_root" && -d "$project_root" ]] || return 0
 
-    # Project inventories and manifests are consulted only after a selected
-    # prompt asks for target or reference context. They never gate startup.
-    FILE_PATH=""
-    if [[ -f "$project_root/FILEPATH.md" ]]; then
-        FILE_PATH=$(readlink -f -- "$project_root/FILEPATH.md" 2>/dev/null || true)
-        if [[ -n "$FILE_PATH" ]]; then
-            FILE_MENU_LIST=$(get_file_menu_list)
+    # Scan only after a selected prompt requests context. The result is cached
+    # for this worker session, while every entity is eligible for both roles.
+    if [[ -n "${MENU_BRIDGE_IN:-}" && -n "${MENU_BRIDGE_OUT:-}" ]]; then
+        if ! SOURCE_CATALOG_JSON=$(rofi --scan-project "$project_root" </dev/null); then
+            report_prompt_error "Could not scan the active project at $project_root."
+            return 1
         fi
-    fi
-
-    if ! SOURCE_CATALOG_JSON=$(python3 "$SCRIPT_DIR/source_catalog.py" --root "$project_root"); then
-        report_prompt_error "Could not load the source catalog for $project_root."
+    elif ! SOURCE_CATALOG_JSON=$(python3 "$SCRIPT_DIR/source_catalog.py" --root "$project_root"); then
+        report_prompt_error "Could not scan the active project at $project_root."
         return 1
     fi
     if ! catalog_load_items; then
         report_prompt_error "Could not prepare source items for $project_root."
         return 1
     fi
-    THEORY_GUIDE_INDEX="$project_root/Theory_Guide_Sections.md"
-    [[ -f "$THEORY_GUIDE_INDEX" && -f "$project_root/Theory_Guide.md" ]] || THEORY_GUIDE_INDEX=""
 }
 
 picker_choice_ids_argument() {
@@ -773,47 +740,26 @@ picker_choice_ids_argument() {
     printf '%s' "$json" | base64 -w 0
 }
 
-catalog_source_matches_setting() {
-    local source_token="$1" configured="$2" source_id="${CATALOG_SOURCE_ID[$1]}"
-    case "$configured" in
-        Both|Available) return 0 ;;
-        FILEPATH.md) [[ "$source_id" == "builtin.filepath" ]] ;;
-        Theory_Guide_Sections.md)
-            [[ "$source_id" == "builtin.theory-guide-sections" ||
-               "${CATALOG_SOURCE_LEGACY_THEORY[$source_token]:-0}" == 1 ]]
-            ;;
-        *) return 1 ;;
-    esac
-}
-
 catalog_item_matches_role() {
-    local item_token="$1" role="$2" exclude_readmes="${3:-0}" source_id path
-    [[ ",${CATALOG_ITEM_ROLES[$item_token]:-}," == *",$role,"* ]] || return 1
-    if ((exclude_readmes)); then
-        source_id="${CATALOG_ITEM_SOURCE[$item_token]}"
-        path=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read()).get("item", {}).get("locator", {}).get("path", ""))' \
-            <<< "${CATALOG_ITEM_JSON[$item_token]}")
-        case "${path##*/}" in README|README.md) return 1 ;; esac
-    fi
-    return 0
+    local item_token="$1" role="$2"
+    [[ ",${CATALOG_ITEM_ROLES[$item_token]:-}," == *",$role,"* ]]
 }
 
 catalog_source_has_items() {
-    local source_token="$1" role="$2" configured="$3" exclude_readmes="${4:-0}" item_token
-    catalog_source_matches_setting "$source_token" "$configured" || return 1
+    local source_token="$1" role="$2" item_token
     for item_token in "${CATALOG_ITEM_ORDER[@]}"; do
         [[ "${CATALOG_ITEM_SOURCE[$item_token]}" == "$source_token" ]] || continue
-        catalog_item_matches_role "$item_token" "$role" "$exclude_readmes" && return 0
+        catalog_item_matches_role "$item_token" "$role" && return 0
     done
     return 1
 }
 
 catalog_choice_rows() {
-    local role="$1" configured="$2" exclude_readmes="${3:-0}" source_token item_token
+    local role="$1" source_token
     CATALOG_CHOICE_SOURCE_TOKENS=()
     CATALOG_CHOICE_SOURCE_LABELS=()
     for source_token in "${CATALOG_SOURCE_ORDER[@]}"; do
-        if catalog_source_has_items "$source_token" "$role" "$configured" "$exclude_readmes"; then
+        if catalog_source_has_items "$source_token" "$role"; then
             CATALOG_CHOICE_SOURCE_TOKENS+=("$source_token")
             CATALOG_CHOICE_SOURCE_LABELS+=("${CATALOG_SOURCE_LABEL[$source_token]}")
         fi
@@ -821,12 +767,12 @@ catalog_choice_rows() {
 }
 
 catalog_item_rows() {
-    local source_token="$1" role="$2" exclude_readmes="${3:-0}" item_token
+    local source_token="$1" role="$2" item_token
     CATALOG_CHOICE_ITEM_TOKENS=()
     CATALOG_CHOICE_ITEM_LABELS=()
     for item_token in "${CATALOG_ITEM_ORDER[@]}"; do
         [[ "${CATALOG_ITEM_SOURCE[$item_token]}" == "$source_token" ]] || continue
-        catalog_item_matches_role "$item_token" "$role" "$exclude_readmes" || continue
+        catalog_item_matches_role "$item_token" "$role" || continue
         CATALOG_CHOICE_ITEM_TOKENS+=("$item_token")
         CATALOG_CHOICE_ITEM_LABELS+=("${CATALOG_ITEM_LABEL[$item_token]}")
     done
@@ -884,26 +830,26 @@ for record in records:
     if kind == "file":
         path = locator.get("path", "")
         print(f"  File: {code(path)}")
-    elif kind == "section":
+    elif kind == "directory":
+        directory_path = locator.get("path", "")
+        print(f"  Directory: {code(directory_path)}")
+    elif kind == "heading":
         has_sections = True
-        content = locator.get("content_path", "")
-        index = locator.get("index_path", "")
+        content = locator.get("path", "")
         anchor = locator.get("anchor", "")
         section_heading = locator.get("heading", "")
         level = locator.get("level", "")
+        line_number = locator.get("line", item.get("line", ""))
+        level_markers = "#" * int(level)
         print(f"  Heading: {code(section_heading)}")
-        print(f"  Level: {code(level)}")
-        print(f"  Content file: {code(content)}")
+        print(f"  Level: {code(level_markers)}")
+        print(f"  File: {code(content)}")
+        print(f"  Line: {code(line_number)}")
         print(f"  Anchor: {code(anchor)}")
-        print(f"  Index file: {code(index)}")
-        line = item.get("line")
-        if line is not None:
-            print(f"  Index row: {code(line)}")
-        print(f"  Index link: {code(content + chr(35) + anchor)}")
 if has_sections and role == "target":
-    print("\nSection instructions:\n- Treat each section index as an index only. Use the exact heading, level, content file, anchor, and index row above to locate the selected range.\n- Inspect only the selected heading and its contents, ending immediately before the next heading of the same or higher level.\n- Apply the selected prompt only within the selected section ranges; do not modify unselected sections or unrelated files.\n- If selected ranges overlap, preserve the explicit selection boundaries and apply any overlapping change only once.")
+    print("\nHeading target instructions:\n- Locate each heading in its identified Markdown file by the heading text and line shown above.\n- Treat the selected heading and its contents as the target, ending immediately before the next heading of the same or higher level.\n- Apply the selected prompt only within the selected heading ranges; do not modify unselected sections or unrelated files.\n- If selected ranges overlap, preserve the explicit selection boundaries and apply any overlapping change only once.")
 elif has_sections and role == "reference":
-    print("\nThese selected section ranges are read-only reference context. Inspect only the identified ranges and do not modify them.")
+    print("\nThese selected Markdown heading ranges are read-only reference context. Inspect only the identified ranges and do not modify them.")
 ' "$heading" "$role"
 }
 
@@ -919,85 +865,59 @@ for record in json.load(sys.stdin):
 '
 }
 
-catalog_selection_has_sections() {
+catalog_selection_summary() {
     local ids="$1" records_json
     records_json=$(catalog_selection_json "$ids")
     printf '%s' "$records_json" | python3 -c '
 import json, sys
-raise SystemExit(0 if any(record.get("item", {}).get("prompt_reference", {}).get("kind") == "section"
-                          for record in json.load(sys.stdin)) else 1)
+items = []
+for record in json.load(sys.stdin):
+    locator = record.get("item", {}).get("prompt_reference", {})
+    kind = locator.get("kind")
+    path = locator.get("path", "")
+    if kind == "file":
+        items.append(f"file `{path}`")
+    elif kind == "directory":
+        items.append(f"directory `{path}/`")
+    elif kind == "heading":
+        heading = locator.get("heading", "")
+        items.append("heading `" + heading + "` in `" + path + "`")
+print(" And ".join(items))
 '
 }
 
+
 catalog_select_entities() {
-    local role="$1" selection_label="$2" configured="${3:-Both}"
-    local force_chooser="${4:-0}" exclude_readmes="${5:-0}"
-    local chooser_title="${6:-Select $role type:}" choice token source_token selected_ids=""
-    local source_id item_prompt raw_selection choice_ids chooser=0
-    local -a choice_labels=() choice_tokens=() item_tokens=() item_labels=() menu_labels=() menu_ids=()
+    local role="$1" selection_label="$2" chooser_title="${3:-Select $role entities:}"
+    local token selected_ids="" source_token raw_selection choice_ids
+    local -a item_tokens=() item_labels=()
 
     CATALOG_SELECTED_ITEMS=""
-    catalog_choice_rows "$role" "$configured" "$exclude_readmes"
-    choice_tokens=("${CATALOG_CHOICE_SOURCE_TOKENS[@]}")
-    choice_labels=("${CATALOG_CHOICE_SOURCE_LABELS[@]}")
-    if ((${#choice_tokens[@]} == 0)); then
-        report_prompt_error "No available source contains selectable $role items in the selected project."
+    catalog_choice_rows "$role"
+    if ((${#CATALOG_CHOICE_SOURCE_TOKENS[@]} == 0)); then
+        report_prompt_error "The active project contains no selectable $role entities."
         return 1
     fi
-    ((${#choice_tokens[@]} > 1)) && chooser=1
-    ((force_chooser)) && chooser=1
-
-    while true; do
-        if ((chooser)); then
-            menu_labels=("${choice_labels[@]}")
-            menu_ids=("${choice_tokens[@]}")
-            if [[ -n "$selected_ids" ]]; then
-                menu_labels+=(Done)
-                menu_ids+=("!done")
-            fi
-            choice_ids=$(picker_choice_ids_argument "${menu_ids[@]}")
-            choice=$(printf '%s\n' "${menu_labels[@]}" |
-                rofi -dmenu -i -no-custom -choice-ids "$choice_ids" -p "$chooser_title" -matching normal) || return 1
-            [[ "$choice" == "!done" ]] && break
-            [[ -n "$choice" ]] || return 1
-            source_token="$choice"
-        else
-            source_token="${choice_tokens[0]}"
-        fi
-
-        catalog_item_rows "$source_token" "$role" "$exclude_readmes"
-        item_tokens=("${CATALOG_CHOICE_ITEM_TOKENS[@]}")
-        item_labels=("${CATALOG_CHOICE_ITEM_LABELS[@]}")
-        if ((${#item_tokens[@]} == 0)); then
-            report_prompt_error "The selected source has no selectable $role items in the selected project."
-            return 1
-        fi
-        source_id="${CATALOG_SOURCE_ID[$source_token]}"
-        case "$source_id" in
-            builtin.filepath) item_prompt="Select ${selection_label} file or Done:" ;;
-            builtin.theory-guide-sections) item_prompt="Select section(s) or Done:" ;;
-            *)
-                if [[ "${CATALOG_ITEM_JSON[${item_tokens[0]}]}" == *'"kind":"section"'* ]]; then
-                    item_prompt="Select ${selection_label} section(s) or Done:"
-                else
-                    item_prompt="Select ${selection_label} item or Done:"
-                fi
-                ;;
+    source_token="${CATALOG_CHOICE_SOURCE_TOKENS[0]}"
+    catalog_item_rows "$source_token" "$role"
+    item_tokens=("${CATALOG_CHOICE_ITEM_TOKENS[@]}")
+    item_labels=("${CATALOG_CHOICE_ITEM_LABELS[@]}")
+    if ((${#item_tokens[@]} == 0)); then
+        report_prompt_error "The active project contains no selectable $role entities."
+        return 1
+    fi
+    choice_ids=$(picker_choice_ids_argument "${item_tokens[@]}")
+    raw_selection=$(printf '%s\n' "${item_labels[@]}" |
+        rofi -dmenu -i -no-custom -multi-select -choice-ids "$choice_ids" \
+            -group "$selection_label" -p "$chooser_title" -matching normal) || return 1
+    while IFS= read -r token; do
+        [[ -n "$token" && -n "${CATALOG_ITEM_JSON[$token]+x}" ]] || continue
+        catalog_item_matches_role "$token" "$role" || continue
+        case $'\n'"$selected_ids"$'\n' in
+            *$'\n'"$token"$'\n'*) ;;
+            *) selected_ids+="${selected_ids:+$'\n'}$token" ;;
         esac
-        choice_ids=$(picker_choice_ids_argument "${item_tokens[@]}")
-        raw_selection=$(printf '%s\n' "${item_labels[@]}" |
-            rofi -dmenu -i -no-custom -multi-select -choice-ids "$choice_ids" \
-                -group "$selection_label" -p "$item_prompt" -matching normal) || return 1
-        while IFS= read -r token; do
-            [[ -n "$token" && -n "${CATALOG_ITEM_JSON[$token]+x}" ]] || continue
-            catalog_item_matches_role "$token" "$role" "$exclude_readmes" || continue
-            case $'\n'"$selected_ids"$'\n' in
-                *$'\n'"$token"$'\n'*) ;;
-                *) selected_ids+="${selected_ids:+$'\n'}$token" ;;
-            esac
-        done <<< "$raw_selection"
-        ((chooser)) || break
-    done
+    done <<< "$raw_selection"
 
     [[ -n "$selected_ids" ]] || return 1
     CATALOG_SELECTED_ITEMS="$selected_ids"
@@ -1123,218 +1043,31 @@ copy_and_paste_prompt() {
     fi
 }
 
-load_theory_guide_sections() {
-    local index_file="$1" line_number=0
-    THEORY_SECTION_TITLES=()
-    THEORY_SECTION_LEVELS=()
-    THEORY_SECTION_SOURCES=()
-    THEORY_SECTION_MENU=()
-
-    while IFS=$'\t' read -r line_number title level source display; do
-        [[ -n "$title" ]] || continue
-        THEORY_SECTION_TITLES+=("$title")
-        THEORY_SECTION_LEVELS+=("$level")
-        THEORY_SECTION_SOURCES+=("$source")
-        THEORY_SECTION_MENU+=("$display")
-    done < <(python3 - "$index_file" <<'PY'
-import re
-import sys
-
-path = sys.argv[1]
-try:
-    with open(path, encoding="utf-8") as stream:
-        lines = stream.readlines()
-except OSError as error:
-    print(f"Could not read {path}: {error}", file=sys.stderr)
-    raise SystemExit(2)
-
-header_index = None
-columns = None
-for index, raw in enumerate(lines):
-    stripped = raw.strip()
-    if not stripped.startswith("|"):
-        continue
-    cells = [cell.strip() for cell in stripped.strip("|").split("|")]
-    if cells and cells[0].casefold() == "section title":
-        header_index, columns = index, cells
-        break
-
-if header_index is None or "level" not in [cell.casefold() for cell in columns]:
-    print(f"Malformed Theory Guide index: {path} has no Section Title/Level table header.", file=sys.stderr)
-    raise SystemExit(2)
-
-title_column = next(i for i, cell in enumerate(columns) if cell.casefold() == "section title")
-level_column = next(i for i, cell in enumerate(columns) if cell.casefold() == "level")
-rows = []
-for number, raw in enumerate(lines[header_index + 1:], header_index + 2):
-    stripped = raw.strip()
-    if not stripped.startswith("|"):
-        if rows:
-            break
-        continue
-    cells = [cell.strip() for cell in stripped.strip("|").split("|")]
-    if all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
-        continue
-    if len(cells) <= max(title_column, level_column):
-        print(f"Malformed Theory Guide index row {number}: missing required columns.", file=sys.stderr)
-        raise SystemExit(2)
-    if cells[0].casefold() == "section title":
-        continue
-    match = re.fullmatch(r"\[([^\]]+)\]\(([^)]+)\)", cells[title_column])
-    level = cells[level_column]
-    if not match or not re.fullmatch(r"H[1-6]", level):
-        print(f"Malformed Theory Guide index row {number}: expected a linked title and heading level.", file=sys.stderr)
-        raise SystemExit(2)
-    title, source = match.groups()
-    if not source.startswith("Theory_Guide.md#"):
-        print(f"Malformed Theory Guide index row {number}: source must point into Theory_Guide.md.", file=sys.stderr)
-        raise SystemExit(2)
-    indent = "  " * (int(level[1]) - 2 if int(level[1]) > 2 else 0)
-    display = f"{indent}{level}  {title}  [{source.split('#', 1)[1]}]"
-    rows.append((number, title, level, source, display))
-
-if not rows:
-    print(f"Malformed Theory Guide index: {path} contains no section rows.", file=sys.stderr)
-    raise SystemExit(2)
-
-for row in rows:
-    print("\t".join(map(str, row)))
-PY
-    ) || return 1
-    ((${#THEORY_SECTION_TITLES[@]} > 0))
-}
-
-make_theory_sections_block() {
-    local selected_sections="$1"
-    local selected_line selected_index first=1 source anchor source_file
-    local block='Selected Theory Guide section targets (ranges in `Theory_Guide.md`):'
-    while IFS= read -r selected_line; do
-        [[ -n "$selected_line" ]] || continue
-        for selected_index in "${!THEORY_SECTION_MENU[@]}"; do
-            if [[ "${THEORY_SECTION_MENU[selected_index]}" == "$selected_line" ]]; then
-                ((first)) || block+=$'\n'
-                block+=$'\n- Heading: `'"${THEORY_SECTION_TITLES[selected_index]}"'`'
-                block+=$'\n  Level: `'"${THEORY_SECTION_LEVELS[selected_index]}"'`'
-                source="${THEORY_SECTION_SOURCES[selected_index]}"
-                source_file="${source%%#*}"
-                anchor="${source#*#}"
-                block+=$'\n  Source file: `'"$source_file"'`'
-                block+=$'\n  Anchor: `'"$anchor"'`'
-                block+=$'\n  Index link: `'"$source"'`'
-                first=0
-                break
-            fi
-        done
-    done <<< "$selected_sections"
-    block+=$'\n\nSection instructions:\n- Treat `Theory_Guide_Sections.md` as an index only. Use each exact heading and anchor above to locate its section in `Theory_Guide.md`; do not read the entire guide just to locate it.\n- Inspect only the selected heading and its contents, ending immediately before the next heading of the same or higher level.\n- Apply the selected prompt only within the selected section range(s); do not modify unselected sections or unrelated files.\n- If selected ranges overlap because both a parent and nested section were chosen, preserve the explicit selection boundaries and apply any overlapping change only once.'
-    printf '%s' "$block"
-}
-
 make_selected_target_reference_block() {
-    local block="" path target_path source_is_target=0 section_ids=""
-
+    local block=""
     if [[ -n "$SELECTED_TARGET_ITEM_IDS" ]]; then
-        SELECTED_TARGET_FILE_PATHS=$(catalog_selection_file_paths "$SELECTED_TARGET_ITEM_IDS")
-        section_ids=$(catalog_selection_ids_of_kind "$SELECTED_TARGET_ITEM_IDS" section)
+        block=$(make_catalog_entity_block \
+            "Selected editable target entities:" target "$SELECTED_TARGET_ITEM_IDS")
     fi
-
-    if [[ -n "$SELECTED_TARGET_FILE_PATHS" ]]; then
-        block='Selected target files (complete files):'
-        while IFS= read -r path; do
-            [[ -n "$path" ]] && block+=$'\n- `'"$path"'`'
-        done <<< "$SELECTED_TARGET_FILE_PATHS"
-        block+=$'\nInspect each listed file directly and make any requested edits as directed by the selected prompt.'
-    fi
-
-    if [[ -n "$section_ids" ]]; then
+    if [[ -n "$SELECTED_REFERENCE_ITEM_IDS" ]]; then
         [[ -n "$block" ]] && block+=$'\n\n'
-        SELECTED_THEORY_SECTIONS_BLOCK=$(make_catalog_entity_block \
-            "Selected section targets (ranges in their identified content files):" target "$section_ids")
-        block+="$SELECTED_THEORY_SECTIONS_BLOCK"
+        block+=$(make_catalog_entity_block \
+            "Selected read-only reference entities:" reference "$SELECTED_REFERENCE_ITEM_IDS")
     fi
-
-    if [[ -n "$SELECTED_TARGET_FILE_PATHS" && -n "$section_ids" ]]; then
-        block+=$'\n\nBoth groups above are intended task targets. When the task requires them to be considered together, inspect their relevant contents and keep the changes consistent; do not treat either group as context only.'
-    fi
-
-    if [[ -n "$SELECTED_SOURCE_FILE_PATHS" ]]; then
-        [[ -n "$block" ]] && block+=$'\n\n'
-        block+='Selected source files (context for the selected task):'
-        while IFS= read -r path; do
-            [[ -n "$path" ]] || continue
-            block+=$'\n- `'"$path"'`'
-            while IFS= read -r target_path; do
-                [[ "$path" == "$target_path" ]] && source_is_target=1
-            done <<< "$SELECTED_TARGET_FILE_PATHS"
-        done <<< "$SELECTED_SOURCE_FILE_PATHS"
-        if ((source_is_target)); then
-            block+=$'\nUse these source files as context for the task. Any file also listed as a target file above remains an edit target; the other source files are context only.'
-        else
-            block+=$'\nUse these as source/context files only; the selected target files and section ranges above define the task targets.'
-        fi
-    fi
-
     printf '%s' "$block"
 }
 
 make_target_selection_summary() {
     local label="$1" summary=""
-    local section_ids=""
-
     if [[ -n "$SELECTED_TARGET_ITEM_IDS" ]]; then
+        SELECTED_TARGET_FILES=$(catalog_selection_summary "$SELECTED_TARGET_ITEM_IDS")
         SELECTED_TARGET_FILE_PATHS=$(catalog_selection_file_paths "$SELECTED_TARGET_ITEM_IDS")
-        section_ids=$(catalog_selection_ids_of_kind "$SELECTED_TARGET_ITEM_IDS" section)
-        SELECTED_TARGET_FILES=$(printf '%s\n' "$SELECTED_TARGET_FILE_PATHS" | awk 'NF { if (out) out = out " And "; out = out $0 } END { print out }')
-        if [[ -n "$section_ids" ]]; then
-            SELECTED_THEORY_SECTIONS_BLOCK=$(make_catalog_entity_block \
-                "Selected section targets (ranges in their identified content files):" target "$section_ids")
-        else
-            SELECTED_THEORY_SECTIONS_BLOCK=""
-        fi
-    else
-        section_ids="$SELECTED_THEORY_SECTIONS_BLOCK"
+        SELECTED_MARKDOWN_HEADINGS_BLOCK=$(make_catalog_entity_block \
+            "Selected Markdown heading targets:" target \
+            "$(catalog_selection_ids_of_kind "$SELECTED_TARGET_ITEM_IDS" heading)")
+        summary="$label: $SELECTED_TARGET_FILES"
     fi
-
-    if [[ -n "$SELECTED_TARGET_FILES" ]]; then
-        summary="$label files: $SELECTED_TARGET_FILES"
-    fi
-    if [[ -n "$section_ids" ]]; then
-        [[ -n "$summary" ]] && summary+='; '
-        summary+="$label sections selected"
-    fi
-
     printf '%s' "$summary"
-}
-
-selected_theory_guide_file_is_targeted() {
-    local path
-    while IFS= read -r path; do
-        [[ -n "$path" ]] || continue
-        [[ "$(basename -- "$path")" == "Theory_Guide.md" ]] && return 0
-    done <<< "$SELECTED_TARGET_FILE_PATHS"
-    return 1
-}
-
-select_theory_guide_sections() {
-    local selected_sections selected_line
-    load_theory_guide_sections "$THEORY_GUIDE_INDEX" || {
-        report_prompt_error "Could not load sections from $THEORY_GUIDE_INDEX. Fix the malformed index rows and try again."
-        return 1
-    }
-    selected_sections=$(printf '%s\n' "${THEORY_SECTION_MENU[@]}" |
-        rofi -dmenu -i -no-custom -multi-select -group "Theory Guide sections" -p "Select section(s) or Done:" -matching normal) || return 1
-    # A successful dialog with no rows selected is an empty confirmation. Keep
-    # the accumulated selection unchanged and let the source chooser continue.
-    [[ -n "$selected_sections" ]] || return 2
-    while IFS= read -r selected_line; do
-        [[ -n "$selected_line" ]] || continue
-        case $'\n'"$SELECTED_THEORY_SECTION_LINES"$'\n' in
-            *$'\n'"$selected_line"$'\n'*) ;;
-            *) SELECTED_THEORY_SECTION_LINES+="${SELECTED_THEORY_SECTION_LINES:+$'\n'}$selected_line" ;;
-        esac
-    done <<< "$selected_sections"
-    SELECTED_THEORY_SECTIONS_BLOCK=$(make_theory_sections_block "$SELECTED_THEORY_SECTION_LINES") || return 1
-    [[ -n "$SELECTED_THEORY_SECTIONS_BLOCK" ]]
 }
 
 show_delete_branch_message() {
@@ -1346,166 +1079,53 @@ show_delete_branch_message() {
 select_prompt_target_files() {
     local selection_role="${1:-target}"
     local selection_label="${2:-$selection_role}"
-    local selected_line selected_type selected_label target_path
-    local targets="" raw_selection group_label selected_file_paths=""
-    local selection_prompt="Select ${selection_label} file or Done:"
-    local manual_prompt="Enter ${selection_label} file path or choose Done:"
+    local heading_ids
 
     SELECTED_TARGET_FILES=""
-    if [[ "$selection_role" == "target" ]]; then
-        SELECTED_TARGET_FILE_PATHS=""
-        SELECTED_TARGET_ITEM_IDS=""
-        SELECTED_THEORY_SECTIONS_BLOCK=""
-        SELECTED_THEORY_SECTION_LINES=""
-    elif [[ "$selection_role" == "source" ]]; then
-        SELECTED_SOURCE_FILE_PATHS=""
+    SELECTED_TARGET_FILE_PATHS=""
+    SELECTED_TARGET_ITEM_IDS=""
+    SELECTED_MARKDOWN_HEADINGS_BLOCK=""
+    SELECTED_MARKDOWN_HEADING_IDS=""
+
+    load_project_catalog || return 1
+    catalog_select_entities target "$selection_label" \
+        "${SYNC_SELECTION_HEADER:-Select $selection_label entities:}" || return 1
+    SELECTED_TARGET_ITEM_IDS="$CATALOG_SELECTED_ITEMS"
+    SELECTED_TARGET_FILE_PATHS=$(catalog_selection_file_paths "$SELECTED_TARGET_ITEM_IDS")
+    heading_ids=$(catalog_selection_ids_of_kind "$SELECTED_TARGET_ITEM_IDS" heading)
+    SELECTED_MARKDOWN_HEADING_IDS="$heading_ids"
+    SELECTED_TARGET_FILES=$(catalog_selection_summary "$SELECTED_TARGET_ITEM_IDS")
+    if [[ -n "$heading_ids" ]]; then
+        SELECTED_MARKDOWN_HEADINGS_BLOCK=$(make_catalog_entity_block \
+            "Selected Markdown heading targets:" target "$heading_ids")
     fi
-
-    if [[ "$selection_role" == target ]]; then
-        load_project_catalog || return 1
-        local catalog_chooser=0 section_ids
-        catalog_choice_rows target Both 0
-        if ((${#CATALOG_CHOICE_SOURCE_TOKENS[@]})); then
-            ((${#CATALOG_CHOICE_SOURCE_TOKENS[@]} > 1)) && catalog_chooser=1
-            [[ -n "$THEORY_GUIDE_INDEX" ]] && catalog_chooser=1
-            [[ "${SYNC_SELECTION:-0}" == 1 ]] && catalog_chooser=1
-            catalog_select_entities target "$selection_label" Both "$catalog_chooser" \
-                "${SYNC_SELECTION:+1}" "${SYNC_SELECTION_HEADER:-Select target type:}" || return 1
-            SELECTED_TARGET_ITEM_IDS="$CATALOG_SELECTED_ITEMS"
-            SELECTED_TARGET_FILE_PATHS=$(catalog_selection_file_paths "$SELECTED_TARGET_ITEM_IDS")
-            SELECTED_TARGET_FILES=$(printf '%s\n' "$SELECTED_TARGET_FILE_PATHS" |
-                awk 'NF { if (out) out = out " And "; out = out $0 } END { print out }')
-            section_ids=$(catalog_selection_ids_of_kind "$SELECTED_TARGET_ITEM_IDS" section)
-            if [[ -n "$section_ids" ]]; then
-                SELECTED_THEORY_SECTIONS_BLOCK=$(make_catalog_entity_block \
-                    "Selected section targets (ranges in their identified content files):" target "$section_ids")
-                SELECTED_THEORY_SECTION_LINES="$section_ids"
-            fi
-            [[ -n "$SELECTED_TARGET_FILES$SELECTED_THEORY_SECTIONS_BLOCK" ]] || return 1
-            return 0
-        fi
-    fi
-
-    if [[ "$selection_role" == "target" && ( -n "$THEORY_GUIDE_INDEX" || "${SYNC_SELECTION:-0}" == 1 ) ]]; then
-        # This is one collection session.  Each source's Enter key only
-        # confirms that source and returns to the chooser; the chooser's
-        # explicit Done item is the only way to finish the session.
-        selected_file_paths=""
-        while true; do
-            local target_kind source_options
-            source_options="FILEPATH.md files"
-            [[ -n "$THEORY_GUIDE_INDEX" ]] && source_options+=$'\n'"$THEORY_GUIDE_INDEX_ACTION"
-            if [[ -n "$selected_file_paths$SELECTED_THEORY_SECTION_LINES" ]]; then
-                source_options+=$'\nDone'
-            fi
-            target_kind=$(printf '%s\n' "$source_options" |
-                rofi -dmenu -i -no-custom -p "${SYNC_SELECTION_HEADER:-Select target type:}" -matching normal) || return 1
-            case "$target_kind" in
-                "$THEORY_GUIDE_INDEX_ACTION")
-                    if select_theory_guide_sections; then
-                        :
-                    else
-                        local selection_status=$?
-                        ((selection_status == 2)) || return 1
-                    fi
-                    ;;
-                "FILEPATH.md files")
-                    raw_selection=$(printf '%s\n' "$FILE_MENU_LIST" |
-                        rofi -dmenu -i -no-custom -multi-select -group "$selection_label" -p "$selection_prompt" -matching normal) || return 1
-                    [[ -n "$raw_selection" ]] || continue
-                    while IFS= read -r selected_line; do
-                        [[ -n "$selected_line" ]] || continue
-                        parse_menu_line "$selected_line" selected_type selected_label target_path
-                        case $'\n'"$selected_file_paths"$'\n' in
-                            *$'\n'"$target_path"$'\n'*) ;;
-                            *)
-                                selected_file_paths+="${selected_file_paths:+$'\n'}$target_path"
-                                SELECTED_TARGET_FILES+="${SELECTED_TARGET_FILES:+ And }$target_path"
-                                ;;
-                        esac
-                    done <<< "$raw_selection"
-                    ;;
-                Done) break ;;
-                *) return 1 ;;
-            esac
-        done
-        [[ -n "$SELECTED_TARGET_FILES$SELECTED_THEORY_SECTIONS_BLOCK" ]] || return 1
-        SELECTED_TARGET_FILE_PATHS="$selected_file_paths"
-        return 0
-    fi
-
-    group_label="$selection_label (Group ${SELECTION_GROUP_INDEX:-1} of ${SELECTION_GROUP_COUNT:-1})"
-
-    if [[ -n "$FILE_PATH" ]]; then
-        raw_selection=$(printf '%s\n' "$FILE_MENU_LIST" |
-            rofi -dmenu -i -no-custom -multi-select -group "$group_label" -p "$selection_prompt" -matching normal) || return 1
-        [[ -n "$raw_selection" ]] || return 1
-        while IFS= read -r selected_line; do
-            [[ -n "$selected_line" ]] || continue
-            parse_menu_line "$selected_line" selected_type selected_label target_path
-            if [[ -n "$targets" ]]; then targets+=" And $target_path"; else targets="$target_path"; fi
-            selected_file_paths+="${selected_file_paths:+$'\n'}$target_path"
-        done <<< "$raw_selection"
-    else
-        while true; do
-            target_path=$(printf '%s\n' "Done" |
-                rofi -dmenu -i -p "$manual_prompt" -matching normal) || return 1
-            target_path=$(trim_input "$target_path")
-            [[ "$target_path" == "Done" ]] && break
-            [[ -n "$target_path" ]] || return 1
-
-            if [[ -n "$targets" ]]; then targets+=" And $target_path"; else targets="$target_path"; fi
-            selected_file_paths+="${selected_file_paths:+$'\n'}$target_path"
-        done
-    fi
-
-    [[ -n "$targets" ]] || return 1
-    SELECTED_TARGET_FILES="$targets"
-    if [[ "$selection_role" == "target" ]]; then
-        SELECTED_TARGET_FILE_PATHS="$selected_file_paths"
-    elif [[ "$selection_role" == "source" ]]; then
-        SELECTED_SOURCE_FILE_PATHS="$selected_file_paths"
-    fi
+    [[ -n "$SELECTED_TARGET_ITEM_IDS" ]] || return 1
     if [[ "$selection_role" == "remove" ]]; then
-        printf '%s' "$targets"
+        printf '%s' "$SELECTED_TARGET_FILES"
     fi
 }
 
 select_sync_entities() {
     local chooser_title="$1" selection_label="${2:-target}" role="${3:-target}"
     load_project_catalog || return 1
-    catalog_select_entities "$role" "$selection_label" Both 1 1 "$chooser_title" || return 1
+    catalog_select_entities "$role" "$selection_label" "$chooser_title" || return 1
     SYNC_SELECTED_ITEM_IDS="$CATALOG_SELECTED_ITEMS"
     SYNC_SELECTED_FILES=$(catalog_selection_file_paths "$SYNC_SELECTED_ITEM_IDS")
-    SYNC_SELECTED_SECTIONS=$(catalog_selection_ids_of_kind "$SYNC_SELECTED_ITEM_IDS" section)
+    SYNC_SELECTED_HEADINGS=$(catalog_selection_ids_of_kind "$SYNC_SELECTED_ITEM_IDS" heading)
 }
 
 make_sync_entities_block() {
-    local heading="$1" files="$2" sections="$3" item_ids="${4:-}" path selected_line selected_index
+    local heading="$1" files="$2" sections="$3" item_ids="${4:-}" role="${5:-target}" path
     if [[ -n "$item_ids" ]]; then
-        make_catalog_entity_block "$heading" "${5:-target}" "$item_ids"
+        make_catalog_entity_block "$heading" "$role" "$item_ids"
         return
     fi
-    local source source_file anchor
     printf '%s\n' "$heading"
     while IFS= read -r path; do
         [[ -n "$path" ]] && printf '\n- File: `%s`\n' "$path"
     done <<< "$files"
-    while IFS= read -r selected_line; do
-        [[ -n "$selected_line" ]] || continue
-        for selected_index in "${!THEORY_SECTION_MENU[@]}"; do
-            if [[ "${THEORY_SECTION_MENU[selected_index]}" == "$selected_line" ]]; then
-                source="${THEORY_SECTION_SOURCES[selected_index]}"
-                source_file="${source%%#*}"
-                anchor="${source#*#}"
-                printf '\n- Heading: `%s`\n  Level: `%s`\n  Source file: `%s`\n' \
-                    "${THEORY_SECTION_TITLES[selected_index]}" "${THEORY_SECTION_LEVELS[selected_index]}" "$source_file"
-                if [[ -n "$anchor" && "$anchor" != "$source" ]]; then
-                    printf '  Anchor: `%s`\n' "$anchor"
-                fi
-                break
-            fi
-        done
+    while IFS= read -r path; do
+        [[ -n "$path" ]] && printf '\n- Markdown heading: `%s`\n' "$path"
     done <<< "$sections"
 }
 
@@ -1677,19 +1297,19 @@ builtin_prompt_definition() {
         task_plan.execute) PROMPT_DEF_CATEGORY="$TASK_PLAN_PROMPTS_ACTION"; PROMPT_DEF_NAME="$EXEC_TASK_ACTION"; PROMPT_DEF_BODY=$(make_exec_task_prompt) ;;
         theory_sections.create) PROMPT_DEF_CATEGORY="$THEORY_GUIDE_PROMPTS_ACTION"; PROMPT_DEF_NAME="$CREATE_THEORY_GUIDE_SECTIONS_ACTION"; PROMPT_DEF_BODY=$(make_theory_guide_sections_prompt) ;;
         theory_sections.update) PROMPT_DEF_CATEGORY="$THEORY_GUIDE_PROMPTS_ACTION"; PROMPT_DEF_NAME="$UPDATE_THEORY_GUIDE_SECTIONS_ACTION"; PROMPT_DEF_BODY=$(make_update_theory_guide_sections_prompt) ;;
-        markdown.fix) PROMPT_DEF_CATEGORY="$MARKDOWN_PROMPTS_ACTION"; PROMPT_DEF_NAME="$FIX_MARKDOWN_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=Both; PROMPT_DEF_BODY=$(make_fix_markdown_prompt "") ;;
-        markdown.scientific_edit) PROMPT_DEF_CATEGORY="$MARKDOWN_PROMPTS_ACTION"; PROMPT_DEF_NAME="$SCIENTIFIC_COPY_EDITOR_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=Both; PROMPT_DEF_BODY=$(make_scientific_copy_editor_prompt "") ;;
-        cpp.fix) PROMPT_DEF_CATEGORY="$CPP_PROMPTS_ACTION"; PROMPT_DEF_NAME="$FIX_COMPILER_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=Both; PROMPT_DEF_BODY=$(make_fix_compiler_prompt "") ;;
-        cpp.refactor) PROMPT_DEF_CATEGORY="$CPP_PROMPTS_ACTION"; PROMPT_DEF_NAME="$REFACTOR_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=Both; PROMPT_DEF_BODY=$(make_refactor_prompt "") ;;
-        cpp.rewrite) PROMPT_DEF_CATEGORY="$CPP_PROMPTS_ACTION"; PROMPT_DEF_NAME="$REWRITE_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=Both; PROMPT_DEF_BODY=$(make_rewrite_prompt "") ;;
-        cpp.class_pipeline) PROMPT_DEF_CATEGORY="$CPP_PROMPTS_ACTION"; PROMPT_DEF_NAME="$CLASS_PIPELINE_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=Both; PROMPT_DEF_BODY='Analyze the selected C++ class through a staged performance and design review. Apply the edited prompt body to the selected targets.' ;;
-        cpp.function_pipeline) PROMPT_DEF_CATEGORY="$CPP_PROMPTS_ACTION"; PROMPT_DEF_NAME="$FUNCTION_PIPELINE_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=Both; PROMPT_DEF_BODY='Analyze the selected C++ function through a staged performance and design review. Apply the edited prompt body to the selected targets.' ;;
-        cfd.fix) PROMPT_DEF_CATEGORY="$CFD_PROMPTS_ACTION"; PROMPT_DEF_NAME="$FIX_LOGIC_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=Both; PROMPT_DEF_BODY=$(make_fix_logic_prompt "") ;;
-        cfd.project_pipeline) PROMPT_DEF_CATEGORY="$CFD_PROMPTS_ACTION"; PROMPT_DEF_NAME="$PROJECT_PIPELINE_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=Both; PROMPT_DEF_BODY='Review the selected CFD project through a staged performance and numerical implementation process. Apply the edited prompt body to the selected targets.' ;;
+        markdown.fix) PROMPT_DEF_CATEGORY="$MARKDOWN_PROMPTS_ACTION"; PROMPT_DEF_NAME="$FIX_MARKDOWN_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY=$(make_fix_markdown_prompt "") ;;
+        markdown.scientific_edit) PROMPT_DEF_CATEGORY="$MARKDOWN_PROMPTS_ACTION"; PROMPT_DEF_NAME="$SCIENTIFIC_COPY_EDITOR_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY=$(make_scientific_copy_editor_prompt "") ;;
+        cpp.fix) PROMPT_DEF_CATEGORY="$CPP_PROMPTS_ACTION"; PROMPT_DEF_NAME="$FIX_COMPILER_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY=$(make_fix_compiler_prompt "") ;;
+        cpp.refactor) PROMPT_DEF_CATEGORY="$CPP_PROMPTS_ACTION"; PROMPT_DEF_NAME="$REFACTOR_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY=$(make_refactor_prompt "") ;;
+        cpp.rewrite) PROMPT_DEF_CATEGORY="$CPP_PROMPTS_ACTION"; PROMPT_DEF_NAME="$REWRITE_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY=$(make_rewrite_prompt "") ;;
+        cpp.class_pipeline) PROMPT_DEF_CATEGORY="$CPP_PROMPTS_ACTION"; PROMPT_DEF_NAME="$CLASS_PIPELINE_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY='Analyze the selected C++ class through a staged performance and design review. Apply the edited prompt body to the selected targets.' ;;
+        cpp.function_pipeline) PROMPT_DEF_CATEGORY="$CPP_PROMPTS_ACTION"; PROMPT_DEF_NAME="$FUNCTION_PIPELINE_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY='Analyze the selected C++ function through a staged performance and design review. Apply the edited prompt body to the selected targets.' ;;
+        cfd.fix) PROMPT_DEF_CATEGORY="$CFD_PROMPTS_ACTION"; PROMPT_DEF_NAME="$FIX_LOGIC_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY=$(make_fix_logic_prompt "") ;;
+        cfd.project_pipeline) PROMPT_DEF_CATEGORY="$CFD_PROMPTS_ACTION"; PROMPT_DEF_NAME="$PROJECT_PIPELINE_ACTION"; PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-; PROMPT_DEF_BODY='Review the selected CFD project through a staged performance and numerical implementation process. Apply the edited prompt body to the selected targets.' ;;
         file_operations.sync)
             PROMPT_DEF_CATEGORY="$FILE_OPERATIONS_PROMPTS_ACTION"; PROMPT_DEF_NAME="$SYNC_ADAPT_ACTION"
-            PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=Both
-            PROMPT_DEF_REFERENCES=Yes; PROMPT_DEF_REFERENCE_SOURCE=Both
+            PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-
+            PROMPT_DEF_REFERENCES=Yes; PROMPT_DEF_REFERENCE_SOURCE=-
             PROMPT_DEF_BODY=$(cat <<'PROMPT'
 Synchronization Instructions:
 1. Treat all Reference Entities as read-only and authoritative for this synchronization task.
@@ -1698,8 +1318,8 @@ Synchronization Instructions:
 4. Never edit, rewrite, reformat, or otherwise modify any reference entity.
 5. If a target overlaps any reference entity, do not modify the overlapping reference content; ask for clarification if the requested synchronization requires changing it.
 6. For target files, edit the selected files directly.
-7. For target sections, edit only the selected section ranges in `Theory_Guide.md`; do not modify unrelated sections.
-8. Treat `Theory_Guide_Sections.md` as an index only. Locate each selected section in `Theory_Guide.md` by its exact heading and anchor, and inspect or edit only that heading's range, ending immediately before the next heading of the same or higher level.
+7. For target Markdown headings, use the selected heading, file, level, line, and anchor locators to find each range. Edit only those ranges, ending immediately before the next heading of the same or higher level.
+8. Treat heading locators as navigation context. Do not require a separate section index, and do not modify unselected headings or unrelated files.
 9. If multiple targets or references are selected, preserve their associations and avoid applying unrelated reference information to a target.
 10. Preserve existing project conventions, formatting, and LaTeX notation standards where applicable.
 11. Do not inspect, read, edit, or update any file named README or README.md.
@@ -1708,12 +1328,12 @@ PROMPT
 ) ;;
         file_operations.backup)
             PROMPT_DEF_CATEGORY="$FILE_OPERATIONS_PROMPTS_ACTION"; PROMPT_DEF_NAME="$BACKUP_FILE_ACTION"
-            PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=Both
-            PROMPT_DEF_BODY='Create a backup of each selected complete file in the same directory, using its original filename with `.bak` appended. Each backup must be an exact, byte-for-byte copy; overwrite an existing backup. Do not edit or otherwise change any target. For selected Theory Guide section ranges, also create one exact backup of the whole source file `Theory_Guide.md` as `Theory_Guide.md.bak`, unless that complete file is already selected and backed up.' ;;
+            PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-
+            PROMPT_DEF_BODY='Create a backup of each selected complete file in the same directory, using its original filename with `.bak` appended. For selected Markdown heading ranges, create one exact backup of each heading source file unless that file is already selected as a complete target. Each backup must be an exact, byte-for-byte copy; overwrite an existing backup. Do not edit or otherwise change any selected target.' ;;
         file_operations.restore)
             PROMPT_DEF_CATEGORY="$FILE_OPERATIONS_PROMPTS_ACTION"; PROMPT_DEF_NAME="$RESTORE_FILE_ACTION"
-            PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=Both
-            PROMPT_DEF_BODY='Restore each selected complete file from its neighboring `.bak` file as an exact copy, replacing the target and keeping the backup unchanged. For selected Theory Guide section ranges whose source file is not also selected as a complete target, restore only those ranges from `Theory_Guide.md.bak`; preserve every unselected section and do not modify another file. If selected ranges overlap, restore the overlapping content only once.' ;;
+            PROMPT_DEF_TARGETS=Yes; PROMPT_DEF_TARGET_SOURCE=-
+            PROMPT_DEF_BODY='Restore each selected complete file from its neighboring `.bak` file as an exact copy, replacing the target and keeping the backup unchanged. For selected Markdown heading ranges whose source file is not also selected as a complete target, restore only those ranges from the source file backup; preserve every unselected heading and do not modify another file. If selected ranges overlap, restore the overlapping content only once.' ;;
         *) return 1 ;;
     esac
     PROMPT_DEF_DEFAULT_CATEGORY="$PROMPT_DEF_CATEGORY"
@@ -2527,8 +2147,8 @@ save_prompt_edit() {
         report_prompt_error "Prompt Name and Category must be non-empty single-line values."
         return 1
     }
-    case "$targets:$target_source" in Yes:FILEPATH.md|Yes:Theory_Guide_Sections.md|Yes:Both|No:-) ;; *) report_prompt_error "Invalid target settings."; return 1 ;; esac
-    case "$references:$reference_source" in Yes:FILEPATH.md|Yes:Theory_Guide_Sections.md|Yes:Both|No:-) ;; *) report_prompt_error "Invalid reference settings."; return 1 ;; esac
+    case "$targets:$target_source" in Yes:-|No:-) ;; *) report_prompt_error "Invalid target settings."; return 1 ;; esac
+    case "$references:$reference_source" in Yes:-|No:-) ;; *) report_prompt_error "Invalid reference settings."; return 1 ;; esac
     [[ "$disposition" == Save || ( "$kind" == builtin && "$disposition" == Reset ) ]] || {
         report_prompt_error "Invalid prompt edit operation."
         return 1
@@ -3057,60 +2677,17 @@ count_category_prompts() {
 }
 
 select_custom_entities() {
-    local role="$1" configured="$2" options choice raw line type label path status
-    local SELECTED_TARGET_FILES="" SELECTED_TARGET_FILE_PATHS="" SELECTED_THEORY_SECTIONS_BLOCK="" SELECTED_THEORY_SECTION_LINES=""
-    local files=""
-    if [[ -n "$PICKER_PROJECT_ROOT" || -n "$FILE_PATH" ]]; then
-        load_project_catalog || return 1
-        local catalog_role
-        case "$role" in
-            targets) catalog_role=target ;;
-            references) catalog_role=reference ;;
-            *) report_prompt_error "Unknown saved-prompt selection role: $role."; return 1 ;;
-        esac
-        catalog_choice_rows "$catalog_role" "$configured" 0
-        if ((${#CATALOG_CHOICE_SOURCE_TOKENS[@]})); then
-            catalog_select_entities "$catalog_role" "$role" "$configured" 1 0 \
-                "Select $role type:" || return 1
-            CUSTOM_SELECTED_ITEM_IDS="$CATALOG_SELECTED_ITEMS"
-            CUSTOM_SELECTED_FILES=$(catalog_selection_file_paths "$CUSTOM_SELECTED_ITEM_IDS")
-            CUSTOM_SELECTED_SECTIONS=$(catalog_selection_ids_of_kind "$CUSTOM_SELECTED_ITEM_IDS" section)
-            return 0
-        fi
-    fi
-    while true; do
-        options=""
-        [[ "$configured" == FILEPATH.md || "$configured" == Both ]] && [[ -n "$FILE_PATH" ]] && options="FILEPATH.md files"
-        if [[ ( "$configured" == Theory_Guide_Sections.md || "$configured" == Both ) && -n "$THEORY_GUIDE_INDEX" ]]; then
-            options+="${options:+$'\n'}$THEORY_GUIDE_INDEX_ACTION"
-        fi
-        if [[ -z "$options" ]]; then
-            report_prompt_error "No configured $role source is available in this project."
-            return 1
-        fi
-        [[ -n "$files$SELECTED_THEORY_SECTION_LINES" ]] && options+=$'\nDone'
-        choice=$(printf '%s\n' "$options" | rofi -dmenu -i -no-custom -p "Select $role type:" -matching normal) || return 1
-        case "$choice" in
-            "FILEPATH.md files")
-                [[ "$configured" == FILEPATH.md || "$configured" == Both ]] && [[ -n "$FILE_PATH" ]] || return 1
-                raw=$(printf '%s\n' "$FILE_MENU_LIST" | rofi -dmenu -i -no-custom -multi-select -group "$role" -p "Select $role file or Done:" -matching normal) || return 1
-                while IFS= read -r line; do
-                    [[ -n "$line" ]] || continue
-                    parse_menu_line "$line" type label path
-                    [[ -n "$path" ]] || continue
-                    case $'\n'"$files"$'\n' in *$'\n'"$path"$'\n'*) ;; *) files+="${files:+$'\n'}$path" ;; esac
-                done <<< "$raw"
-                ;;
-            "$THEORY_GUIDE_INDEX_ACTION")
-                [[ "$configured" == Theory_Guide_Sections.md || "$configured" == Both ]] && [[ -n "$THEORY_GUIDE_INDEX" ]] || return 1
-                if select_theory_guide_sections; then :; else status=$?; ((status == 2)) || return 1; fi
-                ;;
-            Done) [[ -n "$files$SELECTED_THEORY_SECTION_LINES" ]] || continue; break ;;
-            *) return 1 ;;
-        esac
-    done
-    CUSTOM_SELECTED_FILES="$files"
-    CUSTOM_SELECTED_SECTIONS="$SELECTED_THEORY_SECTION_LINES"
+    local role="$1"
+    case "$role" in
+        targets) role=target ;;
+        references) role=reference ;;
+        *) report_prompt_error "Unknown saved-prompt selection role: $role."; return 1 ;;
+    esac
+    load_project_catalog || return 1
+    catalog_select_entities "$role" "$role" "Select $role entities:" || return 1
+    CUSTOM_SELECTED_ITEM_IDS="$CATALOG_SELECTED_ITEMS"
+    CUSTOM_SELECTED_FILES=$(catalog_selection_file_paths "$CUSTOM_SELECTED_ITEM_IDS")
+    CUSTOM_SELECTED_HEADINGS=$(catalog_selection_ids_of_kind "$CUSTOM_SELECTED_ITEM_IDS" heading)
 }
 
 run_prompt_with_settings() {
@@ -3123,23 +2700,23 @@ run_prompt_with_settings() {
     local source_placement="${13:-$PROMPT_REFERENCE_PLACEMENT_DEFAULT}"
     local target_block="" source_block="" target_has_sections=No source_has_sections=No
     local assembled64 assembled
-    local target_files="" target_sections="" target_items=""
-    local reference_files="" reference_sections="" reference_items=""
+    local target_files="" target_headings="" target_items=""
+    local reference_files="" reference_headings="" reference_items=""
     if [[ "$targets" == Yes ]]; then
         select_custom_entities targets "$target_source" || return 0
-        target_files="$CUSTOM_SELECTED_FILES"; target_sections="$CUSTOM_SELECTED_SECTIONS"
+        target_files="$CUSTOM_SELECTED_FILES"; target_headings="$CUSTOM_SELECTED_HEADINGS"
         target_items="$CUSTOM_SELECTED_ITEM_IDS"
         target_block=$(make_sync_entities_block "Editable targets (process according to the prompt body):" \
-            "$target_files" "$target_sections" "$target_items" target)
-        [[ -n "$target_sections" ]] && target_has_sections=Yes
+            "$target_files" "$target_headings" "$target_items" target)
+        [[ -n "$target_headings" ]] && target_has_sections=Yes
     fi
     if [[ "$references" == Yes ]]; then
         select_custom_entities references "$reference_source" || return 0
-        reference_files="$CUSTOM_SELECTED_FILES"; reference_sections="$CUSTOM_SELECTED_SECTIONS"
+        reference_files="$CUSTOM_SELECTED_FILES"; reference_headings="$CUSTOM_SELECTED_HEADINGS"
         reference_items="$CUSTOM_SELECTED_ITEM_IDS"
         source_block=$(make_sync_entities_block "Read-only references (do not modify):" \
-            "$reference_files" "$reference_sections" "$reference_items" reference)
-        [[ -n "$reference_sections" ]] && source_has_sections=Yes
+            "$reference_files" "$reference_headings" "$reference_items" reference)
+        [[ -n "$reference_headings" ]] && source_has_sections=Yes
     fi
     if [[ "$requires_user_input" == Yes ]]; then
         user_input=$(rofi -dmenu -multiline -runtime-input -p "$input_prompt_label" </dev/null && printf '\034') || return 0
@@ -3545,23 +3122,23 @@ show_file_operations_menu() {
     case "$?" in 2) return 2 ;; 3) return 0 ;; esac
     case "$chosen_action" in
         "$SYNC_ADAPT_ACTION")
-            local SYNC_FILE_MENU_LIST="$FILE_MENU_LIST" SYNC_SELECTED_FILES="" SYNC_SELECTED_SECTIONS=""
-            local target_files target_sections target_item_ids
-            local reference_files reference_sections reference_item_ids sync_prompt
+            local SYNC_SELECTED_FILES="" SYNC_SELECTED_HEADINGS=""
+            local target_files target_headings target_item_ids
+            local reference_files reference_headings reference_item_ids sync_prompt
             SELECTION_SUMMARY=""; SELECTION_GROUP_COUNT=2; SELECTION_GROUP_INDEX=1
             select_sync_entities "Select Target Entity/Entities (To Be Updated)" "target" target || return 0
-            target_files="$SYNC_SELECTED_FILES"; target_sections="$SYNC_SELECTED_SECTIONS"
+            target_files="$SYNC_SELECTED_FILES"; target_headings="$SYNC_SELECTED_HEADINGS"
             target_item_ids="$SYNC_SELECTED_ITEM_IDS"
             SELECTION_GROUP_INDEX=2
             select_sync_entities "Select Reference Entity/Entities (Read-Only)" "reference" reference || return 0
-            reference_files="$SYNC_SELECTED_FILES"; reference_sections="$SYNC_SELECTED_SECTIONS"
+            reference_files="$SYNC_SELECTED_FILES"; reference_headings="$SYNC_SELECTED_HEADINGS"
             reference_item_ids="$SYNC_SELECTED_ITEM_IDS"
-            [[ -n "$target_files$target_sections" && -n "$reference_files$reference_sections" ]] || return 0
+            [[ -n "$target_item_ids" && -n "$reference_item_ids" ]] || return 0
             SELECTION_SUMMARY="Target entities selected; read-only reference entities selected"
             sync_prompt=$(make_sync_entities_block 'Target Entities — To Be Updated' \
-                "$target_files" "$target_sections" "$target_item_ids" target)
+                "$target_files" "$target_headings" "$target_item_ids" target)
             sync_prompt+=$'\n\n'"$(make_sync_entities_block 'Reference Entities — Read-Only' \
-                "$reference_files" "$reference_sections" "$reference_item_ids" reference)"
+                "$reference_files" "$reference_headings" "$reference_item_ids" reference)"
             sync_prompt+=$'\n\n'$(cat <<'PROMPT'
 Synchronization Instructions:
 1. Treat all Reference Entities as read-only and authoritative for this synchronization task.
@@ -3570,11 +3147,10 @@ Synchronization Instructions:
 4. Never edit, rewrite, reformat, or otherwise modify any reference entity.
 5. If a target overlaps any reference entity, do not modify the overlapping reference content; ask for clarification if the requested synchronization requires changing it.
 6. For target files, edit the selected files directly.
-7. For target sections, edit only the selected section ranges in their identified content files; do not modify unrelated sections.
-8. Treat each section index as an index only. Use the exact heading, level, content file, anchor, and index row in each selected locator, and inspect or edit only that heading's range, ending immediately before the next heading of the same or higher level.
+7. For selected directories, inspect and modify only the selected directory and its relevant contents.
+8. For selected Markdown headings, edit only the selected heading ranges in their identified files; do not modify unrelated sections. End each range immediately before the next heading of the same or higher level.
 9. If multiple targets or references are selected, preserve their associations and avoid applying unrelated reference information to a target.
 10. Preserve existing project conventions, formatting, and LaTeX notation standards where applicable.
-11. Do not inspect, read, edit, or update any file named README or README.md.
 12. Do not embed full file contents or section bodies in this prompt.
 PROMPT
 )
@@ -3585,12 +3161,7 @@ PROMPT
             file_path="$SELECTED_TARGET_FILES"
             SELECTION_SUMMARY=$(make_target_selection_summary "target (Group 1 of 1)")
             local backup_prompt
-            backup_prompt=$(make_backup_file_prompt "$SELECTED_TARGET_FILE_PATHS")
-            if [[ -z "$SELECTED_TARGET_FILE_PATHS" && -n "$SELECTED_THEORY_SECTIONS_BLOCK" ]]; then
-                backup_prompt='Create an exact, byte-for-byte backup of `Theory_Guide.md` as `Theory_Guide.md.bak` in the same directory. Do not edit the guide or any other file. Confirm the backup path and success.'
-            elif [[ -n "$SELECTED_THEORY_SECTIONS_BLOCK" ]] && ! selected_theory_guide_file_is_targeted; then
-                backup_prompt+=$'\n\nAlso create one exact, byte-for-byte backup of `Theory_Guide.md` as `Theory_Guide.md.bak` for the selected section ranges. Do not edit the guide or any other file.'
-            fi
+            backup_prompt='Back up every selected entity. For each selected complete file, create an exact byte-for-byte neighboring copy with `.bak` appended to its filename. For each selected directory, create an exact neighboring directory copy with `.bak` appended to its name. For each selected Markdown heading, create one exact `.bak` copy of its source file unless that file is already backed up as a complete file. Do not edit the selected entities. Confirm each backup path and success.'
             copy_and_paste_prompt "$backup_prompt"
             ;;
         "$RESTORE_FILE_ACTION")
@@ -3598,12 +3169,7 @@ PROMPT
             file_path="$SELECTED_TARGET_FILES"
             SELECTION_SUMMARY=$(make_target_selection_summary "target (Group 1 of 1)")
             local restore_prompt
-            restore_prompt=$(make_restore_file_prompt "$SELECTED_TARGET_FILE_PATHS")
-            if [[ -z "$SELECTED_TARGET_FILE_PATHS" && -n "$SELECTED_THEORY_SECTIONS_BLOCK" ]]; then
-                restore_prompt='Restore only the selected Theory Guide section range(s) in `Theory_Guide.md` from `Theory_Guide.md.bak`. Locate each section by its exact heading and anchor, inspect only that selected range in the guide and backup, and replace only that range. Preserve every unselected section and do not modify another file. If selected ranges overlap, restore the overlapping content only once.'
-            elif [[ -n "$SELECTED_THEORY_SECTIONS_BLOCK" ]] && ! selected_theory_guide_file_is_targeted; then
-                restore_prompt+=$'\n\nFor selected section ranges whose source file is not also listed as a complete target file, restore only those ranges from `Theory_Guide.md.bak`, preserving all unselected sections. If a source file is already a complete target file, its complete-file restore covers its selected sections; do not restore those ranges a second time.'
-            fi
+            restore_prompt='Restore every selected entity from its neighboring `.bak` copy. Restore complete files and directories exactly, preserving the backup. For each selected Markdown heading, restore only that heading range from the source file backup, ending before the next heading of the same or higher level; preserve every unselected section. If a source file is also selected as a complete target, restore it only once.'
             copy_and_paste_prompt "$restore_prompt"
             ;;
     esac
@@ -3621,14 +3187,7 @@ show_prompts_menu() {
     local create_references create_reference_source create_body64 create_order_mode create_order_position
     local create_requires_input create_input_label64 create_input_placeholder64
     local create_input_placement create_target_placement create_source_placement
-    local source_root64=""
-    local -a source_management_args=()
     local -a menu_options=() category_record_fields=()
-
-    if [[ -n "${PICKER_PROJECT_ROOT:-}" && -d "$PICKER_PROJECT_ROOT" ]]; then
-        source_root64=$(printf '%s' "$PICKER_PROJECT_ROOT" | base64 -w 0)
-        source_management_args=(-source-management-root "$source_root64")
-    fi
 
     while true; do
         load_custom_prompts || return 0
@@ -3649,7 +3208,7 @@ show_prompts_menu() {
             printf '%s\n' "${menu_options[@]}" |
                 rofi -dmenu -i -no-custom -category-edit-records "$category_records" \
                     -category-edit-categories "$(printf '%s\n' "${PROMPT_CATEGORIES[@]}" | base64 -w 0)" \
-                    -p "Prompts:" -matching fuzzy "${source_management_args[@]}"
+                    -p "Prompts:" -matching fuzzy
         ) || return 0
         [[ -n "$chosen_action" ]] || return 0
         if [[ "$chosen_action" == $'\034CATEGORY_ADD\034'* ]]; then
@@ -3798,181 +3357,55 @@ show_prompts_menu() {
     done
 }
 
-# Generate a standard path description based on TYPE and LABEL.
-make_raw_desc() {
-    local t="$1"
-    local l="$2"
-    local p="$3"
-    local noun="file"
-
-    case "$t" in
-        CLASS|FUNCTION) noun="files" ;;
-    esac
-
-    printf '%s %s in the path: `%s`' "$l" "$noun" "$p"
-}
-
-# Build menu entries from the selected file.
-get_file_menu_list() {
-    awk -F'|' '
-    BEGIN { OFS = " | " }
-
-    /^[[:space:]]*#/ { next }
-    /^[[:space:]]*-+/ { next }
-    /^[[:space:]]*=+/ { next }
-    /^[[:space:]]*$/ { next }
-
-    {
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", $1)
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2)
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", $3)
-
-        if ($1 != "" && $2 != "" && $3 != "") {
-            print $1, $2, $3
-        } else if ($1 != "") {
-            print "<<RAW>>", $0, $0
-        }
-    }' "$FILE_PATH"
-}
-
-trim() {
-    local -n value_ref="$1"
-    value_ref="${value_ref#"${value_ref%%[![:space:]]*}"}"
-    value_ref="${value_ref%"${value_ref##*[![:space:]]}"}"
-}
-
-parse_menu_line() {
-    local line="$1"
-    local -n type_ref="$2"
-    local -n label_ref="$3"
-    local -n path_ref="$4"
-
-    IFS='|' read -r type_ref label_ref path_ref <<< "$line"
-
-    trim "$2"
-    trim "$3"
-    trim "$4"
-}
-
-describe_menu_line() {
-    local line="$1"
-    local type label path
-
-    parse_menu_line "$line" type label path
-
-    if [[ "$type" == "<<RAW>>" ]]; then
-        printf '%s' "$path"
-    else
-        make_raw_desc "$type" "$label" "$path"
-    fi
-}
-
 show_remove_prompt() {
-    local target_paths
-
-    target_paths=$(select_prompt_target_files "remove") || return 0
-    SELECTION_SUMMARY="remove (Group 1 of 1): $target_paths"
-    if [[ "$target_paths" == *" And "* ]]; then
-        REMOVE_MESSAGE="Safely remove the following files using \`git rm\` so Git properly stages the deletions, and verify with \`git status\`: $target_paths."
-    else
-        REMOVE_MESSAGE="Safely remove '$target_paths' file using \`git rm\` so Git properly stages the deletion, and verify with \`git status\`."
-    fi
-
+    local target_entities
+    select_prompt_target_files remove "entity to remove" || return 0
+    target_entities="$SELECTED_TARGET_FILES"
+    SELECTION_SUMMARY="remove (Group 1 of 1): $target_entities"
+    REMOVE_MESSAGE="Safely remove the selected entity or entities using the appropriate Git operation, preserving unrelated content. For a selected Markdown heading, remove only its heading range; for files or directories, remove only the selected paths. Verify the result with \`git status\`: $target_entities."
     copy_and_paste_prompt "$REMOVE_MESSAGE"
 }
 
 show_rename_prompt() {
-    local selected_line current_desc target_path new_name rename_desc=""
-    local next_action selected_type selected_label
-
-    load_project_catalog || return 1
+    local selected_entities new_name rename_desc="" next_action
     while true; do
-        if [[ -n "$FILE_PATH" ]]; then
-            selected_line=$(
-                printf '%s\n' "$FILE_MENU_LIST" |
-                    rofi -dmenu -i -no-custom -p "Select file to rename:" -matching normal
-            ) || exit 0
-            [[ -n "$selected_line" ]] || exit 0
-
-            current_desc=$(describe_menu_line "$selected_line")
-            parse_menu_line "$selected_line" selected_type selected_label target_path
-        else
-            target_path=$(rofi -dmenu -p "Enter file path to rename:" </dev/null) || exit 0
-            target_path=$(trim_input "$target_path")
-            [[ -n "$target_path" ]] || exit 0
-            current_desc="$target_path"
-        fi
-
-        new_name=$(rofi -dmenu -p "Enter new name for $target_path:" </dev/null) || exit 0
+        select_prompt_target_files target "entity to rename" || return 0
+        selected_entities="$SELECTED_TARGET_FILES"
+        new_name=$(rofi -dmenu -p "Enter the new name for $selected_entities:" </dev/null) || return 0
         new_name=$(trim_input "$new_name")
-        [[ -n "$new_name" ]] || exit 0
-
-        if [[ -n "$rename_desc" ]]; then
-            rename_desc+=" And "
-        fi
-        rename_desc+="$current_desc to \`$new_name\`"
-
-        next_action=$(
-            printf '%s\n' "1. Add File" "2. Done" |
-                rofi -dmenu -i -no-custom -p "Select another file or finish:" -matching fuzzy
-        )
-
+        [[ -n "$new_name" ]] || return 0
+        [[ -n "$rename_desc" ]] && rename_desc+=" And "
+        rename_desc+="$selected_entities to `$new_name`"
+        next_action=$(printf '%s\n' "1. Add Entity" "2. Done" |
+            rofi -dmenu -i -no-custom -p "Select another entity or finish:" -matching fuzzy) || return 0
         case "$next_action" in
-            "1. Add File") ;;
+            "1. Add Entity") ;;
             "2. Done") break ;;
-            *) exit 0 ;;
+            *) return 0 ;;
         esac
     done
-
-    RENAME_MESSAGE="Rename $rename_desc using \`git mv\` so Git tracks each rename without losing history. Then verify with \`git status\`."
-    copy_and_paste_prompt "$RENAME_MESSAGE"
+    copy_and_paste_prompt "Rename $rename_desc. Preserve project conventions and update references affected by each selected entity's new name or path."
 }
 
 show_move_prompt() {
-    local selected_line current_desc target_path new_path move_desc=""
-    local next_action selected_type selected_label
-
-    load_project_catalog || return 1
+    local selected_entities new_path move_desc="" next_action
     while true; do
-        if [[ -n "$FILE_PATH" ]]; then
-            selected_line=$(
-                printf '%s\n' "$FILE_MENU_LIST" |
-                    rofi -dmenu -i -no-custom -p "Select file to move:" -matching normal
-            ) || exit 0
-            [[ -n "$selected_line" ]] || exit 0
-
-            current_desc=$(describe_menu_line "$selected_line")
-            parse_menu_line "$selected_line" selected_type selected_label target_path
-        else
-            target_path=$(rofi -dmenu -p "Enter file path to move:" </dev/null) || exit 0
-            target_path=$(trim_input "$target_path")
-            [[ -n "$target_path" ]] || exit 0
-            current_desc="$target_path"
-        fi
-
-        new_path=$(rofi -dmenu -p "Enter new path for $target_path:" </dev/null) || exit 0
+        select_prompt_target_files target "entity to move" || return 0
+        selected_entities="$SELECTED_TARGET_FILES"
+        new_path=$(rofi -dmenu -p "Enter the new path or location for $selected_entities:" </dev/null) || return 0
         new_path=$(trim_input "$new_path")
-        [[ -n "$new_path" ]] || exit 0
-
-        if [[ -n "$move_desc" ]]; then
-            move_desc+=" And "
-        fi
-        move_desc+="$current_desc to \`$new_path\`"
-
-        next_action=$(
-            printf '%s\n' "1. Add File" "2. Done" |
-                rofi -dmenu -i -no-custom -p "Select another file or finish:" -matching fuzzy
-        )
-
+        [[ -n "$new_path" ]] || return 0
+        [[ -n "$move_desc" ]] && move_desc+=" And "
+        move_desc+="$selected_entities to `$new_path`"
+        next_action=$(printf '%s\n' "1. Add Entity" "2. Done" |
+            rofi -dmenu -i -no-custom -p "Select another entity or finish:" -matching fuzzy) || return 0
         case "$next_action" in
-            "1. Add File") ;;
+            "1. Add Entity") ;;
             "2. Done") break ;;
-            *) exit 0 ;;
+            *) return 0 ;;
         esac
     done
-
-    MOVE_MESSAGE="Move $move_desc using \`git mv\` so Git tracks each move as a rename without losing history. Then verify with \`git status\`."
-    copy_and_paste_prompt "$MOVE_MESSAGE"
+    copy_and_paste_prompt "Move $move_desc. Preserve project conventions and update references affected by each selected entity's new path."
 }
 
 show_prompts_menu || exit 1

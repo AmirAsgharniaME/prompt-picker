@@ -10,10 +10,8 @@ import subprocess
 import sys
 import tempfile
 import threading
-import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import source_catalog
 import prompt_assembly
 
 DEFAULT_INPUT_PROMPT_LABEL = prompt_assembly.DEFAULT_INPUT_PROMPT_LABEL
@@ -48,6 +46,8 @@ def menu_client(arguments):
 
 def menu_stream_client():
     """Serve Bash menu calls through one long-lived Python process."""
+    import source_catalog
+
     buffer = bytearray()
 
     def read_field():
@@ -76,25 +76,26 @@ def menu_stream_client():
                 return 1
             request = {'arguments': arguments, 'items': items,
                        'generation': generation}
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                client.connect(os.environ['PICKER_SOCKET'])
-                stream = client.makefile('rwb')
-                stream.write((json.dumps(request) + '\n').encode())
-                stream.flush()
-                response = stream.readline()
-                if not response:
-                    status, value = 1, ''
-                else:
-                    reply = json.loads(response)
-                    status = 1 if reply.get('cancel') else 0
-                    value = '' if status else reply['value']
+            if arguments[:1] == ['--scan-project'] and len(arguments) == 2:
+                catalog = source_catalog.scan_project_candidates(arguments[1])
+                status = 0
+                value = json.dumps(catalog.to_dict(), ensure_ascii=False)
+            else:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.connect(os.environ['PICKER_SOCKET'])
+                    stream = client.makefile('rwb')
+                    stream.write((json.dumps(request) + '\n').encode())
+                    stream.flush()
+                    response = stream.readline()
+                    if not response:
+                        status, value = 1, ''
+                    else:
+                        reply = json.loads(response)
+                        status = 1 if reply.get('cancel') else 0
+                        value = '' if status else reply['value']
         except (OSError, ValueError, KeyError, TypeError):
             status, value = 1, ''
-        source_catalog_json = reply.get('source_catalog_json', '') if status == 0 else ''
-        source_catalog_diagnostics = reply.get('source_catalog_diagnostics', '') if status == 0 else ''
-        output.write(str(status).encode() + b'\0' + value.encode('utf-8') + b'\0' +
-                     source_catalog_json.encode('utf-8') + b'\0' +
-                     source_catalog_diagnostics.encode('utf-8') + b'\0')
+        output.write(str(status).encode() + b'\0' + value.encode('utf-8') + b'\0')
         output.flush()
 
 
@@ -354,7 +355,7 @@ class MultiSelection:
                 if identity in self.selected]
 
     def panel_empty_message(self):
-        return 'No files selected' if not self.selected else ''
+        return 'No entities selected' if not self.selected else ''
 
     def display(self, index):
         marker = '✓  ' if self.item_ids[index] in self.selected else '□  '
@@ -366,9 +367,9 @@ class MultiSelection:
     def validation_error(self):
         count = len(self.selected)
         if count < self.minimum:
-            return f"Select at least {self.minimum} file{'s' if self.minimum != 1 else ''}."
+            return f"Select at least {self.minimum} entit{'y' if self.minimum == 1 else 'ies'}."
         if self.maximum is not None and count > self.maximum:
-            return f"Select no more than {self.maximum} file{'s' if self.maximum != 1 else ''}."
+            return f"Select no more than {self.maximum} entit{'y' if self.maximum == 1 else 'ies'}."
         return None
 
 
@@ -655,59 +656,6 @@ def delete_prompt_action_payload(record, response, affirmative_response):
     return '\x1cDELETE\x1c' + record['kind'] + '\t' + record['id']
 
 
-def source_management_root(arguments):
-    """Decode the active project root attached to the Prompts menu."""
-    if '-source-management-root' not in arguments:
-        return None
-    index = arguments.index('-source-management-root') + 1
-    if index >= len(arguments):
-        return None
-    try:
-        root = base64.b64decode(arguments[index], validate=True).decode('utf-8')
-    except (ValueError, UnicodeDecodeError):
-        return None
-    return root if root else None
-
-
-def source_form_entry(display_name, path, parser_type, content_path,
-                      allowed_roles, source_id=None):
-    """Build the v1 manifest object represented by the source form."""
-    parser_options = ({'contentPath': content_path.strip()}
-                      if parser_type == source_catalog.PARSER_MARKDOWN_SECTION_TABLE else {})
-    return {
-        'id': source_id or 'source-' + uuid.uuid4().hex,
-        'path': path.strip(),
-        'displayName': display_name.strip(),
-        'parser': {'type': parser_type, 'options': parser_options},
-        'allowedRoles': [role for role in ('target', 'reference')
-                         if role in allowed_roles],
-    }
-
-
-def source_parser_choices(current_type):
-    """Return editor choices and a supported active parser type."""
-    choices = tuple((parser_type, parser_type)
-                    for parser_type in source_catalog.SUPPORTED_PARSER_TYPES)
-    active_type = (current_type if current_type in source_catalog.SUPPORTED_PARSER_TYPES
-                   else source_catalog.PARSER_FILEPATH_INVENTORY)
-    return choices, active_type
-
-
-def source_management_row(record):
-    """Format one management row without using its label as its identity."""
-    roles = record.get('allowedRoles', [])
-    if not isinstance(roles, list) or any(not isinstance(role, str) for role in roles):
-        roles = []
-    role_text = ', '.join(roles) or 'none'
-    name = str(record.get('displayName') or 'Unnamed source')
-    if record.get('kind') == 'builtin':
-        name = '[Built-in] ' + name
-    return (record.get('identity', ''), name, str(record.get('path', '')),
-            str(record.get('parserType', '')), role_text,
-            str(record.get('status', '')),
-            bool(record.get('editable')))
-
-
 def run_window(script):
     import gi
     gi.require_version('Gtk', '3.0')
@@ -798,7 +746,7 @@ def run_window(script):
             self.view.connect('row-activated', self.row_activated)
             scroller = Gtk.ScrolledWindow()
             scroller.add(self.view)
-            self.selection_panel = Gtk.Frame(label='Selected files')
+            self.selection_panel = Gtk.Frame(label='Selected entities')
             self.selection_panel.set_size_request(200, -1)
             self.selection_list = Gtk.ListBox()
             self.selection_list.set_selection_mode(Gtk.SelectionMode.NONE)
@@ -806,7 +754,7 @@ def run_window(script):
             selection_scroller = Gtk.ScrolledWindow()
             selection_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
             selection_scroller.add(self.selection_list)
-            self.selection_empty = Gtk.Label(label='No files selected', xalign=0)
+            self.selection_empty = Gtk.Label(label='No entities selected', xalign=0)
             self.selection_empty.set_line_wrap(True)
             selection_content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             self.done_action = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -827,12 +775,9 @@ def run_window(script):
             self.back_button.connect('clicked', lambda *_: self.back())
             self.forward_button = Gtk.Button(label='Forward')
             self.forward_button.connect('clicked', lambda *_: self.forward())
-            self.sources_button = Gtk.Button(label='Manage Sources…')
-            self.sources_button.connect('clicked', self.manage_project_sources)
-            self.sources_button.hide()
             cancel = Gtk.Button(label='Cancel')
             cancel.connect('clicked', self.close_window)
-            self.toggle_button = Gtk.Button(label='Toggle file')
+            self.toggle_button = Gtk.Button(label='Toggle entity')
             self.toggle_button.connect('clicked', lambda *_: self.toggle_current())
             self.done_button = Gtk.Button(label='Select')
             self.done_button.set_can_focus(True)
@@ -840,7 +785,7 @@ def run_window(script):
             self.done_button.connect('clicked', lambda *_: self.accept())
             self.done_action.pack_start(self.done_button, False, False, 0)
             for button in (self.back_button, self.forward_button,
-                           self.sources_button, cancel, self.toggle_button):
+                           cancel, self.toggle_button):
                 buttons.add(button)
             box.pack_start(buttons, False, False, 0)
             threading.Thread(target=self.serve, daemon=True).start()
@@ -1185,11 +1130,6 @@ def run_window(script):
                     self.close_window()
                     return False
             self.title = args[args.index('-p') + 1] if '-p' in args else 'Select:'
-            self.source_management_root = source_management_root(args)
-            if self.source_management_root and self.title == 'Prompts:':
-                self.sources_button.show()
-            else:
-                self.sources_button.hide()
             if os.environ.get('PICKER_DEBUG'):
                 print('MENU', index, self.title, request['items'], file=sys.stderr, flush=True)
             self.by_index = '-format' in args and args[args.index('-format') + 1] == 'i'
@@ -1655,8 +1595,8 @@ def run_window(script):
             category = category_record['category']
             record = {
                 'kind': 'new', 'id': '', 'category': category, 'name': '',
-                'targets': 'No', 'target_source': 'FILEPATH.md',
-                'references': 'No', 'reference_source': 'FILEPATH.md', 'body': '',
+                'targets': 'No', 'target_source': '-',
+                'references': 'No', 'reference_source': '-', 'body': '',
                 'overridden': False,
                 'position': category_record['custom_count'] +
                             category_record['builtin_count'] + 1,
@@ -1666,8 +1606,8 @@ def run_window(script):
                 'input_placement': 'top', 'target_placement': 'top',
                 'source_placement': 'top',
                 'default_category': category, 'default_name': '',
-                'default_targets': 'No', 'default_target_source': 'FILEPATH.md',
-                'default_references': 'No', 'default_reference_source': 'FILEPATH.md',
+                'default_targets': 'No', 'default_target_source': '-',
+                'default_references': 'No', 'default_reference_source': '-',
                 'default_body': '', 'default_requires_user_input': 'No',
                 'default_input_prompt_label': DEFAULT_INPUT_PROMPT_LABEL,
                 'default_input_placeholder': DEFAULT_INPUT_PLACEHOLDER,
@@ -1713,40 +1653,17 @@ def run_window(script):
             grid.attach(Gtk.Label(label='Category:', xalign=0), 0, 1, 1, 1)
             grid.attach(category_combo, 1, 1, 1, 1)
 
-            source_options = ('FILEPATH.md', 'Theory_Guide_Sections.md', 'Both')
             targets_check = Gtk.CheckButton(label='Has Targets?')
             targets_check.set_active(record['targets'] == 'Yes')
-            target_source = Gtk.ComboBoxText()
-            for option in source_options:
-                target_source.append_text(option)
-            target_source.set_active(source_options.index(record['target_source'])
-                                     if record['target_source'] in source_options else 0)
-            target_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            target_row.pack_start(targets_check, False, False, 0)
-            target_row.pack_start(target_source, True, True, 0)
             grid.attach(Gtk.Label(label='Targets:', xalign=0), 0, 2, 1, 1)
-            grid.attach(target_row, 1, 2, 1, 1)
-            target_source.set_sensitive(targets_check.get_active())
-            targets_check.connect('toggled',
-                                  lambda check: target_source.set_sensitive(check.get_active()))
+            grid.attach(targets_check, 1, 2, 1, 1)
 
             placement_options = ('bottom', 'top')
             placement_labels = ('Bottom (Append)', 'Top (Prepend)')
             references_check = Gtk.CheckButton(label='Has References?')
             references_check.set_active(record['references'] == 'Yes')
-            reference_source = Gtk.ComboBoxText()
-            for option in source_options:
-                reference_source.append_text(option)
-            reference_source.set_active(source_options.index(record['reference_source'])
-                                        if record['reference_source'] in source_options else 0)
-            reference_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            reference_row.pack_start(references_check, False, False, 0)
-            reference_row.pack_start(reference_source, True, True, 0)
             grid.attach(Gtk.Label(label='References:', xalign=0), 0, 4, 1, 1)
-            grid.attach(reference_row, 1, 4, 1, 1)
-            reference_source.set_sensitive(references_check.get_active())
-            references_check.connect('toggled',
-                                     lambda check: reference_source.set_sensitive(check.get_active()))
+            grid.attach(references_check, 1, 4, 1, 1)
 
             input_required = Gtk.CheckButton(label='Requires custom text input at runtime?')
             input_required.set_active(record['requires_user_input'] == 'Yes')
@@ -1842,11 +1759,9 @@ def run_window(script):
             def refresh_edit_preview(*_args):
                 context = {
                     'targets': 'Yes' if targets_check.get_active() else 'No',
-                    'target_source': (target_source.get_active_text()
-                                      if targets_check.get_active() else '-'),
+                    'target_source': '-',
                     'references': 'Yes' if references_check.get_active() else 'No',
-                    'reference_source': (reference_source.get_active_text()
-                                        if references_check.get_active() else '-'),
+                    'reference_source': '-',
                     'requires_user_input': 'Yes' if input_required.get_active() else 'No',
                     'input_prompt_label': input_label_entry.get_text(),
                     'input_placeholder': input_placeholder_entry.get_text(),
@@ -1881,8 +1796,7 @@ def run_window(script):
 
             body_view.connect('key-press-event', confirm_edit_on_ctrl_enter)
             preview_view.connect('key-press-event', confirm_edit_on_ctrl_enter)
-            for widget in (targets_check, target_source,
-                           references_check, reference_source,
+            for widget in (targets_check, references_check,
                            input_required, input_label_entry, input_placeholder_entry):
                 widget.connect('changed' if isinstance(widget, (Gtk.ComboBox, Gtk.Entry))
                                else 'toggled', refresh_edit_preview)
@@ -1895,8 +1809,6 @@ def run_window(script):
             reset_selected = False
             dialog.show_all()
             order_position.set_sensitive(order_combo.get_active_text() == 'Position')
-            target_source.set_sensitive(targets_check.get_active())
-            reference_source.set_sensitive(references_check.get_active())
             refresh_edit_preview()
             if create:
                 def focus_prompt_name():
@@ -1909,16 +1821,12 @@ def run_window(script):
                     name_entry.set_text(record['default_name'])
                     category_entry.set_text(record['default_category'])
                     targets_check.set_active(record['default_targets'] == 'Yes')
-                    target_source.set_active(source_options.index(record['default_target_source'])
-                                             if record['default_target_source'] in source_options else 0)
                     target_selector = placement_controls['target_placement'][0]
                     target_selector.set_active(placement_options.index(
                         record.get('default_target_placement', 'bottom')
                         if record.get('default_target_placement', 'bottom') in placement_options
                         else 'bottom'))
                     references_check.set_active(record['default_references'] == 'Yes')
-                    reference_source.set_active(source_options.index(record['default_reference_source'])
-                                                if record['default_reference_source'] in source_options else 0)
                     source_selector = placement_controls['source_placement'][0]
                     source_selector.set_active(placement_options.index(
                         record.get('default_source_placement', 'bottom')
@@ -1969,10 +1877,8 @@ def run_window(script):
                                     name_value == record['default_name'] and
                                     category_value == record['default_category'] and
                                     targets_check.get_active() == (record['default_targets'] == 'Yes') and
-                                    (target_source.get_active_text() if targets_check.get_active() else '-') == record['default_target_source'] and
                                     placement_options[target_placement.get_active()] == record.get('default_target_placement', 'bottom') and
                                     references_check.get_active() == (record['default_references'] == 'Yes') and
-                                    (reference_source.get_active_text() if references_check.get_active() else '-') == record['default_reference_source'] and
                                     placement_options[source_placement.get_active()] == record.get('default_source_placement', 'bottom') and
                                     input_required.get_active() == (record['default_requires_user_input'] == 'Yes') and
                                     input_label_value == record['default_input_prompt_label'] and
@@ -1983,9 +1889,9 @@ def run_window(script):
                           base64.b64encode(category_value.encode()).decode('ascii'),
                           base64.b64encode(name_value.encode()).decode('ascii'),
                           'Yes' if targets_check.get_active() else 'No',
-                          target_source.get_active_text() if targets_check.get_active() else '-',
+                          '-',
                           'Yes' if references_check.get_active() else 'No',
-                          reference_source.get_active_text() if references_check.get_active() else '-',
+                          '-',
                           base64.b64encode(body_value.encode()).decode('ascii') or '-',
                           'Reset' if reset_to_default else 'Save',
                           order_combo.get_active_text(), str(order_position.get_value_as_int()),
@@ -2001,9 +1907,9 @@ def run_window(script):
                     value = prompt_creation_action_payload([
                         category_value, name_value,
                         'Yes' if targets_check.get_active() else 'No',
-                        target_source.get_active_text() if targets_check.get_active() else '-',
+                        '-',
                         'Yes' if references_check.get_active() else 'No',
-                        reference_source.get_active_text() if references_check.get_active() else '-',
+                        '-',
                         body_value, order_combo.get_active_text(),
                         order_position.get_value_as_int(),
                         'Yes' if input_required.get_active() else 'No',
@@ -2024,242 +1930,6 @@ def run_window(script):
                     self.reply(conn, value)
                 return
 
-        def source_management_message(self, message, warning=True):
-            dialog = Gtk.MessageDialog(
-                transient_for=self, flags=Gtk.DialogFlags.MODAL,
-                message_type=(Gtk.MessageType.WARNING if warning else Gtk.MessageType.INFO),
-                buttons=Gtk.ButtonsType.OK, text=message)
-            dialog.run()
-            dialog.destroy()
-
-        def source_form_dialog(self, root, record=None):
-            is_edit = record is not None
-            original = record.get('entry') if is_edit else None
-            original = original if isinstance(original, dict) else {}
-            parser = original.get('parser', {})
-            parser = parser if isinstance(parser, dict) else {}
-            options = parser.get('options', {})
-            options = options if isinstance(options, dict) else {}
-            roles = original.get('allowedRoles', [])
-            roles = roles if isinstance(roles, list) else []
-
-            dialog = Gtk.Dialog(
-                title=('Edit Project Source' if is_edit else 'Add Project Source'),
-                transient_for=self, flags=Gtk.DialogFlags.MODAL)
-            dialog.set_default_size(680, 330)
-            dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
-            dialog.add_button('Save', Gtk.ResponseType.OK)
-            content = dialog.get_content_area()
-            content.set_border_width(12)
-            content.set_spacing(8)
-            grid = Gtk.Grid(column_spacing=10, row_spacing=8)
-            grid.set_hexpand(True)
-            content.pack_start(grid, True, True, 0)
-
-            name_entry = Gtk.Entry()
-            name_entry.set_text(str(original.get('displayName', '')))
-            path_entry = Gtk.Entry()
-            path_entry.set_text(str(original.get('path', '')))
-            parser_combo = Gtk.ComboBoxText()
-            parser_choices, active_parser_type = source_parser_choices(parser.get('type'))
-            for parser_id, parser_label in parser_choices:
-                parser_combo.append(parser_id, parser_label)
-            parser_combo.set_active_id(active_parser_type)
-            content_entry = Gtk.Entry()
-            content_entry.set_text(str(options.get('contentPath', '')))
-            target_check = Gtk.CheckButton(label='Target')
-            reference_check = Gtk.CheckButton(label='Reference')
-            target_check.set_active('target' in roles)
-            reference_check.set_active('reference' in roles)
-            error_label = Gtk.Label(xalign=0)
-            error_label.set_line_wrap(True)
-
-            grid.attach(Gtk.Label(label='Display Name:', xalign=0), 0, 0, 1, 1)
-            grid.attach(name_entry, 1, 0, 1, 1)
-            grid.attach(Gtk.Label(label='Root-relative Path:', xalign=0), 0, 1, 1, 1)
-            grid.attach(path_entry, 1, 1, 1, 1)
-            grid.attach(Gtk.Label(label='Parser Type:', xalign=0), 0, 2, 1, 1)
-            grid.attach(parser_combo, 1, 2, 1, 1)
-            grid.attach(Gtk.Label(label='Content Path:', xalign=0), 0, 3, 1, 1)
-            grid.attach(content_entry, 1, 3, 1, 1)
-            role_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-            role_box.pack_start(target_check, False, False, 0)
-            role_box.pack_start(reference_check, False, False, 0)
-            grid.attach(Gtk.Label(label='Allowed Roles:', xalign=0), 0, 4, 1, 1)
-            grid.attach(role_box, 1, 4, 1, 1)
-            content.pack_start(error_label, False, False, 0)
-
-            def update_content_path(*_args):
-                section_parser = (parser_combo.get_active_id()
-                                  == source_catalog.PARSER_MARKDOWN_SECTION_TABLE)
-                content_entry.set_sensitive(section_parser)
-                content_entry.set_placeholder_text(
-                    'Required root-relative content file' if section_parser else
-                    f'Only used by {source_catalog.PARSER_MARKDOWN_SECTION_TABLE}')
-
-            parser_combo.connect('changed', update_content_path)
-            dialog.show_all()
-            update_content_path()
-            while True:
-                response = dialog.run()
-                if response != Gtk.ResponseType.OK:
-                    dialog.destroy()
-                    return False
-                selected_roles = []
-                if target_check.get_active():
-                    selected_roles.append('target')
-                if reference_check.get_active():
-                    selected_roles.append('reference')
-                source_id = (record.get('id') if is_edit else None)
-                entry = source_form_entry(
-                    name_entry.get_text(), path_entry.get_text(),
-                    parser_combo.get_active_id() or '', content_entry.get_text(),
-                    selected_roles, source_id)
-                try:
-                    source_catalog.save_manifest_source(
-                        root, entry, replacing_id=source_id if is_edit else None)
-                except (OSError, ValueError) as error:
-                    error_label.set_text(str(error))
-                    continue
-                dialog.destroy()
-                return True
-
-        def manage_project_sources(self, *_args):
-            root = getattr(self, 'source_management_root', None)
-            if not root:
-                return
-            try:
-                records = source_catalog.source_management_records(root)
-            except (OSError, ValueError) as error:
-                self.source_management_message(str(error))
-                return
-
-            dialog = Gtk.Dialog(title='Manage Project Sources',
-                                transient_for=self, flags=Gtk.DialogFlags.MODAL)
-            dialog.set_default_size(1050, 520)
-            dialog.add_button('Close', Gtk.ResponseType.CLOSE)
-            add_button = dialog.add_button('Add Source', Gtk.ResponseType.APPLY)
-            edit_button = dialog.add_button('Edit', Gtk.ResponseType.ACCEPT)
-            remove_button = dialog.add_button('Remove', Gtk.ResponseType.REJECT)
-            content = dialog.get_content_area()
-            content.set_border_width(12)
-            content.set_spacing(8)
-            model = Gtk.ListStore(str, str, str, str, str, str, bool)
-            view = Gtk.TreeView(model=model)
-            view.set_headers_visible(True)
-            for column_index, title in enumerate((
-                    'Display Name', 'Root-relative Path', 'Parser Type',
-                    'Allowed Roles', 'Status')):
-                column = Gtk.TreeViewColumn(title, Gtk.CellRendererText(),
-                                            text=column_index + 1)
-                column.set_resizable(True)
-                column.set_expand(column_index in (0, 1, 4))
-                view.append_column(column)
-            view.get_selection().set_mode(Gtk.SelectionMode.SINGLE)
-            scroller = Gtk.ScrolledWindow()
-            scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-            scroller.add(view)
-            content.pack_start(scroller, True, True, 0)
-            hint = Gtk.Label(
-                label='Built-in sources are protected. Add a source to make another '
-                      'root-local inventory or section table available.', xalign=0)
-            hint.set_line_wrap(True)
-            content.pack_start(hint, False, False, 0)
-            records_by_identity = {}
-            sources_changed = False
-
-            def populate(preferred=None):
-                model.clear()
-                records_by_identity.clear()
-                for record in records:
-                    row = source_management_row(record)
-                    # Show a section content path alongside its index path.
-                    path_text = row[2]
-                    if record.get('contentPath'):
-                        path_text += ' → ' + str(record['contentPath'])
-                    model.append([row[0], row[1], path_text, row[3], row[4],
-                                  row[5], row[6]])
-                    records_by_identity[row[0]] = record
-                if preferred in records_by_identity:
-                    iterator = next((row for row in model
-                                     if model[row][0] == preferred), None)
-                    if iterator is not None:
-                        view.get_selection().select_iter(iterator)
-
-            def selected_record():
-                _model, iterator = view.get_selection().get_selected()
-                if iterator is None:
-                    return None
-                return records_by_identity.get(str(model[iterator][0]))
-
-            def selection_changed(_selection):
-                record = selected_record()
-                editable = bool(record and record.get('editable'))
-                edit_button.set_sensitive(editable)
-                remove_button.set_sensitive(editable)
-
-            view.get_selection().connect('changed', selection_changed)
-
-            def refresh(preferred=None):
-                nonlocal records
-                records = source_catalog.source_management_records(root)
-                populate(preferred)
-                selection_changed(view.get_selection())
-
-            populate()
-            selection_changed(view.get_selection())
-            dialog.show_all()
-            selection_changed(view.get_selection())
-            while True:
-                response = dialog.run()
-                if response == Gtk.ResponseType.APPLY:
-                    if self.source_form_dialog(root):
-                        sources_changed = True
-                        try:
-                            refresh()
-                        except (OSError, ValueError) as error:
-                            self.source_management_message(str(error))
-                            break
-                    continue
-                if response == Gtk.ResponseType.ACCEPT:
-                    record = selected_record()
-                    if record and record.get('editable'):
-                        if self.source_form_dialog(root, record):
-                            sources_changed = True
-                            try:
-                                refresh(record.get('identity'))
-                            except (OSError, ValueError) as error:
-                                self.source_management_message(str(error))
-                                break
-                    continue
-                if response == Gtk.ResponseType.REJECT:
-                    record = selected_record()
-                    if not record or not record.get('editable'):
-                        continue
-                    confirmation = Gtk.MessageDialog(
-                        transient_for=dialog, flags=Gtk.DialogFlags.MODAL,
-                        message_type=Gtk.MessageType.QUESTION,
-                        buttons=Gtk.ButtonsType.NONE,
-                        text=f'Remove source “{record["displayName"]}” '
-                             f'({record["id"]}) from {source_catalog.MANIFEST_NAME}?')
-                    confirmation.add_button('Cancel', Gtk.ResponseType.CANCEL)
-                    confirmation.add_button('Remove', Gtk.ResponseType.YES)
-                    confirmation.set_default_response(Gtk.ResponseType.CANCEL)
-                    confirmed = confirmation.run() == Gtk.ResponseType.YES
-                    confirmation.destroy()
-                    if confirmed:
-                        try:
-                            source_catalog.remove_manifest_source(root, record['id'])
-                            sources_changed = True
-                            refresh()
-                        except (OSError, ValueError) as error:
-                            self.source_management_message(str(error))
-                    continue
-                break
-            dialog.destroy()
-            if sources_changed and self.current < self.worker_current:
-                self.start_worker(self.current)
-
         def update_selection_summary(self):
             if not getattr(self, 'multi', False):
                 self.selection_label.set_text(('Selections: ' + self.final_summary)
@@ -2271,7 +1941,8 @@ def run_window(script):
             prefix = (self.group_info + ' — ') if self.group_info else ''
             error = self.multi_selection.validation_error()
             self.selection_label.set_text(
-                f'{prefix}Selected: {len(values)} file' + ('s' if len(values) != 1 else '') +
+                f'{prefix}Selected: {len(values)} entit' +
+                ('y' if len(values) == 1 else 'ies') +
                 (f' — {error}' if error else ''))
             self.update_selection_panel()
             self.done_button.set_label('Done')

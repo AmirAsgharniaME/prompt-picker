@@ -16,10 +16,10 @@ class GitRemoveActionTests(unittest.TestCase):
         self.assertIsNotNone(match)
         body = match.group("body")
 
-        self.assertIn('select_prompt_target_files "remove"', body)
-        self.assertIn('target_paths=$(select_prompt_target_files "remove") || return 0', body)
-        self.assertIn('SELECTION_SUMMARY="remove (Group 1 of 1): $target_paths"', body)
-        self.assertIn("git rm", body)
+        self.assertIn('select_prompt_target_files remove "entity to remove" || return 0', body)
+        self.assertIn('target_entities="$SELECTED_TARGET_FILES"', body)
+        self.assertIn('SELECTION_SUMMARY="remove (Group 1 of 1): $target_entities"', body)
+        self.assertIn('selected entity or entities', body)
         self.assertIn('copy_and_paste_prompt "$REMOVE_MESSAGE"', body)
         self.assertNotIn('rofi -dmenu', body)
         self.assertNotIn('selected_count', body)
@@ -28,7 +28,7 @@ class GitRemoveActionTests(unittest.TestCase):
         source = SCRIPT.read_text()
         body = re.search(r"show_remove_prompt\(\) \{(?P<body>.*?)\n\}", source, re.S).group("body")
         script = f'''\
-select_prompt_target_files() {{ printf '%s' "$SELECTION"; return "${{SELECT_STATUS:-0}}"; }}
+select_prompt_target_files() {{ SELECTED_TARGET_FILES="$SELECTION"; return "${{SELECT_STATUS:-0}}"; }}
 copy_and_paste_prompt() {{ printf 'PROMPT=%s\\nSUMMARY=%s\\n' "$1" "$SELECTION_SUMMARY"; }}
 show_remove_prompt() {{{body}
 }}
@@ -38,8 +38,8 @@ show_remove_prompt
             ["bash"], input=script, text=True, capture_output=True,
             env={"SELECTION": "src/a.cpp And src/b.cpp"}, check=True,
         )
-        self.assertIn("PROMPT=Safely remove the following files", success.stdout)
-        self.assertIn("git rm", success.stdout)
+        self.assertIn("PROMPT=Safely remove the selected entity or entities", success.stdout)
+        self.assertIn("appropriate Git operation", success.stdout)
         self.assertIn("SUMMARY=remove (Group 1 of 1): src/a.cpp And src/b.cpp", success.stdout)
 
         failure = subprocess.run(
