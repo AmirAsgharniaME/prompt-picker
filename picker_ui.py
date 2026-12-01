@@ -77,9 +77,9 @@ def menu_stream_client():
             request = {'arguments': arguments, 'items': items,
                        'generation': generation}
             if arguments[:1] == ['--scan-project'] and len(arguments) == 2:
-                catalog = source_catalog.scan_project_candidates(arguments[1])
+                scan = source_catalog.scan_project_candidates(arguments[1])
                 status = 0
-                value = json.dumps(catalog.to_dict(), ensure_ascii=False)
+                value = json.dumps(scan.to_dict(), ensure_ascii=False)
             else:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
                     client.connect(os.environ['PICKER_SOCKET'])
@@ -125,21 +125,21 @@ def append_prompt_edit_record_fields(values):
              record['default_input_prompt_label'], record['default_input_placeholder'],
              record['input_placement'], record['default_input_placement']) = values[19:27]
             record.update(target_placement='bottom', default_target_placement='bottom',
-                          source_placement='bottom', default_source_placement='bottom')
+                          reference_placement='bottom', default_reference_placement='bottom')
         elif len(values) == 31:
             (record['requires_user_input'], record['input_prompt_label'],
              record['input_placeholder'], record['default_requires_user_input'],
              record['default_input_prompt_label'], record['default_input_placeholder'],
              record['input_placement'], record['default_input_placement'],
              record['target_placement'], record['default_target_placement'],
-             record['source_placement'], record['default_source_placement']) = values[19:31]
+             record['reference_placement'], record['default_reference_placement']) = values[19:31]
         elif len(values) == 25:
             (record['requires_user_input'], record['input_prompt_label'],
              record['input_placeholder'], record['default_requires_user_input'],
              record['default_input_prompt_label'], record['default_input_placeholder']) = values[19:25]
             record.update(input_placement='bottom', default_input_placement='bottom')
             record.update(target_placement='bottom', default_target_placement='bottom',
-                          source_placement='bottom', default_source_placement='bottom')
+                          reference_placement='bottom', default_reference_placement='bottom')
         else:
             record.update(
                 requires_user_input='No', input_prompt_label=DEFAULT_INPUT_PROMPT_LABEL,
@@ -149,16 +149,20 @@ def append_prompt_edit_record_fields(values):
                 default_input_placeholder=DEFAULT_INPUT_PLACEHOLDER,
                 input_placement='bottom', default_input_placement='bottom')
             record.update(target_placement='bottom', default_target_placement='bottom',
-                          source_placement='bottom', default_source_placement='bottom')
+                          reference_placement='bottom', default_reference_placement='bottom')
         if (record['requires_user_input'] not in ('Yes', 'No') or
                 record['default_requires_user_input'] not in ('Yes', 'No') or
                 record['input_placement'] not in ('bottom', 'top') or
                 record['default_input_placement'] not in ('bottom', 'top') or
                 record['target_placement'] not in ('bottom', 'top') or
                 record['default_target_placement'] not in ('bottom', 'top') or
-                record['source_placement'] not in ('bottom', 'top') or
-                record['default_source_placement'] not in ('bottom', 'top')):
+                record['reference_placement'] not in ('bottom', 'top') or
+                record['default_reference_placement'] not in ('bottom', 'top')):
             return None
+        # The shell's packed prompt rows still store this field under the
+        # legacy source_placement name; keep a decoded alias for older callers.
+        record['source_placement'] = record['reference_placement']
+        record['default_source_placement'] = record['default_reference_placement']
         return record
     except (ValueError, IndexError):
         return None
@@ -239,7 +243,7 @@ def prompt_body_context(arguments):
     targets, target_source, references, reference_source, requires_input, label, token = values[:7]
     placement = values[7] if len(values) > 7 and values[7] in ('bottom', 'top') else 'top'
     target_placement = values[8] if len(values) > 8 and values[8] in ('bottom', 'top') else 'top'
-    source_placement = values[9] if len(values) > 9 and values[9] in ('bottom', 'top') else 'top'
+    reference_placement = values[9] if len(values) > 9 and values[9] in ('bottom', 'top') else 'top'
     if (targets not in ('Yes', 'No') or references not in ('Yes', 'No') or
             requires_input not in ('Yes', 'No')):
         return None
@@ -249,7 +253,8 @@ def prompt_body_context(arguments):
         'requires_user_input': requires_input,
         'input_prompt_label': label, 'input_placeholder': token,
         'input_placement': placement, 'target_placement': target_placement,
-        'source_placement': source_placement,
+        'reference_placement': reference_placement,
+        'source_placement': reference_placement,
     }
 
 
@@ -434,8 +439,8 @@ def decode_prompt_edit_record(record):
              decoded_record['default_input_prompt_label'],
              decoded_record['default_input_placeholder'], decoded_record['input_placement'],
              decoded_record['default_input_placement'], decoded_record['target_placement'],
-             decoded_record['default_target_placement'], decoded_record['source_placement'],
-             decoded_record['default_source_placement']) = fields[19:31]
+             decoded_record['default_target_placement'], decoded_record['reference_placement'],
+             decoded_record['default_reference_placement']) = fields[19:31]
         elif len(fields) == 27:
             (decoded_record['requires_user_input'], decoded_record['input_prompt_label'],
              decoded_record['input_placeholder'], decoded_record['default_requires_user_input'],
@@ -443,7 +448,7 @@ def decode_prompt_edit_record(record):
              decoded_record['default_input_placeholder'], decoded_record['input_placement'],
              decoded_record['default_input_placement']) = fields[19:27]
             decoded_record.update(target_placement='bottom', default_target_placement='bottom',
-                                  source_placement='bottom', default_source_placement='bottom')
+                                  reference_placement='bottom', default_reference_placement='bottom')
         elif len(fields) == 25:
             (decoded_record['requires_user_input'], decoded_record['input_prompt_label'],
              decoded_record['input_placeholder'], decoded_record['default_requires_user_input'],
@@ -451,7 +456,7 @@ def decode_prompt_edit_record(record):
              decoded_record['default_input_placeholder']) = fields[19:25]
             decoded_record.update(input_placement='bottom', default_input_placement='bottom')
             decoded_record.update(target_placement='bottom', default_target_placement='bottom',
-                                  source_placement='bottom', default_source_placement='bottom')
+                                  reference_placement='bottom', default_reference_placement='bottom')
         else:
             decoded_record.update(
                 requires_user_input='No', input_prompt_label=DEFAULT_INPUT_PROMPT_LABEL,
@@ -461,16 +466,18 @@ def decode_prompt_edit_record(record):
                 default_input_placeholder=DEFAULT_INPUT_PLACEHOLDER,
                 input_placement='bottom', default_input_placement='bottom')
             decoded_record.update(target_placement='bottom', default_target_placement='bottom',
-                                  source_placement='bottom', default_source_placement='bottom')
+                                  reference_placement='bottom', default_reference_placement='bottom')
         if (decoded_record['requires_user_input'] not in ('Yes', 'No') or
                 decoded_record['default_requires_user_input'] not in ('Yes', 'No') or
                 decoded_record['input_placement'] not in ('bottom', 'top') or
                 decoded_record['default_input_placement'] not in ('bottom', 'top') or
                 decoded_record['target_placement'] not in ('bottom', 'top') or
                 decoded_record['default_target_placement'] not in ('bottom', 'top') or
-                decoded_record['source_placement'] not in ('bottom', 'top') or
-                decoded_record['default_source_placement'] not in ('bottom', 'top')):
+                decoded_record['reference_placement'] not in ('bottom', 'top') or
+                decoded_record['default_reference_placement'] not in ('bottom', 'top')):
             return None
+        decoded_record['source_placement'] = decoded_record['reference_placement']
+        decoded_record['default_source_placement'] = decoded_record['default_reference_placement']
         return decoded_record
     except (ValueError, UnicodeDecodeError):
         return None
@@ -603,14 +610,14 @@ def category_add_action_payload(name, mode, position):
 
 def prompt_creation_action_payload(fields):
     """Encode the existing prompt editor values for a new custom prompt."""
-    category, name, targets, target_source, references, reference_source, body, mode, position, requires_input, input_label, input_placeholder, input_placement, target_placement, source_placement = fields
+    category, name, targets, target_source, references, reference_source, body, mode, position, requires_input, input_label, input_placeholder, input_placement, target_placement, reference_placement = fields
     encoded = (base64.b64encode(category.encode()).decode('ascii'),
                base64.b64encode(name.encode()).decode('ascii'), targets, target_source,
                references, reference_source,
                base64.b64encode(body.encode()).decode('ascii') or '-', mode, str(position),
                requires_input, base64.b64encode(input_label.encode()).decode('ascii'),
                base64.b64encode(input_placeholder.encode()).decode('ascii'),
-               input_placement, target_placement, source_placement)
+               input_placement, target_placement, reference_placement)
     return '\x1cCREATE_PROMPT\x1c' + '\t'.join(encoded)
 
 
@@ -866,7 +873,7 @@ def run_window(script):
             previous_body = previous_value or ''
             placements = {
                 key: (preview_context or {}).get(key, 'top')
-                for key in ('input_placement', 'target_placement', 'source_placement')
+                for key in ('input_placement', 'target_placement', 'reference_placement')
             }
             packed_v2_prefix = '\x1ePICKER_BODY_V2\x1e'
             packed_v1_prefix = '\x1ePICKER_BODY_V1\x1e'
@@ -878,7 +885,7 @@ def run_window(script):
                         previous_body = base64.b64decode(
                             parts[3].encode('ascii'), validate=True).decode('utf-8')
                         placements.update(zip(
-                            ('input_placement', 'target_placement', 'source_placement'),
+                            ('input_placement', 'target_placement', 'reference_placement'),
                             parts[:3]))
                 except (ValueError, UnicodeDecodeError):
                     previous_body = ''
@@ -924,11 +931,11 @@ def run_window(script):
                     orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
                 component_specs = (
                     ('input_placement', 'input_placeholder', 'requires_user_input',
-                     'Input Fallback:'),
+                     'User Input Fallback:'),
                     ('target_placement', None, 'targets',
                      'Target Fallback:'),
-                    ('source_placement', None, 'references',
-                     'Source Fallback:'),
+                    ('reference_placement', None, 'references',
+                     'Reference Fallback:'),
                 )
                 for placement_key, token_key, active_key, label in component_specs:
                     if preview_context.get(active_key) != 'Yes':
@@ -949,9 +956,9 @@ def run_window(script):
                     placement_bar.pack_start(row, False, False, 0)
                     token = ((preview_context.get(token_key) or DEFAULT_INPUT_PLACEHOLDER)
                              if token_key else
-                             prompt_assembly.TARGET_REFERENCES_PLACEHOLDER
+                             prompt_assembly.TARGET_ITEMS_PLACEHOLDER
                              if placement_key == 'target_placement' else
-                             prompt_assembly.SOURCE_REFERENCES_PLACEHOLDER)
+                             prompt_assembly.REFERENCE_ITEMS_PLACEHOLDER)
                     placement_controls[placement_key] = (selector, status, token)
                 if placement_controls:
                     content.pack_start(placement_bar, False, False, 0)
@@ -1061,7 +1068,7 @@ def run_window(script):
                     value = (
                         f'\x1ePICKER_BODY_V2\x1e'
                         f"{selected_placements['input_placement']}:{selected_placements['target_placement']}:"
-                        f"{selected_placements['source_placement']}:{encoded_body}")
+                        f"{selected_placements['reference_placement']}:{encoded_body}")
                 self.commit_choice(value, value)
             return False
 
@@ -1071,7 +1078,7 @@ def run_window(script):
                 transient_for=self, flags=Gtk.DialogFlags.MODAL,
                 message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.NONE,
                 text=(f'The placeholder {token!r} is missing from the prompt body. '
-                      f'Runtime text will be {fallback} under “{label}”. Continue?'))
+                      f'User Input will be {fallback} under “{label}”. Continue?'))
             warning.add_button('Edit Body', Gtk.ResponseType.CANCEL)
             warning.add_button('Continue', Gtk.ResponseType.OK)
             warning.set_default_response(Gtk.ResponseType.CANCEL)
@@ -1604,7 +1611,7 @@ def run_window(script):
                 'input_prompt_label': DEFAULT_INPUT_PROMPT_LABEL,
                 'input_placeholder': DEFAULT_INPUT_PLACEHOLDER,
                 'input_placement': 'top', 'target_placement': 'top',
-                'source_placement': 'top',
+                'reference_placement': 'top',
                 'default_category': category, 'default_name': '',
                 'default_targets': 'No', 'default_target_source': '-',
                 'default_references': 'No', 'default_reference_source': '-',
@@ -1612,7 +1619,7 @@ def run_window(script):
                 'default_input_prompt_label': DEFAULT_INPUT_PROMPT_LABEL,
                 'default_input_placeholder': DEFAULT_INPUT_PLACEHOLDER,
                 'default_input_placement': 'top',
-                'default_target_placement': 'top', 'default_source_placement': 'top',
+                'default_target_placement': 'top', 'default_reference_placement': 'top',
             }
             self.prompt_editor_dialog(record, create=True)
 
@@ -1723,17 +1730,17 @@ def run_window(script):
                 placement_controls[key] = (selector, status, token)
 
             add_placement_control(
-                'input_placement', 'Runtime Input Fallback Placement:',
+                'input_placement', 'User Input Fallback Placement:',
                 record.get('input_placeholder') or DEFAULT_INPUT_PLACEHOLDER,
                 record.get('input_placement', 'bottom'))
             add_placement_control(
-                'target_placement', 'Target References Fallback Placement:',
-                prompt_assembly.TARGET_REFERENCES_PLACEHOLDER,
+                'target_placement', 'Target Fallback Placement:',
+                prompt_assembly.TARGET_ITEMS_PLACEHOLDER,
                 record.get('target_placement', 'bottom'))
             add_placement_control(
-                'source_placement', 'Source References Fallback Placement:',
-                prompt_assembly.SOURCE_REFERENCES_PLACEHOLDER,
-                record.get('source_placement', 'bottom'))
+                'reference_placement', 'Reference Fallback Placement:',
+                prompt_assembly.REFERENCE_ITEMS_PLACEHOLDER,
+                record.get('reference_placement', 'bottom'))
             body_column.pack_start(body_scroller, True, True, 0)
             preview_view = Gtk.TextView()
             preview_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
@@ -1772,7 +1779,7 @@ def run_window(script):
                 active_components = {
                     'input_placement': input_required.get_active(),
                     'target_placement': targets_check.get_active(),
-                    'source_placement': references_check.get_active(),
+                    'reference_placement': references_check.get_active(),
                 }
                 for key, (selector, status, token) in placement_controls.items():
                     if selector.get_active() >= 0:
@@ -1827,10 +1834,10 @@ def run_window(script):
                         if record.get('default_target_placement', 'bottom') in placement_options
                         else 'bottom'))
                     references_check.set_active(record['default_references'] == 'Yes')
-                    source_selector = placement_controls['source_placement'][0]
-                    source_selector.set_active(placement_options.index(
-                        record.get('default_source_placement', 'bottom')
-                        if record.get('default_source_placement', 'bottom') in placement_options
+                    reference_selector = placement_controls['reference_placement'][0]
+                    reference_selector.set_active(placement_options.index(
+                        record.get('default_reference_placement', 'bottom')
+                        if record.get('default_reference_placement', 'bottom') in placement_options
                         else 'bottom'))
                     input_required.set_active(record['default_requires_user_input'] == 'Yes')
                     input_label_entry.set_text(record['default_input_prompt_label'])
@@ -1864,7 +1871,7 @@ def run_window(script):
                                            DEFAULT_INPUT_PLACEHOLDER)
                 input_placement = placement_controls['input_placement'][0]
                 target_placement = placement_controls['target_placement'][0]
-                source_placement = placement_controls['source_placement'][0]
+                reference_placement = placement_controls['reference_placement'][0]
                 input_placement_value = (placement_options[input_placement.get_active()]
                                          if input_placement.get_active() >= 0 else 'bottom')
                 if (prompt_assembly.needs_placeholder_warning(
@@ -1879,7 +1886,7 @@ def run_window(script):
                                     targets_check.get_active() == (record['default_targets'] == 'Yes') and
                                     placement_options[target_placement.get_active()] == record.get('default_target_placement', 'bottom') and
                                     references_check.get_active() == (record['default_references'] == 'Yes') and
-                                    placement_options[source_placement.get_active()] == record.get('default_source_placement', 'bottom') and
+                                    placement_options[reference_placement.get_active()] == record.get('default_reference_placement', 'bottom') and
                                     input_required.get_active() == (record['default_requires_user_input'] == 'Yes') and
                                     input_label_value == record['default_input_prompt_label'] and
                                     input_placeholder_value == record['default_input_placeholder'] and
@@ -1901,8 +1908,8 @@ def run_window(script):
                           input_placement_value,
                           placement_options[target_placement.get_active()]
                           if target_placement.get_active() >= 0 else 'bottom',
-                          placement_options[source_placement.get_active()]
-                          if source_placement.get_active() >= 0 else 'bottom']
+                          placement_options[reference_placement.get_active()]
+                          if reference_placement.get_active() >= 0 else 'bottom']
                 if create:
                     value = prompt_creation_action_payload([
                         category_value, name_value,
@@ -1917,8 +1924,8 @@ def run_window(script):
                         input_placement_value,
                         placement_options[target_placement.get_active()]
                         if target_placement.get_active() >= 0 else 'top',
-                        placement_options[source_placement.get_active()]
-                        if source_placement.get_active() >= 0 else 'top',
+                        placement_options[reference_placement.get_active()]
+                        if reference_placement.get_active() >= 0 else 'top',
                     ])
                     self.repeat_rewind = 1
                 else:
@@ -2062,14 +2069,14 @@ def run_window(script):
             if event.keyval == Gdk.KEY_Right:
                 if self.multi and self.view.has_focus():
                     model, row = self.view.get_selection().get_selected()
-                    source_index = int(model[row][1]) if row else None
+                    row_index = int(model[row][1]) if row else None
                     if row:
                         highlighted_item = (str(model[row][6])
                                             if self.choice_item_ids is not None else
                                             int(model[row][1]))
                     else:
                         highlighted_item = None
-                    if (source_index is not None and source_index >= self.multi_start and
+                    if (row_index is not None and row_index >= self.multi_start and
                             multi_right_moves_to_done(
                                 highlighted_item, self.multi_selection.last_selected)):
                         self.multi_done_revealed = True

@@ -25,8 +25,8 @@ _HEADING = re.compile(r"^ {0,3}(#{1,3})[ \t]+(.+?)\s*#*[ \t]*$")
 
 
 @dataclass(frozen=True)
-class SourceItem:
-    """One file, directory, or Markdown heading in the active project tree."""
+class CandidateItem:
+    """One selectable project item; source_id identifies its discovery origin."""
 
     id: str
     source_id: str
@@ -39,8 +39,8 @@ class SourceItem:
 
 
 @dataclass(frozen=True)
-class Source:
-    """The single dynamic source containing every discovered project entity."""
+class ProjectDiscovery:
+    """Discovery metadata for the active project tree."""
 
     id: str
     display_label: str
@@ -49,21 +49,43 @@ class Source:
     parser_type: str
     parser_options: dict[str, str]
     allowed_roles: tuple[str, ...]
-    items: tuple[SourceItem, ...]
+    candidates: tuple[CandidateItem, ...]
+
+    @property
+    def items(self):
+        """Compatibility alias for callers using the original scanner model."""
+        return self.candidates
 
 
 @dataclass(frozen=True)
-class SourceCatalog:
-    """Candidates and diagnostics from one selected project root."""
+class ProjectScan:
+    """Discovered project roots and diagnostics from one selected root."""
 
-    sources: tuple[Source, ...]
+    discoveries: tuple[ProjectDiscovery, ...]
     diagnostics: tuple[str, ...]
 
+    @property
+    def sources(self):
+        """Compatibility alias for the original source-catalog model."""
+        return self.discoveries
+
     def to_dict(self) -> dict[str, Any]:
+        # Keep the original JSON envelope for the Bash worker and older clients.
+        # Here "source" means only project discovery provenance.
         return {
-            "sources": [asdict(source) for source in self.sources],
+            "sources": [{
+                **{key: value for key, value in asdict(discovery).items()
+                   if key != "candidates"},
+                "items": [asdict(candidate) for candidate in discovery.candidates],
+            } for discovery in self.discoveries],
             "diagnostics": list(self.diagnostics),
         }
+
+
+# Keep Python imports working for callers of the pre-alignment scanner API.
+SourceItem = CandidateItem
+Source = ProjectDiscovery
+SourceCatalog = ProjectScan
 
 
 def _stable_id(kind: str, identity: str) -> str:
@@ -168,27 +190,27 @@ def _markdown_headings(path: Path, relative: str, diagnostics: list[str]) -> lis
     return results
 
 
-def scan_project_candidates(selected_root: str | os.PathLike[str]) -> SourceCatalog:
-    """Scan the active root once and return all universal target/reference items."""
+def scan_project_candidates(selected_root: str | os.PathLike[str]) -> ProjectScan:
+    """Scan the active root once and return all universal target/reference candidates."""
     diagnostics: list[str] = []
     try:
         root = Path(selected_root).resolve(strict=True)
     except (OSError, RuntimeError) as error:
-        return SourceCatalog((), (f"Could not resolve selected project root: {error}.",))
+        return ProjectScan((), (f"Could not resolve selected project root: {error}.",))
     if not root.is_dir():
-        return SourceCatalog((), (f"Selected project root is not a directory: {root}.",))
+        return ProjectScan((), (f"Selected project root is not a directory: {root}.",))
 
     ignored = _git_ignored_paths(root)
-    items: list[SourceItem] = []
-    source_id = "project.dynamic"
+    candidates: list[CandidateItem] = []
+    discovery_id = "project.dynamic"
 
     def add_item(kind: str, relative: str, label: str, locator: dict[str, Any],
                  line: int = 0) -> str:
         stable_part = locator.get("anchor", "") if kind == "heading" else relative
         identity = f"{kind}\0{relative}\0{stable_part}"
         item_id = _stable_id(kind, identity)
-        items.append(SourceItem(
-            id=item_id, source_id=source_id, display_label=label,
+        candidates.append(CandidateItem(
+            id=item_id, source_id=discovery_id, display_label=label,
             origin_path=relative, line=line, locator=locator,
             allowed_roles=SUPPORTED_ROLES,
             prompt_reference={
@@ -245,20 +267,21 @@ def scan_project_candidates(selected_root: str | os.PathLike[str]) -> SourceCata
                     add_item("heading", normalized,
                              f"    └─ {'#' * level} {heading}",
                              {"kind": "heading", "path": normalized,
+                              "parent_file": normalized,
                               "heading": heading, "level": level,
                               "anchor": anchor, "line": line}, line)
 
     visit(root, "", [])
-    source = Source(
-        id=source_id, display_label="Project files and Markdown headings",
+    discovery = ProjectDiscovery(
+        id=discovery_id, display_label="Discovered project items",
         origin_kind="dynamic", origin_path=".", parser_type=PARSER_DYNAMIC_PROJECT,
-        parser_options={}, allowed_roles=SUPPORTED_ROLES, items=tuple(items),
+        parser_options={}, allowed_roles=SUPPORTED_ROLES, candidates=tuple(candidates),
     )
-    return SourceCatalog((source,), tuple(diagnostics))
+    return ProjectScan((discovery,), tuple(diagnostics))
 
 
-def load_source_catalog(selected_root: str | os.PathLike[str]) -> SourceCatalog:
-    """Compatibility entry point; the catalog is now discovered from the tree."""
+def load_source_catalog(selected_root: str | os.PathLike[str]) -> ProjectScan:
+    """Compatibility entry point; project items are discovered from the tree."""
     return scan_project_candidates(selected_root)
 
 
@@ -268,10 +291,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, help="already-selected project root")
     args = parser.parse_args(argv)
-    catalog = scan_project_candidates(args.root)
-    for diagnostic in catalog.diagnostics:
+    scan = scan_project_candidates(args.root)
+    for diagnostic in scan.diagnostics:
         print(f"Prompt Picker project scan: {diagnostic}", file=sys.stderr)
-    print(json.dumps(catalog.to_dict(), ensure_ascii=False))
+    print(json.dumps(scan.to_dict(), ensure_ascii=False))
     return 0
 
 

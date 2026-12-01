@@ -8,8 +8,8 @@ import sys
 
 DEFAULT_INPUT_PROMPT_LABEL = 'Enter your input:'
 DEFAULT_INPUT_PLACEHOLDER = '{{USER_INPUT}}'
-TARGET_REFERENCES_PLACEHOLDER = '{{TARGET_REFERENCES}}'
-SOURCE_REFERENCES_PLACEHOLDER = '{{SOURCE_REFERENCES}}'
+TARGET_ITEMS_PLACEHOLDER = '{{TARGET_ITEMS}}'
+REFERENCE_ITEMS_PLACEHOLDER = '{{REFERENCE_ITEMS}}'
 
 SECTION_RANGE_NOTE = (
     'When Markdown sections are selected, locate each section in its identified Markdown file '
@@ -22,10 +22,11 @@ TARGET_SECTION_RANGE_NOTE = (
     'of the same or higher level. Leave unselected sections unchanged, and process any overlap '
     'between selected ranges once.'
 )
-SOURCE_SECTION_RANGE_NOTE = (
+REFERENCE_SECTION_RANGE_NOTE = (
     'For Markdown section references, inspect only the selected ranges as read-only context; '
     'do not modify them. Each range ends before the next heading of the same or higher level.'
 )
+SOURCE_SECTION_RANGE_NOTE = REFERENCE_SECTION_RANGE_NOTE
 
 
 def sanitize_input_label(label):
@@ -61,7 +62,7 @@ def _candidate_description(locator):
         return f'the directory {quoted_path}'
     if kind == 'file':
         # New scanner records carry this explicit type flag. The path suffix
-        # remains a structured fallback for older serialized catalog records.
+        # remains a structured fallback for older scanner records.
         is_markdown = locator.get('is_markdown')
         if is_markdown is None:
             is_markdown = path.casefold().endswith('.md')
@@ -72,8 +73,11 @@ def _candidate_description(locator):
         heading = locator.get('heading', '')
         if not isinstance(heading, str) or not heading:
             return ''
+        parent_file = locator.get('parent_file', path)
+        if not isinstance(parent_file, str) or not parent_file:
+            parent_file = path
         return (f'the section {_inline_code(heading)} in the Markdown file '
-                f'{quoted_path}')
+                f'{_inline_code(parent_file)}')
     return ''
 
 
@@ -113,34 +117,37 @@ def format_candidate_context(candidates, role, include_section_guidance=False):
             else:
                 usage = 'use this as the basis for the requested changes'
             references.append(
-                f'(Reference only — do not modify; {usage}: {description}.)')
+                f'(Reference only — read-only; do not modify; {usage}: {description}.)')
         output = '\n'.join(references)
 
     if include_section_guidance and any(
             locator.get('kind') == 'heading' for _candidate, locator, _desc in selected):
-        note = TARGET_SECTION_RANGE_NOTE if role == 'target' else SOURCE_SECTION_RANGE_NOTE
+        note = (TARGET_SECTION_RANGE_NOTE if role == 'target'
+                else REFERENCE_SECTION_RANGE_NOTE)
         output += ('\n\n' if output else '') + note
     return output
 
 
 def _replace_context_tokens(body, replacements):
-    """Replace exact context tokens and avoid doubling an article before targets."""
+    """Replace exact context tokens and avoid doubled articles before context."""
+    context_tokens = [token for token in replacements
+                      if token in (TARGET_ITEMS_PLACEHOLDER,
+                                   REFERENCE_ITEMS_PLACEHOLDER)]
+    if context_tokens:
+        token_pattern = '|'.join(re.escape(token) for token in context_tokens)
+        body = re.sub(r'\b(?:the|a|an)\s+(?=(?:' + token_pattern + r'))',
+                      '', body, flags=re.IGNORECASE)
     pattern = re.compile('|'.join(
         re.escape(token) for token in sorted(replacements, key=len, reverse=True)))
 
     def replace(match):
         token = match.group(0)
         replacement = replacements[token]
-        prefix = body[:match.start()]
-        if (token == TARGET_REFERENCES_PLACEHOLDER and
-                re.search(r'\b(?:the|a|an)\s+$', prefix, re.IGNORECASE) and
-                replacement.startswith('the ')):
-            replacement = replacement[4:]
-        if (token == SOURCE_REFERENCES_PLACEHOLDER and replacement.endswith('.)') and
+        if (token == REFERENCE_ITEMS_PLACEHOLDER and replacement.endswith('.)') and
                 body[match.end():].startswith('.')):
             replacement = replacement[:-2] + ')'
-        elif (token in (TARGET_REFERENCES_PLACEHOLDER, SOURCE_REFERENCES_PLACEHOLDER) and
-              replacement.endswith('.') and body[match.end():].startswith('.')):
+        elif token in (TARGET_ITEMS_PLACEHOLDER, REFERENCE_ITEMS_PLACEHOLDER) and \
+                replacement.endswith('.') and body[match.end():].startswith('.'):
             replacement = replacement[:-1]
         return replacement
 
@@ -154,35 +161,41 @@ def assemble_prompt(body, context_block='', has_sections=False,
                     input_placement='top', *, target_references=None,
                     source_references=None, target_has_sections=False,
                     source_has_sections=False, target_placement='top',
-                    source_placement='top'):
+                    source_placement='top', reference_items=None,
+                    reference_has_sections=None, reference_placement=None):
     """Assemble prompt text using shared placeholder and fallback rules.
 
-    When target and source reference blocks are supplied separately, top
-    fallbacks appear in target, source-reference, runtime-input order. Bottom
-    fallbacks appear in runtime-input, target, source-reference order, keeping
-    runtime input before the appended context as before. Legacy combined-
-    context arguments stay available for older callers.
+    When target and reference blocks are supplied separately, top
+    fallbacks appear in Target, Reference, User Input order. Bottom
+    fallbacks appear in User Input, Target, Reference order. Legacy
+    combined-context arguments and source-named keywords remain accepted.
     """
-    if target_references is not None or source_references is not None:
+    reference_block = (reference_items if reference_items is not None
+                       else source_references)
+    reference_sections = (source_has_sections if reference_has_sections is None
+                          else reference_has_sections)
+    reference_fallback = (source_placement if reference_placement is None
+                          else reference_placement)
+    if target_references is not None or reference_block is not None:
         target = target_references or ''
-        source = source_references or ''
+        reference = reference_block or ''
         if target_has_sections and target:
             target += '\n\n' + TARGET_SECTION_RANGE_NOTE
-        if source_has_sections and source:
-            source += '\n\n' + SOURCE_SECTION_RANGE_NOTE
+        if reference_sections and reference:
+            reference += '\n\n' + REFERENCE_SECTION_RANGE_NOTE
 
         input_token = placeholder or DEFAULT_INPUT_PLACEHOLDER
-        explicit_target = bool(target and TARGET_REFERENCES_PLACEHOLDER in body)
-        explicit_source = bool(source and SOURCE_REFERENCES_PLACEHOLDER in body)
+        explicit_target = bool(target and TARGET_ITEMS_PLACEHOLDER in body)
+        explicit_reference = bool(reference and REFERENCE_ITEMS_PLACEHOLDER in body)
         explicit_input = bool(
             requires_user_input and input_token in body and
-            not ((input_token == TARGET_REFERENCES_PLACEHOLDER and explicit_target) or
-                 (input_token == SOURCE_REFERENCES_PLACEHOLDER and explicit_source)))
+            not ((input_token == TARGET_ITEMS_PLACEHOLDER and explicit_target) or
+                 (input_token == REFERENCE_ITEMS_PLACEHOLDER and explicit_reference)))
         replacements = {}
         if explicit_target:
-            replacements[TARGET_REFERENCES_PLACEHOLDER] = target
-        if explicit_source:
-            replacements[SOURCE_REFERENCES_PLACEHOLDER] = source
+            replacements[TARGET_ITEMS_PLACEHOLDER] = target
+        if explicit_reference:
+            replacements[REFERENCE_ITEMS_PLACEHOLDER] = reference
         if explicit_input:
             replacements[input_token] = user_input
         if replacements:
@@ -194,18 +207,18 @@ def assemble_prompt(body, context_block='', has_sections=False,
         bottom_sections = []
         for block, explicit, placement in (
                 (target, explicit_target, target_placement),
-                (source, explicit_source, source_placement)):
+                (reference, explicit_reference, reference_fallback)):
             if block and not explicit:
                 (top_sections if placement == 'top' else bottom_sections).append(block)
 
         if requires_user_input and user_input and not explicit_input:
             label = sanitize_input_label(input_label)
-            input_section = f'## {label}\n{user_input}'
+            input_section = f'## User Input — {label}\n{user_input}'
             if input_placement == 'top':
                 top_sections.append(input_section)
             else:
                 # Preserve the existing append convention: runtime input
-                # precedes the target and source context at the bottom.
+                # precedes the target and reference context at the bottom.
                 bottom_sections.insert(0, input_section)
 
         return '\n\n'.join(section for section in
@@ -219,7 +232,7 @@ def assemble_prompt(body, context_block='', has_sections=False,
         if token in result:
             result = result.replace(token, user_input)
         elif user_input:
-            input_section = f'## {label}\n{user_input}'
+            input_section = f'## User Input — {label}\n{user_input}'
             if input_placement == 'top':
                 result = f'{input_section}\n\n{result}' if result else input_section
             else:
@@ -271,57 +284,61 @@ def sample_assembly(body, context):
     target_placement = context.get('target_placement', 'top')
     if target_placement not in ('top', 'bottom'):
         target_placement = 'top'
-    source_placement = context.get('source_placement', 'top')
-    if source_placement not in ('top', 'bottom'):
-        source_placement = 'top'
+    reference_placement = context.get(
+        'reference_placement', context.get('source_placement', 'top'))
+    if reference_placement not in ('top', 'bottom'):
+        reference_placement = 'top'
 
-    body_has_target_token = TARGET_REFERENCES_PLACEHOLDER in body
-    body_has_source_token = SOURCE_REFERENCES_PLACEHOLDER in body
+    body_has_target_token = TARGET_ITEMS_PLACEHOLDER in body
+    body_has_reference_token = REFERENCE_ITEMS_PLACEHOLDER in body
     body_has_input_token = bool(placeholder and placeholder in body)
 
     guidance = [
-        (f'Target references: Active — '
+        (f'Target: Active — '
          f'{"Explicitly placed in body" if body_has_target_token else "fallback applies when token is omitted"}; '
-         f'token {TARGET_REFERENCES_PLACEHOLDER!r}; '
+         f'token {TARGET_ITEMS_PLACEHOLDER!r}; '
          f'if omitted, automatically {"prepended" if target_placement == "top" else "appended"} '
          f'as target context ({"Top (Prepend)" if target_placement == "top" else "Bottom (Append)"}) '
          'from the active project tree'
-         if targets else 'Target references: Inactive'),
-        (f'Source references: Active — '
-         f'{"Explicitly placed in body" if body_has_source_token else "fallback applies when token is omitted"}; '
-         f'token {SOURCE_REFERENCES_PLACEHOLDER!r}; '
-         f'if omitted, automatically {"prepended" if source_placement == "top" else "appended"} '
-         f'as reference context ({"Top (Prepend)" if source_placement == "top" else "Bottom (Append)"}) '
+         if targets else 'Target: Inactive'),
+        (f'Reference: Active — '
+         f'{"Explicitly placed in body" if body_has_reference_token else "fallback applies when token is omitted"}; '
+         f'token {REFERENCE_ITEMS_PLACEHOLDER!r}; '
+         f'if omitted, automatically {"prepended" if reference_placement == "top" else "appended"} '
+         f'as read-only reference context ({"Top (Prepend)" if reference_placement == "top" else "Bottom (Append)"}) '
          'from the active project tree'
-         if references else 'Source references: Inactive'),
+         if references else 'Reference: Inactive'),
     ]
     if requires_input:
         heading_label = sanitize_input_label(label)
         guidance.append(
-            f'Runtime text: Active — Label: "{label}", Token: {placeholder!r}; '
+            f'User Input: Active — Label: "{label}", Token: {placeholder!r}; '
             f'{"Explicitly placed in body" if body_has_input_token else "fallback applies when token is omitted"}. '
             f"Place '{placeholder}' anywhere in your Prompt Body where the input should be injected. "
             f"If omitted, it will be automatically {'prepended' if placement == 'top' else 'appended'} "
-            f"under '## {heading_label}' ({'Top (Prepend)' if placement == 'top' else 'Bottom (Append)'}). "
+            f"under '## User Input — {heading_label}' "
+            f"({'Top (Prepend)' if placement == 'top' else 'Bottom (Append)'}). "
             'The token is only an internal replacement marker; refer to the input by any name '
             'in your instructions, as long as the token marks where its content should go.'
         )
     else:
-        guidance.append('Runtime text: Inactive')
+        guidance.append('User Input: Inactive')
     guidance.append('The sample data below is illustrative; selected items supply the real paths and locators.')
 
     target_context = format_candidate_context(_sample_candidates('target'), 'target') if targets else ''
-    source_context = format_candidate_context(_sample_candidates('reference'), 'reference') if references else ''
+    reference_context = format_candidate_context(
+        _sample_candidates('reference'), 'reference') if references else ''
     assembled = assemble_prompt(
         body, requires_user_input=requires_input, input_label=label,
         placeholder=placeholder,
         user_input='<sample user input text>' if requires_input else '',
         input_placement=placement,
         target_references=target_context,
-        source_references=source_context,
+        reference_items=reference_context,
         target_has_sections=targets,
-        source_has_sections=references,
-        target_placement=target_placement, source_placement=source_placement)
+        reference_has_sections=references,
+        target_placement=target_placement,
+        reference_placement=reference_placement)
     return '\n'.join(guidance), assembled
 
 
@@ -343,18 +360,18 @@ def _cli():
         if len(fields) not in (7, 8, 12):
             return 2
         if len(fields) == 12:
-            (body, target, source, target_sections, source_sections, requires,
+            (body, target, reference, target_sections, reference_sections, requires,
              label, token, user_input, input_placement, target_placement,
-             source_placement) = [field.decode('utf-8') for field in fields]
+             reference_placement) = [field.decode('utf-8') for field in fields]
             output = assemble_prompt(
                 body, requires_user_input=requires == 'Yes', input_label=label,
                 placeholder=token, user_input=user_input,
                 input_placement=input_placement,
-                target_references=target, source_references=source,
+                target_references=target, reference_items=reference,
                 target_has_sections=target_sections == 'Yes',
-                source_has_sections=source_sections == 'Yes',
+                reference_has_sections=reference_sections == 'Yes',
                 target_placement=target_placement,
-                source_placement=source_placement)
+                reference_placement=reference_placement)
             sys.stdout.write(base64.b64encode(output.encode('utf-8')).decode('ascii'))
             return 0
         body, block, has_sections, requires, label, token, user_input = [

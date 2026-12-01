@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -78,12 +79,12 @@ class PromptAssemblyTests(unittest.TestCase):
     def test_missing_token_defaults_to_top_before_the_prompt_body(self):
         result = prompt_assembly.assemble_prompt(
             'Review this project.',
-            '(Reference only — do not modify; use this as the basis for the requested changes: '
+            '(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
             'the Markdown file `notes.md`.)',
             False, True, 'Task details', '{{MISSING}}', 'Check the failing test.')
         self.assertEqual(result, (
-            '## Task details\nCheck the failing test.\n\nReview this project.\n\n'
-            '(Reference only — do not modify; use this as the basis for the requested changes: '
+            '## User Input — Task details\nCheck the failing test.\n\nReview this project.\n\n'
+            '(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
             'the Markdown file `notes.md`.)'))
 
     def test_missing_token_can_prepend_input_before_the_prompt_body(self):
@@ -91,7 +92,7 @@ class PromptAssemblyTests(unittest.TestCase):
             'Review this project.', requires_user_input=True,
             input_label='Task details:', placeholder='{{MISSING}}',
             user_input='Check the failing test.', input_placement='top'),
-            '## Task details\nCheck the failing test.\n\nReview this project.')
+            '## User Input — Task details\nCheck the failing test.\n\nReview this project.')
 
     def test_explicit_tokens_replace_every_occurrence_and_override_top_placement(self):
         result = prompt_assembly.assemble_prompt(
@@ -111,7 +112,7 @@ class PromptAssemblyTests(unittest.TestCase):
                     'Review this project.', requires_user_input=True,
                     input_label=configured_label, placeholder='{{DETAILS}}',
                     user_input='Sample input')
-                self.assertIn(f'## {heading}\nSample input', result)
+                self.assertIn(f'## User Input — {heading}\nSample input', result)
 
     def test_inline_replacement_is_independent_of_user_facing_label(self):
         result = prompt_assembly.assemble_prompt(
@@ -119,16 +120,16 @@ class PromptAssemblyTests(unittest.TestCase):
             requires_user_input=True, input_label='Issue Summary',
             placeholder='{{CHALLENGE_TEXT}}', user_input='The application crashes.')
         self.assertEqual(result, 'Analyze the Challenge above: The application crashes.')
-        self.assertNotIn('## Issue Summary', result)
+        self.assertNotIn('## User Input — Issue Summary', result)
 
-    def test_each_reference_token_replaces_only_its_matching_selected_context(self):
+    def test_canonical_context_tokens_resolve_to_their_roles(self):
         target = 'the file `target.py`'
-        source = ('(Reference only — do not modify; use this as the basis for the requested changes: '
+        source = ('(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
                   'the file `source.py`.)')
         cases = (
-            ('Inspect {{TARGET_REFERENCES}}.', target, '',
+            ('Inspect {{TARGET_ITEMS}}.', target, '',
              'Inspect ' + target + '.'),
-            ('Compare {{SOURCE_REFERENCES}}.', '', source,
+            ('Compare {{REFERENCE_ITEMS}}.', '', source,
              'Compare ' + source[:-2] + ').'),
         )
         for body, target_block, source_block, expected in cases:
@@ -137,23 +138,23 @@ class PromptAssemblyTests(unittest.TestCase):
                     body, target_references=target_block,
                     source_references=source_block), expected)
 
-    def test_reference_tokens_are_exact_and_repeated_tokens_do_not_add_fallbacks(self):
+    def test_repeated_canonical_target_tokens_do_not_add_fallbacks(self):
         target = 'the file `target.py`'
-        source = ('(Reference only — do not modify; use this as the basis for the requested changes: '
+        source = ('(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
                   'the file `source.py`.)')
         result = prompt_assembly.assemble_prompt(
-            'Target {{TARGET_REFERENCES}} / {{TARGET_REFERENCES}}; '
-            'source {{SOURCE_REFERENCES}}.',
+            'Target {{TARGET_ITEMS}} / {{TARGET_ITEMS}}; '
+            'Reference {{REFERENCE_ITEMS}}.',
             target_references=target, source_references=source,
             target_placement='top', source_placement='top')
         self.assertEqual(result, (
-            'Target ' + target + ' / ' + target + '; source ' + source[:-2] + ').'))
+            'Target ' + target + ' / ' + target + '; Reference ' + source[:-2] + ').'))
         self.assertEqual(result.count('the file `target.py`'), 2)
-        self.assertEqual(result.count('Reference only — do not modify'), 1)
+        self.assertEqual(result.count('Reference only — read-only; do not modify'), 1)
 
     def test_reference_fallbacks_use_independent_top_and_bottom_positions(self):
         target = 'the file `target.py`'
-        source = ('(Reference only — do not modify; use this as the basis for the requested changes: '
+        source = ('(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
                   'the file `source.py`.)')
         self.assertEqual(prompt_assembly.assemble_prompt(
             'Prompt body.', target_references=target, source_references=source,
@@ -166,30 +167,64 @@ class PromptAssemblyTests(unittest.TestCase):
 
     def test_reference_and_input_fallback_order_is_stable_on_each_side(self):
         target = 'the file `target.py`'
-        source = ('(Reference only — do not modify; use this as the basis for the requested changes: '
+        source = ('(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
                   'the file `source.py`.)')
         self.assertEqual(prompt_assembly.assemble_prompt(
             'Prompt body.', requires_user_input=True, input_label='Notes',
             placeholder='{{NOTES}}', user_input='User notes', input_placement='top',
             target_references=target, source_references=source,
             target_placement='top', source_placement='top'),
-            target + '\n\n' + source + '\n\n## Notes\nUser notes\n\nPrompt body.')
+            target + '\n\n' + source + '\n\n## User Input — Notes\nUser notes\n\nPrompt body.')
         self.assertEqual(prompt_assembly.assemble_prompt(
             'Prompt body.', requires_user_input=True, input_label='Notes',
             placeholder='{{NOTES}}', user_input='User notes', input_placement='bottom',
             target_references=target, source_references=source,
             target_placement='bottom', source_placement='bottom'),
-            'Prompt body.\n\n## Notes\nUser notes\n\n' + target + '\n\n' + source)
+            'Prompt body.\n\n## User Input — Notes\nUser notes\n\n' + target + '\n\n' + source)
 
     def test_reference_words_are_not_tokens_and_inactive_context_adds_no_sections(self):
-        body = 'The source references and target references remain ordinary prose.'
+        body = 'The references and targets remain ordinary prose.'
         self.assertEqual(prompt_assembly.assemble_prompt(body), body)
         _guidance, preview = prompt_assembly.sample_assembly(body, {})
         self.assertEqual(preview, body)
 
+    def test_target_items_reference_items_and_user_input_are_distinct_in_final_prompt(self):
+        target = prompt_assembly.format_candidate_context([
+            {'item': {'prompt_reference': {
+                'kind': 'file', 'path': 'src/app.py'}}},
+            {'item': {'prompt_reference': {
+                'kind': 'directory', 'path': 'src'}}},
+        ], 'target')
+        reference = prompt_assembly.format_candidate_context([
+            {'item': {'prompt_reference': {
+                'kind': 'file', 'path': 'docs/design.md', 'is_markdown': True}}},
+            {'item': {'prompt_reference': {
+                'kind': 'heading', 'path': 'docs/design.md', 'parent_file': 'docs/design.md',
+                'heading': 'Crash handling'}}},
+        ], 'reference')
+        body = ('Target: {{TARGET_ITEMS}}\n'
+                'Reference: {{REFERENCE_ITEMS}}\n'
+                'User Input: {{USER_INPUT}}')
+        result = prompt_assembly.assemble_prompt(
+            body, requires_user_input=True, user_input='The settings page crashes.',
+            target_references=target, reference_items=reference)
+
+        self.assertEqual(result, (
+            'Target: the file `src/app.py` and the directory `src`\n'
+            'Reference: (Reference only — read-only; do not modify; use this as the basis '
+            'for the requested changes: the Markdown file `docs/design.md`.)\n'
+            '(Reference only — read-only; do not modify; use this section as the basis for '
+            'the requested changes: the section `Crash handling` in the Markdown file '
+            '`docs/design.md`.)\n'
+            'User Input: The settings page crashes.'))
+        self.assertNotIn('the the', result)
+        self.assertNotIn('Source:', result)
+        self.assertNotIn('{{REFERENCE_ITEMS}}', result)
+        self.assertNotIn('{{USER_INPUT}}', result)
+
     def test_preview_and_runtime_cli_share_reference_token_assembly(self):
-        body = ('Use {{TARGET_REFERENCES}}. Add {{USER_NOTES}}. Then cite '
-                '{{SOURCE_REFERENCES}} and {{SOURCE_REFERENCES}}.')
+        body = ('Use {{TARGET_ITEMS}}. Add {{USER_NOTES}}. Then cite '
+                '{{REFERENCE_ITEMS}} and {{REFERENCE_ITEMS}}.')
         context = {
             'targets': 'Yes', 'target_source': '-',
             'references': 'Yes', 'reference_source': '-',
@@ -211,8 +246,8 @@ class PromptAssemblyTests(unittest.TestCase):
             input='\0'.join(fields).encode() + b'\0', capture_output=True, check=True)
         runtime = base64.b64decode(process.stdout).decode()
         self.assertEqual(runtime, preview)
-        self.assertEqual(runtime.count('Reference only — do not modify'), 8)
-        self.assertNotIn('Project files and Markdown headings', runtime)
+        self.assertEqual(runtime.count('Reference only — read-only; do not modify'), 8)
+        self.assertNotIn('Discovered project items', runtime)
         self.assertNotIn('Source:', runtime)
 
     def test_placeholder_warning_only_applies_to_enabled_input_without_a_token(self):
@@ -237,20 +272,22 @@ class PromptAssemblyTests(unittest.TestCase):
         self.assertIn('the Markdown file `<sample-target-document.md>`', preview)
         self.assertIn('the section `Sample Section` in the Markdown file '
                       '`<sample-target-document.md>`', preview)
-        self.assertIn('(Reference only — do not modify;', preview)
+        self.assertIn('(Reference only — read-only; do not modify;', preview)
         self.assertIn('For Markdown section targets', preview)
         self.assertIn('For Markdown section references', preview)
         self.assertTrue(preview.endswith('Apply this request: <sample user input text>'))
         self.assertNotIn('Editable targets', preview)
         self.assertNotIn('Source:', preview)
-        self.assertNotIn('Project files and Markdown headings', preview)
-        self.assertIn('Target references: Active', guidance)
-        self.assertIn('Source references: Active', guidance)
-        self.assertIn('Runtime text: Active — Label: "Task notes:", Token: \'{{TASK}}\';',
+        self.assertNotIn('Discovered project items', preview)
+        self.assertIn('Target: Active', guidance)
+        self.assertIn('Reference: Active', guidance)
+        self.assertIn('User Input: Active — Label: "Task notes:", Token: \'{{TASK}}\';',
                       guidance)
         self.assertIn("Place '{{TASK}}' anywhere in your Prompt Body", guidance)
-        self.assertIn("automatically appended under '## Task notes'", guidance)
+        self.assertIn("automatically appended under '## User Input — Task notes'", guidance)
         self.assertIn('internal replacement marker', guidance)
+        self.assertIn("token '{{TARGET_ITEMS}}'", guidance)
+        self.assertIn("token '{{REFERENCE_ITEMS}}'", guidance)
         self.assertIn('<sample-target-file.ext>', preview)
         self.assertIn('<sample-reference-file.ext>', preview)
 
@@ -261,7 +298,7 @@ class PromptAssemblyTests(unittest.TestCase):
         }
         guidance, preview = prompt_assembly.sample_assembly('Review this change.', context)
         self.assertEqual(preview,
-                         '## Task notes\n<sample user input text>\n\nReview this change.')
+                         '## User Input — Task notes\n<sample user input text>\n\nReview this change.')
         self.assertIn('prepended', guidance)
         self.assertIn('Top (Prepend)', guidance)
 
@@ -275,8 +312,8 @@ class PromptAssemblyTests(unittest.TestCase):
 
     def test_live_preview_fallback_tracks_sanitized_custom_label(self):
         for label, expected_heading in (
-                ('Issue Summary:', '## Issue Summary'),
-                ('New Rule?', '## New Rule')):
+                ('Issue Summary:', '## User Input — Issue Summary'),
+                ('New Rule?', '## User Input — New Rule')):
             with self.subTest(label=label):
                 guidance, preview = prompt_assembly.sample_assembly(
                     'Review this change.', {
@@ -294,12 +331,12 @@ class PromptAssemblyTests(unittest.TestCase):
         }
         _guidance, preview = prompt_assembly.sample_assembly('Review this change.', context)
         self.assertTrue(preview.startswith('the file `<sample-target-file.ext>`'))
-        self.assertIn('(Reference only — do not modify;', preview)
-        self.assertIn('\n\n## Notes\n<sample user input text>\n\nReview this change.', preview)
+        self.assertIn('(Reference only — read-only; do not modify;', preview)
+        self.assertIn('\n\n## User Input — Notes\n<sample user input text>\n\nReview this change.', preview)
         self.assertEqual(prompt_assembly.assemble_prompt(
             'Body', requires_user_input=True, user_input='Input',
             target_references='Targets', source_references='Sources'),
-            'Targets\n\nSources\n\n## Enter your input\nInput\n\nBody')
+            'Targets\n\nSources\n\n## User Input — Enter your input\nInput\n\nBody')
 
 
 class CandidateContextFormattingTests(unittest.TestCase):
@@ -335,13 +372,13 @@ class CandidateContextFormattingTests(unittest.TestCase):
 
     def test_each_candidate_type_is_explicitly_read_only_when_a_reference(self):
         expected = (
-            '(Reference only — do not modify; use this as the basis for the requested changes: '
+            '(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
             'the file `src/mesh.cpp`.)',
-            '(Reference only — do not modify; use this directory only as context: '
+            '(Reference only — read-only; do not modify; use this directory only as context: '
             'the directory `src/mesh`.)',
-            '(Reference only — do not modify; use this as the basis for the requested changes: '
+            '(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
             'the Markdown file `Theory_Guide.md`.)',
-            '(Reference only — do not modify; use this section as the basis for the requested changes: '
+            '(Reference only — read-only; do not modify; use this section as the basis for the requested changes: '
             'the section `Boundary Conditions` in the Markdown file `Theory_Guide.md`.)',
         )
         for candidate, description in zip(self.candidates(), expected):
@@ -352,26 +389,35 @@ class CandidateContextFormattingTests(unittest.TestCase):
                 self.assertIn('Reference only', rendered)
                 self.assertIn('do not modify', rendered)
 
+    def test_markdown_section_output_uses_explicit_parent_file_metadata(self):
+        candidate = self.candidate(
+            'heading', 'legacy-location.md', heading='Install', markdown=True)
+        candidate['item']['prompt_reference']['parent_file'] = 'docs/current-guide.md'
+        rendered = prompt_assembly.format_candidate_context([candidate], 'reference')
+        self.assertIn('the section `Install` in the Markdown file `docs/current-guide.md`',
+                      rendered)
+        self.assertNotIn('legacy-location.md', rendered)
+
     def test_mixed_multiple_context_is_readable_and_preserves_the_prompt_body(self):
         candidates = self.candidates()
         target = prompt_assembly.format_candidate_context(
             [candidates[1], candidates[3]], 'target')
         reference = prompt_assembly.format_candidate_context(
             [candidates[0], candidates[2]], 'reference')
-        body = 'Update the {{TARGET_REFERENCES}} using {{SOURCE_REFERENCES}}.'
+        body = 'Update the {{TARGET_ITEMS}} using {{REFERENCE_ITEMS}}.'
         result = prompt_assembly.assemble_prompt(
             body, target_references=target, source_references=reference)
         expected = (
             'Update the directory `src/mesh` and the section `Boundary Conditions` in the '
             'Markdown file `Theory_Guide.md` using '
-            '(Reference only — do not modify; use this as the basis for the requested changes: '
+            '(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
             'the file `src/mesh.cpp`.)\n'
-            '(Reference only — do not modify; use this as the basis for the requested changes: '
+            '(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
             'the Markdown file `Theory_Guide.md`).')
         self.assertEqual(result, expected)
         self.assertTrue(result.startswith('Update the directory'))
         for internal_label in (
-                'Editable targets', 'Source:', 'Project files and Markdown headings',
+                'Editable targets', 'Source:', 'Discovered project items',
                 'File:', 'Directory:'):
             self.assertNotIn(internal_label, result)
 
@@ -388,18 +434,18 @@ class CandidateContextFormattingTests(unittest.TestCase):
         for target_candidate, reference_candidate, target_text, reference_text in cases:
             with self.subTest(target=target_text, reference=reference_text):
                 result = prompt_assembly.assemble_prompt(
-                    'Update {{TARGET_REFERENCES}} using {{SOURCE_REFERENCES}}.',
+                    'Update {{TARGET_ITEMS}} using {{REFERENCE_ITEMS}}.',
                     target_references=prompt_assembly.format_candidate_context(
                         [target_candidate], 'target'),
                     source_references=prompt_assembly.format_candidate_context(
                         [reference_candidate], 'reference'))
                 self.assertIn(target_text, result)
                 self.assertIn(reference_text, result)
-                self.assertIn('Reference only — do not modify', result)
+                self.assertIn('Reference only — read-only; do not modify', result)
 
     def test_target_article_in_body_does_not_duplicate_formatter_article(self):
         candidate = self.candidate('file', 'AGENTS.md', markdown=True)
-        body = 'Safely remove the {{TARGET_REFERENCES}} using `git rm` and verify with `git status`.'
+        body = 'Safely remove the {{TARGET_ITEMS}} using `git rm` and verify with `git status`.'
         rendered = prompt_assembly.format_candidate_context([candidate], 'target')
         result = prompt_assembly.assemble_prompt(body, target_references=rendered)
         self.assertEqual(
@@ -411,7 +457,7 @@ class CandidateContextFormattingTests(unittest.TestCase):
         candidate = self.candidate('file', 'src/mesh.cpp', markdown=False)
         rendered = prompt_assembly.format_candidate_context([candidate], 'target')
         result = prompt_assembly.assemble_prompt(
-            'Safely remove {{TARGET_REFERENCES}} using `git rm` so Git properly stages the '
+            'Safely remove {{TARGET_ITEMS}} using `git rm` so Git properly stages the '
             'deletion, and verify with `git status`.', target_references=rendered)
         self.assertEqual(
             result,
@@ -422,7 +468,7 @@ class CandidateContextFormattingTests(unittest.TestCase):
         for role in ('target', 'reference'):
             rendered = prompt_assembly.format_candidate_context(self.candidates(), role)
             for internal_label in (
-                    'Editable targets', 'Source:', 'Project files and Markdown headings',
+                    'Editable targets', 'Source:', 'Discovered project items',
                     'File:', 'Directory:'):
                 with self.subTest(role=role, internal_label=internal_label):
                     self.assertNotIn(internal_label, rendered)
@@ -448,8 +494,7 @@ class CandidateContextFormattingTests(unittest.TestCase):
 
 class FallbackSelectorStateTests(unittest.TestCase):
     def test_each_selector_locks_and_unlocks_as_its_token_changes(self):
-        for token in ('{{USER_INPUT}}', '{{TARGET_REFERENCES}}',
-                      '{{SOURCE_REFERENCES}}'):
+        for token in ('{{USER_INPUT}}', '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}'):
             with self.subTest(token=token):
                 selector = Mock()
                 status = Mock()
@@ -462,6 +507,30 @@ class FallbackSelectorStateTests(unittest.TestCase):
                     'Before after', token, True, selector, status))
                 selector.set_sensitive.assert_called_with(True)
                 status.set_text.assert_called_with('Fallback applies when token is omitted')
+
+    def test_reference_selector_recognizes_the_canonical_token(self):
+        selector = Mock()
+        status = Mock()
+        self.assertTrue(picker.update_fallback_selector(
+            'Use {{REFERENCE_ITEMS}} here.',
+            prompt_assembly.REFERENCE_ITEMS_PLACEHOLDER,
+            True, selector, status))
+        selector.set_sensitive.assert_called_with(False)
+        ui_source = Path(__file__).resolve().parents[1].joinpath('picker_ui.py').read_text()
+        self.assertIn('User Input Fallback:', ui_source)
+        self.assertIn('Reference Fallback:', ui_source)
+        self.assertNotIn('Source Fallback:', ui_source)
+
+    def test_target_selector_recognizes_the_canonical_token(self):
+        selector = Mock()
+        status = Mock()
+        self.assertTrue(picker.update_fallback_selector(
+            'Use {{TARGET_ITEMS}} here.',
+            prompt_assembly.TARGET_ITEMS_PLACEHOLDER,
+            True, selector, status))
+        selector.set_sensitive.assert_called_with(False)
+        ui_source = Path(__file__).resolve().parents[1].joinpath('picker_ui.py').read_text()
+        self.assertIn('TARGET_ITEMS_PLACEHOLDER', ui_source)
 
     def test_inactive_selector_stays_disabled(self):
         selector = Mock()
@@ -491,13 +560,13 @@ class FallbackSelectorStateTests(unittest.TestCase):
             ['python3', str(helper), '--assemble'],
             input='\0'.join(fields).encode() + b'\0', capture_output=True, check=True)
         self.assertEqual(base64.b64decode(process.stdout).decode(),
-                         '## Task notes\nCheck it.\n\nReview this project.')
+                         '## User Input — Task notes\nCheck it.\n\nReview this project.')
         old = subprocess.run(
             ['python3', str(helper), '--assemble'],
             input='\0'.join(fields[:7]).encode() + b'\0',
             capture_output=True, check=True)
         self.assertEqual(base64.b64decode(old.stdout).decode(),
-                         '## Task notes\nCheck it.\n\nReview this project.')
+                         '## User Input — Task notes\nCheck it.\n\nReview this project.')
 
 
 class CategoryActionUITests(unittest.TestCase):
@@ -760,7 +829,7 @@ class PromptNameAndOrderUITests(unittest.TestCase):
         guidance, preview = prompt_assembly.sample_assembly(
             'Review the selected project.', context)
         self.assertIn("Label: \"Issue Summary?\", Token: '{{ISSUE_TEXT}}'", guidance)
-        self.assertIn("## Issue Summary\n<sample user input text>", preview)
+        self.assertIn("## User Input — Issue Summary\n<sample user input text>", preview)
 
         extended = arguments + ['top', 'bottom', 'top']
         extended_context = picker.prompt_body_context(extended)
@@ -937,6 +1006,51 @@ class PromptDeleteFlowTests(unittest.TestCase):
             self.assertFalse(errors, errors)
             self.assertEqual(process.returncode, 0, process.stderr)
             return requests, process
+
+    def test_builtin_default_prompt_bodies_use_only_canonical_markers(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        categories = [
+            '1. Git', '2. AGENTS.md', '3. FILEPATH.md', '4. STATE.md',
+            '5. AGENT_REPORT.md', '6. TASK_PLAN.md', '7. Markdown', '8. C++',
+            '9. CFD', '10. File Operations', '11. Theory Guide Sections',
+        ]
+        category_pages = {
+            '1. Git:', 'AGENTS.md:', 'FILEPATH.md:', 'STATE.md:',
+            'AGENT_REPORT.md:', 'TASK_PLAN.md:', 'Markdown:', 'C++:', 'CFD:',
+            'File Operations:', 'Theory Guide Sections:',
+        }
+        canonical_markers = {
+            '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}', '{{USER_INPUT}}',
+        }
+        defaults = {}
+        visited_categories = set()
+
+        def choose(request_data, _index):
+            title = self.menu_title(request_data)
+            if title == 'No file list found:':
+                return '1. Prompts'
+            if title == 'Prompts:':
+                return categories.pop(0) if categories else None
+            if title in category_pages:
+                visited_categories.add(title)
+                arguments = request_data['arguments']
+                records = picker.decode_prompt_edit_records(
+                    arguments[arguments.index('-prompt-edit-records') + 1])
+                for record in records:
+                    if record['kind'] != 'builtin':
+                        continue
+                    defaults[record['id']] = record['default_body']
+                    markers = set(re.findall(r'\{\{[^{}]+\}\}', record['default_body']))
+                    self.assertLessEqual(
+                        markers, canonical_markers,
+                        f"noncanonical marker in built-in prompt {record['id']}")
+            return None
+
+        self.run_picker(config.name, choose)
+
+        self.assertEqual(visited_categories, category_pages)
+        self.assertTrue(defaults)
 
     def run_add_prompt(self, config_home, *, placement, category, name='Added Prompt',
                        body='Added body', targets='No', target_source='-',
@@ -2365,7 +2479,7 @@ class PromptOutputTests(unittest.TestCase):
                             answer = '0'
                         elif title == 'File Operations:':
                             answer = '1'
-                        elif title == 'Select target entities:':
+                        elif title == 'Select target project items:':
                             requested = groups[group_number] if group_number < len(groups) else []
                             group_number += 1
                             answer = selected_rows(request, requested)
@@ -2495,7 +2609,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                         requests.append(request_data)
                         args = request_data['arguments']
                         title = args[args.index('-p') + 1]
-                        if title in ('Select target entities:', 'Select reference entities:'):
+                        if title in ('Select target project items:', 'Select reference project items:'):
                             answer = request_data['items'][0]
                         elif title == 'Describe the task:':
                             answer = user_input
@@ -2546,7 +2660,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
         self.assertIn('Start First line\nSecond line and First line\nSecond line end.', output)
         titles = [item['arguments'][item['arguments'].index('-p') + 1]
                   for item in requests]
-        self.assertLess(titles.index('Select target entities:'),
+        self.assertLess(titles.index('Select target project items:'),
                         titles.index('Describe the task:'))
         self.assertIn('the directory `bin`', output)
         self.assertNotIn('Editable targets', output)
@@ -2557,7 +2671,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             'Review this project.', 'Issue summary\nExpected behavior',
             placeholder='{{ABSENT}}', input_placement=None)
 
-        self.assertIn('Review this project.\n\n## Describe the task\n'
+        self.assertIn('Review this project.\n\n## User Input — Describe the task\n'
                       'Issue summary\nExpected behavior', output)
 
     def test_missing_placeholder_prepends_input_when_saved_placement_is_top(self):
@@ -2565,29 +2679,29 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             'Review this project.', 'Issue summary', placeholder='{{ABSENT}}',
             input_placement='top')
 
-        self.assertIn('## Describe the task\nIssue summary\n\nReview this project.', output)
+        self.assertIn('## User Input — Describe the task\nIssue summary\n\nReview this project.', output)
 
     def test_top_fallback_is_ignored_when_placeholder_is_present_more_than_once(self):
         output, _requests, _clipboard, _database, _record = self.run_saved_prompt(
             'Start {{TASK}} and {{TASK}} end.', 'Issue summary', input_placement='top')
 
         self.assertIn('Start Issue summary and Issue summary end.', output)
-        self.assertNotIn('## Describe the task', output)
+        self.assertNotIn('## User Input — Describe the task', output)
 
-    def test_runtime_replaces_repeated_target_and_source_tokens_without_fallback_duplicates(self):
-        body = ('{{TARGET_REFERENCES}}\n{{SOURCE_REFERENCES}}\n'
-                '{{SOURCE_REFERENCES}}\n{{TASK}}')
+    def test_runtime_replaces_repeated_canonical_context_tokens(self):
+        body = ('{{TARGET_ITEMS}}\n{{TARGET_ITEMS}}\n'
+                '{{REFERENCE_ITEMS}}\n{{TASK}}')
         output, _requests, _clipboard, _database, _record = self.run_saved_prompt(
             body, 'Runtime notes', targets=True, references=True,
             target_placement='top', source_placement='top')
 
         self.assertEqual(output.count('the directory `bin`'), 3)
-        self.assertEqual(output.count('Reference only — do not modify'), 2)
+        self.assertEqual(output.count('Reference only — read-only; do not modify'), 1)
         self.assertNotIn('Source:', output)
-        self.assertNotIn('Project files and Markdown headings', output)
+        self.assertNotIn('Discovered project items', output)
         self.assertIn('Runtime notes', output)
-        self.assertNotIn('{{TARGET_REFERENCES}}', output)
-        self.assertNotIn('{{SOURCE_REFERENCES}}', output)
+        self.assertNotIn('{{TARGET_ITEMS}}', output)
+        self.assertNotIn('{{REFERENCE_ITEMS}}', output)
 
     def test_runtime_keeps_target_and_source_reference_fallbacks_independent(self):
         output, _requests, _clipboard, _database, _record = self.run_saved_prompt(
@@ -2595,9 +2709,9 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             target_placement='top', source_placement='bottom')
 
         self.assertLess(output.index('the directory `bin`'), output.index('Prompt body.'))
-        self.assertLess(output.index('Prompt body.'), output.index('## Describe the task'))
-        self.assertLess(output.index('## Describe the task'),
-                        output.index('Reference only — do not modify'))
+        self.assertLess(output.index('Prompt body.'), output.index('## User Input — Describe the task'))
+        self.assertLess(output.index('## User Input — Describe the task'),
+                        output.index('Reference only — read-only; do not modify'))
 
     def test_cancelled_runtime_input_skips_confirmation_and_clipboard(self):
         output, requests, clipboard, database_contents, record = self.run_saved_prompt(

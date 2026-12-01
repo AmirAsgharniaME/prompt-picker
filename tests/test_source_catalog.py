@@ -56,6 +56,9 @@ class DynamicProjectScannerTests(unittest.TestCase):
         self.assertEqual([item["line"] for item in headings], [1, 2, 3, 8])
         self.assertEqual([item["anchor"] for item in headings],
                          ["start-here", "setup", "linux", "setup-1"])
+        self.assertEqual([item["parent_file"] for item in headings],
+                         ["docs/Guide.md"] * 4)
+        self.assertEqual({item.source_id for item in items}, {source.id})
         guide_file_index = next(index for index, item in enumerate(items)
                                 if item.prompt_reference.get("kind") == "file" and
                                 item.prompt_reference.get("path") == "docs/Guide.md")
@@ -150,6 +153,23 @@ class DynamicProjectScannerTests(unittest.TestCase):
             ["bash", "-c", role_filter + "\n" + "\n".join(declarations + checks)],
             check=False, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_discovery_metadata_is_provenance_not_a_selection_role(self):
+        (self.root / "guide.md").write_text("# Setup\n", encoding="utf-8")
+        scan = source_catalog.scan_project_candidates(self.root)
+        discovery = scan.discoveries[0]
+        heading = next(candidate for candidate in discovery.candidates
+                       if candidate.prompt_reference["kind"] == "heading")
+
+        self.assertEqual(discovery.origin_path, ".")
+        self.assertEqual(heading.prompt_reference["parent_file"], "guide.md")
+        self.assertEqual(heading.source_id, discovery.id)
+        self.assertEqual(set(heading.allowed_roles), {"target", "reference"})
+        serialized = scan.to_dict()
+        self.assertIn("sources", serialized)  # legacy scanner JSON envelope
+        self.assertEqual(serialized["sources"][0]["items"][0]["source_id"], discovery.id)
+        self.assertEqual(serialized["sources"][0]["items"][1]["prompt_reference"][
+            "parent_file"], "guide.md")
 
     def test_empty_and_markdown_free_projects_return_a_valid_catalog(self):
         catalog = source_catalog.scan_project_candidates(self.root)
