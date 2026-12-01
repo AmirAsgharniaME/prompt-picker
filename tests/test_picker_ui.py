@@ -521,6 +521,14 @@ class PromptAssemblyTests(unittest.TestCase):
         self.assertIn('prepended', guidance)
         self.assertIn('Top (Prepend)', guidance)
 
+    def test_companion_git_status_preview_places_status_before_diff(self):
+        guidance, preview = prompt_assembly.sample_assembly('Review this change.', {
+            'git_diff': 'Yes', 'git_status': 'No',
+            'git_status_companion': True,
+        })
+        self.assertLess(preview.index('## Git Status'), preview.index('## Git Diff'))
+        self.assertIn('placed immediately before Git Diff', guidance)
+
     def test_live_preview_ignores_fallback_placement_when_token_is_present(self):
         _guidance, preview = prompt_assembly.sample_assembly(
             'Review {{TASK}}.', {
@@ -824,8 +832,18 @@ class CandidateContextFormattingTests(unittest.TestCase):
 
 
 class FallbackSelectorStateTests(unittest.TestCase):
+    def test_git_status_modes_preserve_standalone_and_companion_independently(self):
+        self.assertEqual(picker.git_status_setting_parts('No'), (False, False))
+        self.assertEqual(picker.git_status_setting_parts('Yes'), (True, False))
+        self.assertEqual(picker.git_status_setting_parts('Companion'), (False, True))
+        self.assertEqual(picker.git_status_setting_parts('Both'), (True, True))
+        self.assertEqual(picker.git_status_setting(False, True), 'Companion')
+        self.assertEqual(picker.git_status_setting(True, False), 'Yes')
+        self.assertEqual(picker.git_status_setting(True, True), 'Both')
+
     def test_each_selector_locks_and_unlocks_as_its_token_changes(self):
-        for token in ('{{USER_INPUT}}', '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}'):
+        for token in ('{{USER_INPUT}}', '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}',
+                      '{{GIT_DIFF}}'):
             with self.subTest(token=token):
                 selector = Mock()
                 status = Mock()

@@ -293,7 +293,7 @@ class PickerGuiTests(unittest.TestCase):
 
         fields = database.read_text(encoding='utf-8').strip().split('\t')
         self.assertEqual(fields[14], 'Yes')
-        self.assertEqual(fields[15:17], ['Yes', 'bottom'])
+        self.assertEqual(fields[15:17], ['Companion', 'bottom'])
         self.keys('Escape')
         self.keys('Escape')
         output, _ = self.app.communicate(timeout=5)
@@ -592,7 +592,7 @@ class PickerGuiTests(unittest.TestCase):
         fields = database.read_text().strip().split('\t')
         self.assertEqual(fields[3:7], ['No', '-', 'No', '-'])
         self.assertEqual(fields[14], 'Yes')
-        self.assertEqual(fields[15:17], ['Yes', 'bottom'])
+        self.assertEqual(fields[15:17], ['Companion', 'bottom'])
         self.assertEqual(base64.b64decode(fields[7]).decode(), 'Review the working tree.')
         self.type_text('1. Git')
         self.keys('Return')

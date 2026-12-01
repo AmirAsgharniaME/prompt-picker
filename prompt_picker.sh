@@ -1134,7 +1134,7 @@ load_custom_prompts() {
             ( "$target_placement" == bottom || "$target_placement" == top ) &&
             ( "$reference_placement" == bottom || "$reference_placement" == top ) &&
             ( "$git_diff" == Yes || "$git_diff" == No ) &&
-            ( "$git_status" == Yes || "$git_status" == No ) &&
+            ( "$git_status" == Yes || "$git_status" == No || "$git_status" == Companion || "$git_status" == Both ) &&
             ( "$git_status_placement" == bottom || "$git_status_placement" == top ) ]] || {
             report_prompt_error "Invalid saved prompt record."
             return 1
@@ -1395,7 +1395,7 @@ load_builtin_prompt_overrides() {
                 [[ "$input_placement" == bottom || "$input_placement" == top ]] &&
                 [[ "$target_placement" == bottom || "$target_placement" == top ]] &&
                 [[ "$reference_placement" == bottom || "$reference_placement" == top ]] &&
-                [[ "$git_status" == Yes || "$git_status" == No ]] &&
+                [[ "$git_status" == Yes || "$git_status" == No || "$git_status" == Companion || "$git_status" == Both ]] &&
                 [[ "$git_status_placement" == bottom || "$git_status_placement" == top ]] &&
                 [[ "$git_diff" == Yes || "$git_diff" == No ]] &&
                 printf '%s' "$input_prompt_label64" | base64 -d >/dev/null 2>&1 &&
@@ -1455,7 +1455,7 @@ load_builtin_prompt_overrides() {
                 ( "$target_placement" == bottom || "$target_placement" == top ) &&
                 ( "$reference_placement" == bottom || "$reference_placement" == top ) &&
                 ( "$git_diff" == Yes || "$git_diff" == No ) &&
-                ( "$git_status" == Yes || "$git_status" == No ) &&
+                ( "$git_status" == Yes || "$git_status" == No || "$git_status" == Companion || "$git_status" == Both ) &&
                 ( "$git_status_placement" == bottom || "$git_status_placement" == top ) ]] || {
                 report_prompt_error "Invalid built-in prompt override record."
                 return 1
@@ -2126,7 +2126,7 @@ save_prompt_edit() {
         report_prompt_error "Invalid Git Diff setting."
         return 1
     }
-    [[ "$git_status" == Yes || "$git_status" == No ]] || {
+    [[ "$git_status" == Yes || "$git_status" == No || "$git_status" == Companion || "$git_status" == Both ]] || {
         report_prompt_error "Invalid Git Status setting."
         return 1
     }
@@ -2693,14 +2693,23 @@ run_prompt_with_settings() {
     local input_placement="${11:-$PROMPT_INPUT_PLACEMENT_DEFAULT}"
     local target_placement="${12:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}"
     local reference_placement="${13:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}"
-    local git_diff_enabled="${14:-No}" git_status_enabled="${15:-No}"
+    local git_diff_enabled="${14:-No}" git_status_setting="${15:-No}"
     local git_status_placement="${16:-bottom}"
+    local git_status_enabled=No
     local git_diff64="" git_diff="" git_status64="" git_status="" confirmation
     local target_block="" reference_block="" target_has_sections=No reference_has_sections=No
     local assembled64 assembled
     local target_headings="" target_items=""
     local reference_headings="" reference_items=""
     PROMPT_RUN_CANCELLED=No
+    if [[ "$git_status_setting" == Yes || "$git_status_setting" == Both ||
+          ( "$git_diff_enabled" == Yes && "$git_status_setting" == Companion ) ]]; then
+        git_status_enabled=Yes
+    fi
+    if [[ "$git_diff_enabled" == Yes &&
+          ( "$git_status_setting" == Companion || "$git_status_setting" == Both ) ]]; then
+        git_status_placement=bottom
+    fi
     if [[ "$targets" == Yes ]]; then
         select_custom_entities targets "$target_source" || return 0
         target_headings="$CUSTOM_SELECTED_HEADINGS"

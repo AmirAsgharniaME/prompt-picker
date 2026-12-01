@@ -478,6 +478,7 @@ def sample_assembly(body, context):
     body_has_reference_token = REFERENCE_ITEMS_PLACEHOLDER in body
     body_has_input_token = bool(placeholder and placeholder in body)
     git_diff_enabled = context.get('git_diff') == 'Yes'
+    git_status_companion = bool(context.get('git_status_companion'))
     git_status_enabled = context.get('git_status') == 'Yes'
     git_status_placement = context.get('git_status_placement', 'bottom')
     if git_status_placement not in ('top', 'bottom'):
@@ -525,7 +526,9 @@ def sample_assembly(body, context):
     paired_diff_at_status = bool(
         git_status_enabled and git_diff_enabled and body_has_git_status_token and
         not body_has_git_diff_token)
-    if paired_status_at_diff:
+    if git_status_companion and git_diff_enabled:
+        status_placement_guidance = 'placed immediately before Git Diff'
+    elif paired_status_at_diff:
         status_placement_guidance = 'placed immediately before Git Diff at its marker'
     elif paired_diff_at_status:
         status_placement_guidance = 'Git Diff is placed immediately after this marker'
@@ -538,7 +541,8 @@ def sample_assembly(body, context):
     guidance.append(
         (f'Git Status: Active — token {GIT_STATUS_PLACEHOLDER!r}; '
          f'{status_placement_guidance}.')
-        if git_status_enabled else 'Git Status: Inactive')
+        if (git_status_enabled or (git_status_companion and git_diff_enabled))
+        else 'Git Status: Inactive')
     guidance.append('The sample data below is illustrative; selected items supply the real paths and locators.')
 
     target_context = format_candidate_context(_sample_candidates('target'), 'target') if targets else ''
@@ -559,7 +563,8 @@ def sample_assembly(body, context):
                   '--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-old\n+new'
                   if git_diff_enabled else ''),
         git_status=('## main\n M sample.txt\n?? new-file.txt'
-                    if git_status_enabled else ''),
+                    if (git_status_enabled or
+                        (git_status_companion and git_diff_enabled)) else ''),
         git_status_placement=git_status_placement)
     return '\n'.join(guidance), assembled
 

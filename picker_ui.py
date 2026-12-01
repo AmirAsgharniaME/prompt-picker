@@ -176,8 +176,8 @@ def append_prompt_edit_record_fields(values):
                 record['default_reference_placement'] not in ('bottom', 'top') or
                 record.get('git_diff', 'No') not in ('Yes', 'No') or
                 record.get('default_git_diff', 'No') not in ('Yes', 'No') or
-                record.get('git_status', 'No') not in ('Yes', 'No') or
-                record.get('default_git_status', 'No') not in ('Yes', 'No') or
+                record.get('git_status', 'No') not in ('Yes', 'No', 'Companion', 'Both') or
+                record.get('default_git_status', 'No') not in ('Yes', 'No', 'Companion', 'Both') or
                 record.get('git_status_placement', 'bottom') not in ('top', 'bottom') or
                 record.get('default_git_status_placement', 'bottom') not in ('top', 'bottom')):
             return None
@@ -290,6 +290,24 @@ def update_fallback_selector(body, token, active, selector, status_label):
         ('Fallback applies when token is omitted' if active else 'Inactive'))
     status_label.set_sensitive(bool(active))
     return explicitly_placed
+
+
+def git_status_setting_parts(value):
+    """Decode the saved Git Status mode into independent and companion flags."""
+    if value == 'Both':
+        return True, True
+    if value == 'Companion':
+        return False, True
+    return value == 'Yes', False
+
+
+def git_status_setting(standalone, companion):
+    """Encode independent Git Status and Git Diff companion selections."""
+    if standalone and companion:
+        return 'Both'
+    if companion:
+        return 'Companion'
+    return 'Yes' if standalone else 'No'
 
 
 def is_runtime_input_request(arguments):
@@ -517,8 +535,8 @@ def decode_prompt_edit_record(record):
                 decoded_record['default_reference_placement'] not in ('bottom', 'top') or
                 decoded_record['git_diff'] not in ('Yes', 'No') or
                 decoded_record['default_git_diff'] not in ('Yes', 'No') or
-                decoded_record['git_status'] not in ('Yes', 'No') or
-                decoded_record['default_git_status'] not in ('Yes', 'No') or
+                decoded_record['git_status'] not in ('Yes', 'No', 'Companion', 'Both') or
+                decoded_record['default_git_status'] not in ('Yes', 'No', 'Companion', 'Both') or
                 decoded_record['git_status_placement'] not in ('top', 'bottom') or
                 decoded_record['default_git_status_placement'] not in ('top', 'bottom')):
             return None
@@ -1790,9 +1808,16 @@ def run_window(script):
             git_diff_check = Gtk.CheckButton(label='Include current project git diff?')
             git_diff_check.set_active(record.get('git_diff', 'No') == 'Yes')
             git_status_check = Gtk.CheckButton(label='Include current project Git status?')
-            git_status_check.set_active(record.get('git_status', 'No') == 'Yes')
+            saved_standalone_status, saved_companion_status = git_status_setting_parts(
+                record.get('git_status', 'No'))
+            # Companion status is meaningful only alongside Git Diff. If an older
+            # saved record has both modes enabled, keep the companion mode.
+            if saved_standalone_status and saved_companion_status:
+                saved_standalone_status = False
+            git_status_check.set_active(saved_standalone_status)
             also_git_status_check = Gtk.CheckButton(label='Also include Git Status')
-            also_git_status_check.set_active(record.get('git_status', 'No') == 'Yes')
+            also_git_status_check.set_active(
+                saved_companion_status and git_diff_check.get_active())
             input_required = Gtk.CheckButton(label='Requires custom text input at runtime?')
             input_required.set_active(record['requires_user_input'] == 'Yes')
 
@@ -1804,26 +1829,25 @@ def run_window(script):
             options_grid.attach(input_required, 0, 2, 1, 1)
             options_grid.attach(git_status_check, 1, 2, 1, 1)
             also_git_status_check.set_tooltip_text(
-                'This mirrors the Git Status option below and saves to the same prompt setting.')
+                'Include Git Status immediately before Git Diff. This mode uses Git Diff placement.')
             also_git_status_check.set_sensitive(git_diff_check.get_active())
-            sync_status = {'updating': False}
 
-            def synchronize_status_check(source, destination):
-                if sync_status['updating']:
-                    return
-                sync_status['updating'] = True
-                destination.set_active(source.get_active())
-                sync_status['updating'] = False
+            def on_standalone_status_toggled(check):
+                if check.get_active() and also_git_status_check.get_active():
+                    also_git_status_check.set_active(False)
 
-            git_status_check.connect(
-                'toggled', lambda check: synchronize_status_check(
-                    check, also_git_status_check))
-            also_git_status_check.connect(
-                'toggled', lambda check: synchronize_status_check(
-                    check, git_status_check))
-            git_diff_check.connect(
-                'toggled', lambda check: also_git_status_check.set_sensitive(
-                    check.get_active()))
+            def on_companion_status_toggled(check):
+                if check.get_active() and git_status_check.get_active():
+                    git_status_check.set_active(False)
+
+            def on_git_diff_toggled(check):
+                also_git_status_check.set_sensitive(check.get_active())
+                if not check.get_active() and also_git_status_check.get_active():
+                    also_git_status_check.set_active(False)
+
+            git_status_check.connect('toggled', on_standalone_status_toggled)
+            also_git_status_check.connect('toggled', on_companion_status_toggled)
+            git_diff_check.connect('toggled', on_git_diff_toggled)
             grid.attach(options_grid, 0, 2, 2, 1)
 
             input_label_entry = Gtk.Entry()
@@ -1951,7 +1975,11 @@ def run_window(script):
                     'input_prompt_label': input_label_entry.get_text(),
                     'input_placeholder': input_placeholder_entry.get_text(),
                     'git_diff': 'Yes' if git_diff_check.get_active() else 'No',
-                    'git_status': 'Yes' if git_status_check.get_active() else 'No',
+                    'git_status': 'Yes' if (git_status_check.get_active() or
+                                             (git_diff_check.get_active() and
+                                              also_git_status_check.get_active())) else 'No',
+                    'git_status_companion': bool(
+                        git_diff_check.get_active() and also_git_status_check.get_active()),
                 }
                 body_buffer = body_view.get_buffer()
                 body_text = body_buffer.get_text(
@@ -1961,35 +1989,35 @@ def run_window(script):
                     'target_placement': targets_check.get_active(),
                     'reference_placement': references_check.get_active(),
                     'git_diff_placement': git_diff_check.get_active(),
-                    'git_status_placement': git_status_check.get_active(),
+                    'git_status_placement': (git_status_check.get_active() and
+                                             not also_git_status_check.get_active()),
                 }
                 for key, (selector, status, token) in placement_controls.items():
                     if selector.get_active() >= 0:
                         context[key] = placement_options[selector.get_active()]
                     if key == 'git_diff_placement':
-                        explicit = bool(active_components[key] and token in body_text)
-                        selector.set_sensitive(False)
+                        explicit = update_fallback_selector(
+                            body_text, token, active_components[key], selector, status)
                         status.set_text(
                             'Explicitly placed in body' if explicit else
                             ('Appended at bottom when marker is omitted'
                              if active_components[key] else 'Inactive'))
-                        status.set_sensitive(active_components[key])
                     else:
                         if key == 'git_status_placement':
                             status_token = token in body_text
                             diff_token = prompt_assembly.GIT_DIFF_PLACEHOLDER in body_text
+                            companion_status = bool(
+                                git_diff_check.get_active() and
+                                also_git_status_check.get_active())
                             paired_at_diff = bool(
-                                git_status_check.get_active() and git_diff_check.get_active() and
+                                companion_status and
                                 diff_token and not status_token)
                             paired_at_status = bool(
-                                git_status_check.get_active() and git_diff_check.get_active() and
+                                companion_status and
                                 status_token and not diff_token)
-                            if paired_at_diff or paired_at_status:
+                            if companion_status:
                                 selector.set_sensitive(False)
-                                status.set_text(
-                                    'Git Status is placed before Git Diff here'
-                                    if paired_at_diff else
-                                    'Git Diff is placed after Git Status here')
+                                status.set_text('Placed with Git Diff')
                                 status.set_sensitive(True)
                             else:
                                 update_fallback_selector(
@@ -2049,7 +2077,10 @@ def run_window(script):
                         else 'bottom'))
                     references_check.set_active(record['default_references'] == 'Yes')
                     git_diff_check.set_active(record.get('default_git_diff', 'No') == 'Yes')
-                    git_status_check.set_active(record.get('default_git_status', 'No') == 'Yes')
+                    default_standalone_status, default_companion_status = git_status_setting_parts(
+                        record.get('default_git_status', 'No'))
+                    git_status_check.set_active(default_standalone_status)
+                    also_git_status_check.set_active(default_companion_status)
                     git_status_selector = placement_controls['git_status_placement'][0]
                     git_status_selector.set_active(placement_options.index(
                         record.get('default_git_status_placement', 'bottom')
@@ -2094,6 +2125,8 @@ def run_window(script):
                 target_placement = placement_controls['target_placement'][0]
                 reference_placement = placement_controls['reference_placement'][0]
                 git_status_placement = placement_controls['git_status_placement'][0]
+                saved_default_standalone, saved_default_companion = git_status_setting_parts(
+                    record.get('default_git_status', 'No'))
                 input_placement_value = (placement_options[input_placement.get_active()]
                                          if input_placement.get_active() >= 0 else 'bottom')
                 if (prompt_assembly.needs_placeholder_warning(
@@ -2109,7 +2142,8 @@ def run_window(script):
                                     placement_options[target_placement.get_active()] == record.get('default_target_placement', 'bottom') and
                                     references_check.get_active() == (record['default_references'] == 'Yes') and
                                     git_diff_check.get_active() == (record.get('default_git_diff', 'No') == 'Yes') and
-                                    git_status_check.get_active() == (record.get('default_git_status', 'No') == 'Yes') and
+                                    git_status_check.get_active() == saved_default_standalone and
+                                    also_git_status_check.get_active() == saved_default_companion and
                                     placement_options[git_status_placement.get_active()] == record.get('default_git_status_placement', 'bottom') and
                                     placement_options[reference_placement.get_active()] == record.get('default_reference_placement', 'bottom') and
                                     input_required.get_active() == (record['default_requires_user_input'] == 'Yes') and
@@ -2136,7 +2170,8 @@ def run_window(script):
                           placement_options[reference_placement.get_active()]
                           if reference_placement.get_active() >= 0 else 'bottom']
                 fields.append('Yes' if git_diff_check.get_active() else 'No')
-                fields.append('Yes' if git_status_check.get_active() else 'No')
+                fields.append(git_status_setting(
+                    git_status_check.get_active(), also_git_status_check.get_active()))
                 fields.append(placement_options[git_status_placement.get_active()]
                               if git_status_placement.get_active() >= 0 else 'bottom')
                 if create:
@@ -2156,7 +2191,8 @@ def run_window(script):
                         placement_options[reference_placement.get_active()]
                         if reference_placement.get_active() >= 0 else 'top',
                         'Yes' if git_diff_check.get_active() else 'No',
-                        'Yes' if git_status_check.get_active() else 'No',
+                        git_status_setting(
+                            git_status_check.get_active(), also_git_status_check.get_active()),
                         placement_options[git_status_placement.get_active()]
                         if git_status_placement.get_active() >= 0 else 'bottom',
                     ])
