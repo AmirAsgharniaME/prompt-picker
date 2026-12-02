@@ -48,7 +48,9 @@ Check and update the root `FILEPATH.md` in the same change whenever a project fi
 
 ## Testing Guidelines
 
-Run `python3 -m unittest discover -s tests` for the focused picker tests. On an X11 desktop, set `PICKER_GUI_TESTS=1` to include the GUI tests; these focus windows and send keyboard events. No coverage requirement is defined. For shell changes, run the syntax check above. When changing interactive behavior, exercise the relevant GTK flow in a Linux X11 session with the required tools installed. Do not treat manual checks as automated tests.
+Never break existing passing tests. All 217+ tests serve as behavioral regression guards. Every newly added feature, UX flow, or catalog rule MUST include dedicated unit tests that cover its behavior. For every task, run `python3 -m unittest discover -s tests` before reporting completion. If an existing test fails, fix the regression immediately; do not delete or weaken an existing assertion unless the user explicitly requested a change to that specific behavior.
+
+On an X11 desktop, set `PICKER_GUI_TESTS=1` to include the GUI tests; these focus windows and send keyboard events. For shell changes, run `bash -n prompt_picker.sh`. When changing interactive behavior, exercise the relevant GTK flow in a Linux X11 session with the required tools installed. Do not treat manual checks as automated tests.
 
 ## Commit & Pull Request Guidelines
 
@@ -78,5 +80,5 @@ For every project change, check this `AGENTS.md` and `FILEPATH.md` as part of th
 - **Minimal Change Principle:** When fulfilling a request, strive to minimize the number of files and lines changed. Prioritize localized changes within existing, well-defined modules.
 - **Change Isolation:** If a small change or addition requires touching multiple files, analyze the coupling. Refactor only if doing so significantly improves maintainability and reduces future cross-file edits, keeping changes simple and focused.
 - **Responsibility Mapping:** Each module (picker_ui.py, project_candidate_scanner.py, etc.) has distinct responsibilities. Respect these boundaries. Do not introduce broad abstractions, generic configuration frameworks, or over-engineered class hierarchies unless a concrete maintenance problem necessitates them. Prefer simple, functional, and explicit logic.
-- **Verification:** Every change, no matter how small, must be verified using the existing headless test suite. Do not break existing functionality or introduce side effects in unrelated modules.
+- **Verification:** Follow the mandatory regression and test-first rules in Testing Guidelines; do not break existing functionality or introduce side effects in unrelated modules.
 - **Git Hygiene & Artifact Isolation:** Never commit temporary, build, cache, test artifact, or environment-specific files. If an operation or tool creates temporary/unneeded files, immediately update `.gitignore` to ensure they remain untracked and prevent repository pollution.

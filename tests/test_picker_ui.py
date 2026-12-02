@@ -80,6 +80,27 @@ class PromptTokenInsertionTests(unittest.TestCase):
                 self.assertEqual(body.cursor, len('before ' + token))
                 self.assertEqual(preview.text, 'preview remains separate')
 
+    def test_add_and_edit_dialog_use_short_captions_and_gate_input_label(self):
+        source = path.read_text()
+        for caption in ('Target', 'Reference', 'Git Diff', 'Git Status', 'User Input',
+                        'Also include Git Status'):
+            self.assertIn(f"Gtk.CheckButton(label='{caption}')", source)
+        self.assertIn('input_label_entry.set_width_chars(36)', source)
+        self.assertIn("Gtk.Label(label='User Input Label:', xalign=0)", source)
+        self.assertIn('grid.attach(input_label_row, 0, 3, 1, 1)', source)
+        self.assertIn('input_label_entry.set_sensitive(input_required.get_active())', source)
+        self.assertIn('input_label_entry.set_sensitive(check.get_active())', source)
+        self.assertIn("input_label_entry.set_text(saved_input_label)", source)
+        self.assertIn('if saved_input_label == DEFAULT_INPUT_PROMPT_LABEL:', source)
+        self.assertIn("input_label_entry.set_placeholder_text('e.g. Enter your destination...')",
+                      source)
+        self.assertIn("'input_prompt_label': ''", source)
+        self.assertIn('input_label_value = input_label_entry.get_text()', source)
+        self.assertNotIn("Gtk.CheckButton(label='Has Targets?')", source)
+        self.assertNotIn("Gtk.CheckButton(label='Has References?')", source)
+        self.assertNotIn("Gtk.CheckButton(label='Requires custom text input at runtime?')",
+                         source)
+
 
 class RepositorySyncUiTests(unittest.TestCase):
     def test_sync_button_is_in_main_action_bar_and_starts_sensitive(self):
@@ -1687,8 +1708,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                        item_source='tree', git_diff_placement='bottom'):
         state = {'created_category': False, 'created_prompt': False}
         encoded_body = base64.b64encode(body.encode()).decode()
-        encoded_label = base64.b64encode(
-            (input_prompt_label or 'Enter your input:').encode()).decode()
+        encoded_label = base64.b64encode(input_prompt_label.encode()).decode() or '-'
         encoded_placeholder = base64.b64encode(
             (input_placeholder or '{{USER_INPUT}}').encode()).decode()
         create_payload = '\x1cCREATE_PROMPT\x1c' + '\t'.join((
@@ -2136,7 +2156,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         fields = database.read_text().strip().split('\t')
         self.assertEqual(len(fields), 19)
         self.assertEqual(fields[8], 'Yes')
-        self.assertEqual(base64.b64decode(fields[9]).decode(), 'Enter your input:')
+        self.assertEqual(fields[9], '-')
         self.assertEqual(base64.b64decode(fields[10]).decode(), '{{USER_INPUT}}')
         self.assertEqual(fields[11], 'top')
         self.assertEqual(fields[12:14], ['top', 'top'])
@@ -2164,7 +2184,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             submenu['arguments'].index('-prompt-edit-records') + 1]
         loaded = picker.decode_prompt_edit_records(encoded_records)[0]
         self.assertEqual(loaded['requires_user_input'], 'Yes')
-        self.assertEqual(loaded['input_prompt_label'], 'Enter your input:')
+        self.assertEqual(loaded['input_prompt_label'], '')
         self.assertEqual(loaded['input_placeholder'], '{{USER_INPUT}}')
         self.assertEqual(loaded['input_placement'], 'top')
         self.assertEqual(loaded['git_diff'], 'Yes')
@@ -2489,6 +2509,9 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(menus[-1]['items'], ['1. Renamed Prompt', '2. Sibling Prompt'])
         updated = self.custom_record(
             'custom-1', 'Test Category', 'Renamed Prompt', 'updated body')
+        updated_fields = updated.split('\t')
+        updated_fields[9] = '-'
+        updated = '\t'.join(updated_fields)
         self.assertCountEqual(db.read_text().splitlines(), [
             updated + '\ttree\tbottom', sibling + '\ttree\tbottom'])
 
@@ -3314,7 +3337,8 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
 
     def run_saved_prompt(self, body, user_input=None, placeholder='{{TASK}}',
                          targets=False, references=False, input_placement='bottom',
-                         target_placement=None, source_placement=None):
+                         target_placement=None, source_placement=None,
+                         input_label='Describe the task:'):
         with tempfile.TemporaryDirectory(prefix='picker-runtime-input-') as directory:
             root = Path(directory)
             (root / 'notes.md').write_text('# Project notes\n## Details\n', encoding='utf-8')
@@ -3330,7 +3354,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                 'runtime-prompt', self.encoded('Runtime Input'), self.encoded('Task Prompt'),
                 'Yes' if targets else 'No', '-',
                 'Yes' if references else 'No', '-',
-                self.encoded(body), 'Yes', self.encoded('Describe the task:'),
+                self.encoded(body), 'Yes', self.encoded(input_label),
                 self.encoded(placeholder),
             ]
             if (input_placement is not None or target_placement is not None or
@@ -3370,7 +3394,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                         title = args[args.index('-p') + 1]
                         if title in ('Select target project items:', 'Select reference project items:'):
                             answer = request_data['items'][0]
-                        elif title == 'Describe the task:':
+                        elif title == (input_label.strip() or 'Enter your input:'):
                             answer = user_input
                         elif title == 'Prompt action:':
                             answer = 'Generate prompt'
@@ -3439,6 +3463,16 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             input_placement='top')
 
         self.assertIn('## User Input — Describe the task\nIssue summary\n\nReview this project.', output)
+
+    def test_whitespace_only_saved_label_uses_runtime_default(self):
+        output, requests, _clipboard, _database, _record = self.run_saved_prompt(
+            'Review this project.', 'Issue summary', placeholder='{{ABSENT}}',
+            input_placement=None, input_label='   ')
+
+        self.assertIn('## User Input — Enter your input\nIssue summary', output)
+        titles = [request['arguments'][request['arguments'].index('-p') + 1]
+                  for request in requests]
+        self.assertIn('Enter your input:', titles)
 
     def test_top_fallback_is_ignored_when_placeholder_is_present_more_than_once(self):
         output, _requests, _clipboard, _database, _record = self.run_saved_prompt(

@@ -1193,8 +1193,8 @@ load_custom_prompts() {
             target_source="$targets"; targets="$name64"; name64="$category64"; category64="SW1wb3J0ZWQ="
         fi
         [[ -n "$requires_user_input" ]] || requires_user_input=No
-        [[ -n "$input_prompt_label64" ]] || input_prompt_label64=$(printf '%s' "$PROMPT_INPUT_LABEL_DEFAULT" | base64 -w 0)
         [[ -n "$input_placeholder64" ]] || input_placeholder64=$(printf '%s' "$PROMPT_INPUT_PLACEHOLDER_DEFAULT" | base64 -w 0)
+        [[ -n "$input_prompt_label64" ]] || input_prompt_label64=-
         [[ -n "$input_placement" ]] || input_placement="$PROMPT_INPUT_PLACEMENT_DEFAULT"
         [[ -n "$target_placement" ]] || target_placement="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
         [[ -n "$reference_placement" ]] || reference_placement="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
@@ -1220,7 +1220,8 @@ load_custom_prompts() {
             return 1
         }
         category=$(printf '%s' "$category64" | base64 -d) && name=$(printf '%s' "$name64" | base64 -d) || { report_prompt_error "Invalid saved prompt name or category."; return 1; }
-        printf '%s' "$input_prompt_label64" | base64 -d >/dev/null 2>&1 &&
+        { [[ "$input_prompt_label64" == - ]] ||
+            printf '%s' "$input_prompt_label64" | base64 -d >/dev/null 2>&1; } &&
             printf '%s' "$input_placeholder64" | base64 -d >/dev/null 2>&1 || {
             report_prompt_error "Invalid saved prompt input metadata."
             return 1
@@ -1552,31 +1553,34 @@ save_prompt_edit() {
         name64=$(printf '%s' "$name" | base64 -w 0) || { report_prompt_error "Could not encode prompt name."; return 1; }
     fi
     body=$(decode_prompt_body "$body64" 2>/dev/null) || { report_prompt_error "Invalid prompt body encoding."; return 1; }
-    [[ -n "$input_prompt_label64" ]] ||
-        input_prompt_label64=$(printf '%s' "$PROMPT_INPUT_LABEL_DEFAULT" | base64 -w 0)
     [[ -n "$input_placeholder64" ]] ||
         input_placeholder64=$(printf '%s' "$PROMPT_INPUT_PLACEHOLDER_DEFAULT" | base64 -w 0)
-    input_prompt_label=$(printf '%s' "$input_prompt_label64" | base64 -d 2>/dev/null) || {
-        report_prompt_error "Invalid input prompt label encoding."
-        return 1
-    }
+    if [[ "$input_prompt_label64" == - ]]; then
+        input_prompt_label=""
+    else
+        input_prompt_label=$(printf '%s' "$input_prompt_label64" | base64 -d 2>/dev/null) || {
+            report_prompt_error "Invalid input prompt label encoding."
+            return 1
+        }
+    fi
     input_placeholder=$(printf '%s' "$input_placeholder64" | base64 -d 2>/dev/null) || {
         report_prompt_error "Invalid input placeholder encoding."
         return 1
     }
     if [[ "$requires_user_input" == Yes ]]; then
-        [[ -n "$input_prompt_label" ]] || input_prompt_label="$PROMPT_INPUT_LABEL_DEFAULT"
         [[ -n "$input_placeholder" ]] || input_placeholder="$PROMPT_INPUT_PLACEHOLDER_DEFAULT"
         [[ "$input_prompt_label" != *[[:cntrl:]]* && "$input_placeholder" != *[[:cntrl:]]* ]] || {
             report_prompt_error "User Input labels and placeholders must be single-line values."
             return 1
         }
         input_prompt_label64=$(printf '%s' "$input_prompt_label" | base64 -w 0)
+        [[ -n "$input_prompt_label64" ]] || input_prompt_label64=-
         input_placeholder64=$(printf '%s' "$input_placeholder" | base64 -w 0)
     elif [[ "$requires_user_input" != No ]]; then
         report_prompt_error "Invalid User Input setting."
         return 1
     fi
+    [[ -n "$input_prompt_label64" ]] || input_prompt_label64=-
     [[ "$input_placement" == bottom || "$input_placement" == top ]] || {
         report_prompt_error "Invalid User Input fallback placement."
         return 1
@@ -1877,6 +1881,8 @@ run_prompt_with_settings() {
     local target_headings="" target_items=""
     local reference_headings="" reference_items=""
     PROMPT_RUN_CANCELLED=No
+    [[ "$input_prompt_label" =~ [^[:space:]] ]] ||
+        input_prompt_label="$PROMPT_INPUT_LABEL_DEFAULT"
     if [[ "$git_status_setting" == Yes || "$git_status_setting" == Both ||
           ( "$git_diff_enabled" == Yes && "$git_status_setting" == Companion ) ]]; then
         git_status_enabled=Yes
@@ -1988,7 +1994,11 @@ run_saved_prompt() {
         <<< "${CUSTOM_RECORDS[selected]}"
     body=$(decode_prompt_body "$body64" && printf '\034') || { report_prompt_error "Invalid custom prompt body."; return 0; }
     body="${body%$'\034'}"
-    input_prompt_label=$(printf '%s' "$input_prompt_label64" | base64 -d) || return 0
+    if [[ "$input_prompt_label64" == - ]]; then
+        input_prompt_label=""
+    else
+        input_prompt_label=$(printf '%s' "$input_prompt_label64" | base64 -d) || return 0
+    fi
     input_placeholder=$(printf '%s' "$input_placeholder64" | base64 -d) || return 0
     run_prompt_with_settings "${CUSTOM_CATEGORIES[selected]}" "${CUSTOM_NAMES[selected]}" \
         "$targets" "$target_source" "$references" "$reference_source" "$body" \
@@ -2033,7 +2043,11 @@ show_prompt_submenu() {
                 custom_git_diff custom_git_status custom_git_status_placement item_source git_diff_placement <<< "${CUSTOM_RECORDS[custom_index]}"
             custom_body=$(decode_prompt_body "$custom_body64" && printf '\034') || return 1
             custom_body="${custom_body%$'\034'}"
-            custom_label=$(printf '%s' "$custom_label64" | base64 -d) || return 1
+            if [[ "$custom_label64" == - ]]; then
+                custom_label=""
+            else
+                custom_label=$(printf '%s' "$custom_label64" | base64 -d) || return 1
+            fi
             custom_placeholder=$(printf '%s' "$custom_placeholder64" | base64 -d) || return 1
             append_prompt_edit_record_fields "$index" custom "$custom_id" \
                 "${CUSTOM_CATEGORIES[custom_index]}" "${CUSTOM_NAMES[custom_index]}" \

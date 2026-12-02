@@ -188,10 +188,10 @@ def append_prompt_edit_record_fields(values):
                           reference_placement='bottom', default_reference_placement='bottom')
         else:
             record.update(
-                requires_user_input='No', input_prompt_label=DEFAULT_INPUT_PROMPT_LABEL,
+                requires_user_input='No', input_prompt_label='',
                 input_placeholder=DEFAULT_INPUT_PLACEHOLDER,
                 default_requires_user_input='No',
-                default_input_prompt_label=DEFAULT_INPUT_PROMPT_LABEL,
+                default_input_prompt_label='',
                 default_input_placeholder=DEFAULT_INPUT_PLACEHOLDER,
                 input_placement='bottom', default_input_placement='bottom')
             record.update(target_placement='bottom', default_target_placement='bottom',
@@ -554,10 +554,10 @@ def decode_prompt_edit_record(record):
                                   reference_placement='bottom', default_reference_placement='bottom')
         else:
             decoded_record.update(
-                requires_user_input='No', input_prompt_label=DEFAULT_INPUT_PROMPT_LABEL,
+                requires_user_input='No', input_prompt_label='',
                 input_placeholder=DEFAULT_INPUT_PLACEHOLDER,
                 default_requires_user_input='No',
-                default_input_prompt_label=DEFAULT_INPUT_PROMPT_LABEL,
+                default_input_prompt_label='',
                 default_input_placeholder=DEFAULT_INPUT_PLACEHOLDER,
                 input_placement='bottom', default_input_placement='bottom')
             decoded_record.update(target_placement='bottom', default_target_placement='bottom',
@@ -710,7 +710,8 @@ def prompt_creation_action_payload(fields):
                base64.b64encode(name.encode()).decode('ascii'), targets, target_source,
                references, reference_source,
                base64.b64encode(body.encode()).decode('ascii') or '-', mode, str(position),
-               requires_input, base64.b64encode(input_label.encode()).decode('ascii'),
+               requires_input,
+               base64.b64encode(input_label.encode()).decode('ascii') or '-',
                base64.b64encode(input_placeholder.encode()).decode('ascii'),
                input_placement, target_placement, reference_placement, git_diff,
                git_status, git_status_placement, item_source, git_diff_placement)
@@ -1827,7 +1828,7 @@ def run_window(script):
                 'overridden': False,
                 'position': category_record['prompt_count'] + 1,
                 'requires_user_input': 'No',
-                'input_prompt_label': DEFAULT_INPUT_PROMPT_LABEL,
+                'input_prompt_label': '',
                 'input_placeholder': DEFAULT_INPUT_PLACEHOLDER,
                 'input_placement': 'top', 'target_placement': 'top',
                 'reference_placement': 'top', 'git_diff': 'No',
@@ -1838,7 +1839,7 @@ def run_window(script):
                 'default_targets': 'No', 'default_target_source': '-',
                 'default_references': 'No', 'default_reference_source': '-',
                 'default_body': '', 'default_requires_user_input': 'No',
-                'default_input_prompt_label': DEFAULT_INPUT_PROMPT_LABEL,
+                'default_input_prompt_label': '',
                 'default_input_placeholder': DEFAULT_INPUT_PLACEHOLDER,
                 'default_input_placement': 'top',
                 'default_target_placement': 'top', 'default_reference_placement': 'top',
@@ -1893,15 +1894,15 @@ def run_window(script):
                 category_combo.set_sensitive(False)
             attach_form_row('Category:', category_combo, 1)
 
-            targets_check = Gtk.CheckButton(label='Has Targets?')
+            targets_check = Gtk.CheckButton(label='Target')
             targets_check.set_active(record['targets'] == 'Yes')
             placement_options = ('bottom', 'top')
             placement_labels = ('Bottom (Append)', 'Top (Prepend)')
-            references_check = Gtk.CheckButton(label='Has References?')
+            references_check = Gtk.CheckButton(label='Reference')
             references_check.set_active(record['references'] == 'Yes')
-            git_diff_check = Gtk.CheckButton(label='Include current project git diff?')
+            git_diff_check = Gtk.CheckButton(label='Git Diff')
             git_diff_check.set_active(record.get('git_diff', 'No') == 'Yes')
-            git_status_check = Gtk.CheckButton(label='Include current project Git status?')
+            git_status_check = Gtk.CheckButton(label='Git Status')
             saved_standalone_status, saved_companion_status = git_status_setting_parts(
                 record.get('git_status', 'No'))
             # Companion status is meaningful only alongside Git Diff. If an older
@@ -1912,7 +1913,7 @@ def run_window(script):
             also_git_status_check = Gtk.CheckButton(label='Also include Git Status')
             also_git_status_check.set_active(
                 saved_companion_status and git_diff_check.get_active())
-            input_required = Gtk.CheckButton(label='Requires custom text input at runtime?')
+            input_required = Gtk.CheckButton(label='User Input')
             input_required.set_active(record['requires_user_input'] == 'Yes')
 
             options_grid = Gtk.Grid(column_spacing=20, row_spacing=3)
@@ -1945,23 +1946,33 @@ def run_window(script):
             grid.attach(options_grid, 0, 2, 2, 1)
 
             input_label_entry = Gtk.Entry()
-            input_label_entry.set_text(record['input_prompt_label'])
-            input_label_row = attach_form_row(
-                'Input Dialog Title / Prompt Label:', input_label_entry, 3)
+            saved_input_label = record.get('input_prompt_label', '')
+            if saved_input_label == DEFAULT_INPUT_PROMPT_LABEL:
+                saved_input_label = ''
+            input_label_entry.set_text(saved_input_label)
+            input_label_entry.set_width_chars(36)
+            input_label_entry.set_placeholder_text('e.g. Enter your destination...')
+            input_label_entry.set_tooltip_text(
+                'Shown when this prompt asks for User Input and used in its assembled heading.')
+            input_label_row = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            input_label_title = Gtk.Label(label='User Input Label:', xalign=0)
+            input_label_title.set_halign(Gtk.Align.START)
+            input_label_row.pack_start(input_label_title, False, False, 0)
+            input_label_row.pack_start(input_label_entry, False, False, 0)
+            grid.attach(input_label_row, 0, 3, 1, 1)
             input_placeholder_entry = Gtk.Entry()
             input_placeholder_entry.set_text(record['input_placeholder'])
             input_placeholder_row = attach_form_row(
                 'Input Placeholder Token:', input_placeholder_entry, 4)
             input_label_entry.set_sensitive(input_required.get_active())
             input_placeholder_entry.set_sensitive(input_required.get_active())
-            for row in (input_label_row, input_placeholder_row):
-                row.set_no_show_all(True)
-                row.set_visible(input_required.get_active())
+            input_placeholder_row.set_no_show_all(True)
+            input_placeholder_row.set_visible(input_required.get_active())
             input_required.connect(
                 'toggled',
                 lambda check: (input_label_entry.set_sensitive(check.get_active()),
                                input_placeholder_entry.set_sensitive(check.get_active()),
-                               input_label_row.set_visible(check.get_active()),
                                input_placeholder_row.set_visible(check.get_active())))
 
             item_source_combo = Gtk.ComboBoxText()
@@ -2242,8 +2253,7 @@ def run_window(script):
                     continue
                 buffer = body_view.get_buffer()
                 body_value = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-                input_label_value = (input_label_entry.get_text() or
-                                     DEFAULT_INPUT_PROMPT_LABEL)
+                input_label_value = input_label_entry.get_text()
                 input_placeholder_value = (input_placeholder_entry.get_text() or
                                            DEFAULT_INPUT_PLACEHOLDER)
                 input_placement = placement_controls['input_placement'][0]
@@ -2270,7 +2280,7 @@ def run_window(script):
                           'Save',
                           order_combo.get_active_text(), str(order_position.get_value_as_int()),
                           'Yes' if input_required.get_active() else 'No',
-                          base64.b64encode(input_label_value.encode()).decode('ascii'),
+                          base64.b64encode(input_label_value.encode()).decode('ascii') or '-',
                           base64.b64encode(input_placeholder_value.encode()).decode('ascii'),
                           input_placement_value,
                           placement_options[target_placement.get_active()]
