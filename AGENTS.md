@@ -62,7 +62,7 @@ test_status=$?
 if [ "$test_status" -eq 0 ]; then
     paplay /usr/share/sounds/freedesktop/stereo/complete.oga 2>/dev/null || printf '\a'
 else
-    paplay /usr/share/sounds/freedesktop/stereo/dialog-warning.oga 2>/dev/null || (printf '\a'; sleep 0.2; printf '\a')
+    paplay /usr/share/sounds/freedesktop/stereo/suspend-error.oga 2>/dev/null || (printf '\a'; sleep 0.2; printf '\a')
 fi
 exit "$test_status"
 ```

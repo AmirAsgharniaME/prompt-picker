@@ -87,7 +87,7 @@ class PromptTokenInsertionTests(unittest.TestCase):
         self.assertNotIn('Also include Git Status', source)
         self.assertIn('input_label_entry.set_width_chars(36)', source)
         self.assertIn("Gtk.Label(label='User Input Label:', xalign=0)", source)
-        self.assertIn('grid.attach(input_label_row, 0, 3, 1, 1)', source)
+        self.assertIn("option_groups['input'].pack_start(input_label_row", source)
         self.assertIn('input_label_entry.set_sensitive(input_required.get_active())', source)
         self.assertIn('input_label_entry.set_sensitive(check.get_active())', source)
         self.assertIn("input_label_entry.set_text(saved_input_label)", source)
@@ -98,6 +98,28 @@ class PromptTokenInsertionTests(unittest.TestCase):
         self.assertIn('input_label_value = input_label_entry.get_text()', source)
         self.assertNotIn("Gtk.CheckButton(label='Has Targets?')", source)
         self.assertNotIn("Gtk.CheckButton(label='Has References?')", source)
+
+    def test_prompt_editor_uses_one_scroll_view_and_keeps_footer_controls_fixed(self):
+        source = path.read_text()
+        for key, widget in (
+                ('target', 'targets_check'), ('reference', 'references_check'),
+                ('input', 'input_required'), ('git_diff', 'git_diff_check'),
+                ('git_status', 'git_status_check')):
+            self.assertIn(f"('{key}', {widget})", source)
+        self.assertIn("option_groups['target'], Gtk, 0, 'Target Source:'", source)
+        self.assertIn("option_groups['reference'], Gtk, 0, 'Reference Source:'", source)
+        self.assertIn("record.get('target_placement', 'bottom'), 'target'", source)
+        self.assertIn("record.get('reference_placement', 'bottom'), 'reference'", source)
+        self.assertIn("record.get('input_placement', 'bottom'), 'input'", source)
+        self.assertIn("record.get('git_diff_placement', 'bottom'), 'git_diff'", source)
+        self.assertIn("record.get('git_status_placement', 'bottom'), 'git_status'", source)
+        self.assertIn('dialog_body.add(grid)', source)
+        self.assertIn('grid.attach(settings_grid, 0, 1, 2, 1)', source)
+        self.assertIn('grid.attach(body_panes, 0, 2, 2, 1)', source)
+        self.assertIn('body_scroller.set_min_content_height(300)', source)
+        self.assertIn('preview_scroller.set_min_content_height(300)', source)
+        self.assertIn('dialog.get_action_area().pack_start(order_grid', source)
+        self.assertNotIn('settings_scroller', source)
         self.assertNotIn("Gtk.CheckButton(label='Requires custom text input at runtime?')",
                          source)
 
@@ -291,7 +313,7 @@ class RepositorySyncUiTests(unittest.TestCase):
             "            add_placement_control(\n                'input_placement'", 1)[0]
         self.assertIn('for option in placement_labels:', selector_builder)
         self.assertNotIn('placement_labels[:1]', selector_builder)
-        self.assertIn("prompt_assembly.GIT_DIFF_PLACEHOLDER,\n                record.get('git_diff_placement', 'bottom'), 0, row=1,", source)
+        self.assertIn("prompt_assembly.GIT_DIFF_PLACEHOLDER,\n                record.get('git_diff_placement', 'bottom'), 'git_diff',", source)
         self.assertIn('active=git_diff_check.get_active()', source)
         self.assertIn('update_fallback_selector(\n                            body_text, token, active_components[key], selector, status)',
                       source)

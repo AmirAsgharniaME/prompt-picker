@@ -41,20 +41,23 @@ ITEM_SOURCE_OPTIONS = {
 }
 
 
-def attach_item_source(grid, Gtk, column, label, check, saved_source):
-    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+def attach_item_source(grid, Gtk, column, label, check, saved_source, row=5):
+    control_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
     caption = Gtk.Label(label=label, xalign=0)
     combo = Gtk.ComboBoxText()
     for value, title in ITEM_SOURCE_OPTIONS.items():
         combo.append(value, title)
     combo.set_active_id(saved_source if saved_source in ITEM_SOURCE_OPTIONS else 'tree')
     combo.get_accessible().set_name(label)
-    row.pack_start(caption, False, False, 0)
-    row.pack_start(combo, False, False, 0)
-    grid.attach(row, column, 5, 1, 1)
-    row.set_sensitive(check.get_active())
-    check.connect('toggled', lambda button: row.set_sensitive(button.get_active()))
-    row.show_all()
+    control_row.pack_start(caption, False, False, 0)
+    control_row.pack_start(combo, False, False, 0)
+    if hasattr(grid, 'attach'):
+        grid.attach(control_row, column, row, 1, 1)
+    else:
+        grid.pack_start(control_row, False, False, 0)
+    control_row.set_sensitive(check.get_active())
+    check.connect('toggled', lambda button: control_row.set_sensitive(button.get_active()))
+    control_row.show_all()
     return combo
 
 
@@ -1886,7 +1889,7 @@ def run_window(script):
                             if create else f"Edit Prompt: {prompt_name}")
             dialog = Gtk.Dialog(title=dialog_title,
                                 transient_for=self, flags=Gtk.DialogFlags.MODAL)
-            dialog.set_default_size(1180, 900)
+            dialog.set_default_size(1100, 760)
             dialog.set_resizable(True)
             dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
             dialog.add_button('Save', Gtk.ResponseType.OK)
@@ -1894,10 +1897,17 @@ def run_window(script):
             content = dialog.get_content_area()
             content.set_border_width(12)
             content.set_spacing(8)
+            content.set_vexpand(True)
+            content.set_hexpand(True)
+            dialog_body = Gtk.ScrolledWindow()
+            dialog_body.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+            dialog_body.set_hexpand(True)
+            dialog_body.set_vexpand(True)
+            content.pack_start(dialog_body, True, True, 0)
             grid = Gtk.Grid(column_spacing=10, row_spacing=6)
             grid.set_hexpand(True)
-            grid.set_vexpand(True)
-            content.pack_start(grid, True, True, 0)
+            grid.set_row_spacing(10)
+            dialog_body.add(grid)
 
             def attach_form_row(label_text, widget, row):
                 line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -1910,9 +1920,16 @@ def run_window(script):
                 grid.attach(line, 0, row, 2, 1)
                 return line
 
+            details_grid = Gtk.Grid(column_spacing=10, row_spacing=6)
+            details_grid.set_hexpand(True)
             name_entry = Gtk.Entry()
             name_entry.set_text(prompt_name)
-            attach_form_row('Prompt Name:', name_entry, 0)
+            name_label = Gtk.Label(label='Prompt Name:', xalign=0)
+            name_label.set_halign(Gtk.Align.START)
+            name_label.set_size_request(110, -1)
+            details_grid.attach(name_label, 0, 0, 1, 1)
+            name_entry.set_hexpand(True)
+            details_grid.attach(name_entry, 1, 0, 1, 1)
 
             category_combo = Gtk.ComboBoxText.new_with_entry()
             for category in self.prompt_edit_categories:
@@ -1922,7 +1939,13 @@ def run_window(script):
             if create:
                 category_entry.set_editable(False)
                 category_combo.set_sensitive(False)
-            attach_form_row('Category:', category_combo, 1)
+            category_label = Gtk.Label(label='Category:', xalign=0)
+            category_label.set_halign(Gtk.Align.START)
+            category_label.set_size_request(80, -1)
+            details_grid.attach(category_label, 2, 0, 1, 1)
+            category_combo.set_hexpand(True)
+            details_grid.attach(category_combo, 3, 0, 1, 1)
+            grid.attach(details_grid, 0, 0, 2, 1)
 
             targets_check = Gtk.CheckButton(label='Target')
             targets_check.set_active(record['targets'] == 'Yes')
@@ -1950,13 +1973,24 @@ def run_window(script):
             input_required = Gtk.CheckButton(label='User Input')
             input_required.set_active(record['requires_user_input'] == 'Yes')
 
-            options_grid = Gtk.Grid(column_spacing=20, row_spacing=3)
-            options_grid.attach(targets_check, 0, 0, 1, 1)
-            options_grid.attach(references_check, 1, 0, 1, 1)
-            options_grid.attach(git_diff_check, 0, 1, 1, 1)
-            options_grid.attach(git_status_check, 1, 1, 1, 1)
-            options_grid.attach(input_required, 0, 2, 1, 1)
-            grid.attach(options_grid, 0, 2, 2, 1)
+            settings_grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+            option_groups = {}
+            option_frames = {}
+            for key, check in (('target', targets_check), ('reference', references_check),
+                               ('input', input_required), ('git_diff', git_diff_check),
+                               ('git_status', git_status_check)):
+                frame = Gtk.Frame()
+                frame.set_shadow_type(Gtk.ShadowType.IN)
+                frame.set_label_widget(check)
+                group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                group.set_border_width(8)
+                frame.add(group)
+                option_groups[key] = group
+                option_frames[key] = frame
+            for column, key in enumerate(('target', 'reference', 'input')):
+                settings_grid.attach(option_frames[key], column, 0, 1, 1)
+            settings_grid.attach(option_frames['git_diff'], 0, 1, 1, 1)
+            settings_grid.attach(option_frames['git_status'], 1, 1, 1, 1)
 
             input_label_entry = Gtk.Entry()
             saved_input_label = record.get('input_prompt_label', '')
@@ -1968,16 +2002,20 @@ def run_window(script):
             input_label_entry.set_tooltip_text(
                 'Shown when this prompt asks for User Input and used in its assembled heading.')
             input_label_row = Gtk.Box(
-                orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                orientation=Gtk.Orientation.VERTICAL, spacing=4)
             input_label_title = Gtk.Label(label='User Input Label:', xalign=0)
             input_label_title.set_halign(Gtk.Align.START)
             input_label_row.pack_start(input_label_title, False, False, 0)
             input_label_row.pack_start(input_label_entry, False, False, 0)
-            grid.attach(input_label_row, 0, 3, 1, 1)
+            option_groups['input'].pack_start(input_label_row, False, False, 0)
             input_placeholder_entry = Gtk.Entry()
             input_placeholder_entry.set_text(record['input_placeholder'])
-            input_placeholder_row = attach_form_row(
-                'Input Placeholder Token:', input_placeholder_entry, 4)
+            input_placeholder_row = Gtk.Box(
+                orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            input_placeholder_row.pack_start(
+                Gtk.Label(label='Input Placeholder Token:', xalign=0), False, False, 0)
+            input_placeholder_row.pack_start(input_placeholder_entry, False, False, 0)
+            option_groups['input'].pack_start(input_placeholder_row, False, False, 0)
             input_label_entry.set_sensitive(input_required.get_active())
             input_placeholder_entry.set_sensitive(input_required.get_active())
             input_placeholder_row.set_no_show_all(True)
@@ -1990,29 +2028,29 @@ def run_window(script):
 
             saved_item_source = record.get('item_source', 'tree')
             target_item_source_combo = attach_item_source(
-                grid, Gtk, 0, 'Target Source:', targets_check, saved_item_source)
+                option_groups['target'], Gtk, 0, 'Target Source:', targets_check,
+                saved_item_source, row=0)
             reference_item_source_combo = attach_item_source(
-                grid, Gtk, 1, 'Reference Source:', references_check,
-                record.get('reference_item_source', saved_item_source))
+                option_groups['reference'], Gtk, 0, 'Reference Source:', references_check,
+                record.get('reference_item_source', saved_item_source), row=0)
 
             body_panes = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
             body_panes.set_wide_handle(True)
             body_panes.set_hexpand(True)
             body_panes.set_vexpand(True)
-            placement_bar = Gtk.Grid(column_spacing=10, row_spacing=6)
-            placement_bar.set_column_homogeneous(True)
             body_view = Gtk.TextView()
             body_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
             body_view.get_buffer().set_text(record['body'])
             body_scroller = Gtk.ScrolledWindow()
             body_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+            body_scroller.set_min_content_height(300)
             body_scroller.add(body_view)
             body_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
             body_column.pack_start(Gtk.Label(label='Prompt Body', xalign=0), False, False, 0)
             placement_controls = {}
 
-            def add_placement_control(key, label, token, saved_value, column,
-                                      row=0, active=True):
+            def add_placement_control(key, label, token, saved_value, group_key,
+                                      active=True):
                 card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
                 title = Gtk.Label(label=label, xalign=0)
                 card.pack_start(title, False, False, 0)
@@ -2028,28 +2066,28 @@ def run_window(script):
                 status.set_line_wrap(True)
                 status.set_max_width_chars(34)
                 card.pack_start(status, False, False, 0)
-                placement_bar.attach(card, column, row, 1, 1)
+                option_groups[group_key].pack_start(card, False, False, 0)
                 placement_controls[key] = (selector, status, token)
 
             add_placement_control(
                 'input_placement', 'User Input Fallback Placement',
                 record.get('input_placeholder') or DEFAULT_INPUT_PLACEHOLDER,
-                record.get('input_placement', 'bottom'), 0, row=0,
+                record.get('input_placement', 'bottom'), 'input',
                 active=input_required.get_active())
             add_placement_control(
                 'target_placement', 'Target Fallback Placement',
                 prompt_assembly.TARGET_ITEMS_PLACEHOLDER,
-                record.get('target_placement', 'bottom'), 1, row=0,
+                record.get('target_placement', 'bottom'), 'target',
                 active=targets_check.get_active())
             add_placement_control(
                 'reference_placement', 'Reference Fallback Placement',
                 prompt_assembly.REFERENCE_ITEMS_PLACEHOLDER,
-                record.get('reference_placement', 'bottom'), 2, row=0,
+                record.get('reference_placement', 'bottom'), 'reference',
                 active=references_check.get_active())
             add_placement_control(
                 'git_diff_placement', 'Git Diff Fallback Placement',
                 prompt_assembly.GIT_DIFF_PLACEHOLDER,
-                record.get('git_diff_placement', 'bottom'), 0, row=1,
+                record.get('git_diff_placement', 'bottom'), 'git_diff',
                 active=git_diff_check.get_active())
             placement_controls['git_diff_placement'][0].set_tooltip_text(
                 'Choose where Git Diff is placed when {{GIT_DIFF}} is omitted. '
@@ -2057,7 +2095,7 @@ def run_window(script):
             add_placement_control(
                 'git_status_placement', 'Git Status Fallback Placement',
                 prompt_assembly.GIT_STATUS_PLACEHOLDER,
-                record.get('git_status_placement', 'bottom'), 1, row=1,
+                record.get('git_status_placement', 'bottom'), 'git_status',
                 active=git_status_check.get_active())
             body_column.pack_start(body_scroller, True, True, 0)
             preview_view = Gtk.TextView()
@@ -2067,6 +2105,7 @@ def run_window(script):
             preview_view.set_monospace(True)
             preview_scroller = Gtk.ScrolledWindow()
             preview_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+            preview_scroller.set_min_content_height(300)
             preview_scroller.add(preview_view)
             preview_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
             preview_column.pack_start(Gtk.Label(label='Assembled Preview', xalign=0),
@@ -2124,12 +2163,16 @@ def run_window(script):
             preview_side.pack_start(token_toolbar, False, False, 0)
             preview_side.pack_start(preview_column, True, True, 0)
             body_panes.pack2(preview_side, True, False)
-            grid.attach(placement_bar, 0, 6, 2, 1)
-            grid.attach(body_panes, 0, 7, 2, 1)
+            grid.attach(settings_grid, 0, 1, 2, 1)
+            body_panes.set_size_request(-1, 330)
+            grid.attach(body_panes, 0, 2, 2, 1)
 
+            order_grid = Gtk.Grid(column_spacing=10, row_spacing=6)
             order_combo, order_position = attach_prompt_order_controls(
-                grid, Gtk, record.get('position', 1), row=8,
+                order_grid, Gtk, record.get('position', 1), row=0,
                 initial_mode='Last' if create else 'Position')
+            order_grid.set_valign(Gtk.Align.CENTER)
+            dialog.get_action_area().pack_start(order_grid, True, True, 8)
 
             def refresh_edit_preview(*_args):
                 context = {
@@ -2214,7 +2257,7 @@ def run_window(script):
 
             error_label = Gtk.Label(xalign=0)
             error_label.set_line_wrap(True)
-            content.pack_start(error_label, False, False, 0)
+            grid.attach(error_label, 0, 3, 2, 1)
             dialog.show_all()
             order_position.set_sensitive(order_combo.get_active_text() == 'Position')
             refresh_edit_preview()
