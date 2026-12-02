@@ -329,7 +329,8 @@ def assemble_prompt(body, context_block='', has_sections=False,
                     source_has_sections=False, target_placement='top',
                     source_placement='top', reference_items=None,
                     reference_has_sections=None, reference_placement=None,
-                    git_diff='', git_status='', git_status_placement='bottom'):
+                    git_diff='', git_status='', git_status_placement='bottom',
+                    git_diff_placement='bottom'):
     """Assemble prompt text using shared placeholder and fallback rules.
 
     When target and reference blocks are supplied separately, top
@@ -396,7 +397,8 @@ def assemble_prompt(body, context_block='', has_sections=False,
             (top_sections if git_status_placement == 'top' else bottom_sections).append(
                 git_status_block)
         if git_diff and not explicit_git_diff:
-            bottom_sections.append(git_diff_block)
+            (top_sections if git_diff_placement == 'top' else bottom_sections).append(
+                git_diff_block)
 
         return '\n\n'.join(section for section in
                             top_sections + ([result] if result else []) + bottom_sections
@@ -426,13 +428,17 @@ def assemble_prompt(body, context_block='', has_sections=False,
         context += ('\n\n' if context else '') + SECTION_RANGE_NOTE
     if context:
         result += '\n\n' + context
-    if git_status and not explicit_git_status and git_status_placement == 'top':
-        result = git_status_block + ('\n\n' + result if result else '')
-    elif git_status and not explicit_git_status:
-        result += ('\n\n' if result else '') + git_status_block
+    top_sections = []
+    bottom_sections = []
+    if git_status and not explicit_git_status:
+        (top_sections if git_status_placement == 'top' else bottom_sections).append(
+            git_status_block)
     if git_diff and not explicit_git_diff:
-        result += ('\n\n' if result else '') + git_diff_block
-    return result
+        (top_sections if git_diff_placement == 'top' else bottom_sections).append(
+            git_diff_block)
+    return '\n\n'.join(section for section in
+                        top_sections + ([result] if result else []) + bottom_sections
+                        if section)
 
 
 def needs_placeholder_warning(body, requires_user_input, placeholder):
@@ -474,6 +480,9 @@ def sample_assembly(body, context):
     git_status_placement = context.get('git_status_placement', 'bottom')
     if git_status_placement not in ('top', 'bottom'):
         git_status_placement = 'bottom'
+    git_diff_placement = context.get('git_diff_placement', 'bottom')
+    if git_diff_placement not in ('top', 'bottom'):
+        git_diff_placement = 'bottom'
     body_has_git_diff_token = GIT_DIFF_PLACEHOLDER in body
     body_has_git_status_token = GIT_STATUS_PLACEHOLDER in body
 
@@ -509,7 +518,7 @@ def sample_assembly(body, context):
         guidance.append('User Input: Inactive')
     guidance.append(
         (f'Git Diff: Active — token {GIT_DIFF_PLACEHOLDER!r}; '
-         f'{"Explicitly placed in body" if body_has_git_diff_token else "appended at the bottom (Bottom / Append)"}.')
+         f'{"Explicitly placed in body" if body_has_git_diff_token else "uses the " + ("Top (Prepend)" if git_diff_placement == "top" else "Bottom (Append)") + " fallback"}.')
         if git_diff_enabled else 'Git Diff: Inactive')
     paired_status_at_diff = bool(
         git_status_enabled and git_diff_enabled and body_has_git_diff_token and
@@ -547,7 +556,8 @@ def sample_assembly(body, context):
         reference_placement=reference_placement,
         git_diff=context.get('git_diff_value', ''),
         git_status=context.get('git_status_value', ''),
-        git_status_placement=git_status_placement)
+        git_status_placement=git_status_placement,
+        git_diff_placement=git_diff_placement)
     return '\n'.join(guidance), assembled
 
 
@@ -580,15 +590,16 @@ def _cli():
         fields = sys.stdin.buffer.read().split(b'\0')
         if fields and fields[-1] == b'':
             fields.pop()
-        if len(fields) not in (7, 8, 12, 13, 14, 15):
+        if len(fields) not in (7, 8, 12, 13, 14, 15, 16):
             return 2
-        if len(fields) in (12, 13, 14, 15):
+        if len(fields) in (12, 13, 14, 15, 16):
             (body, target, reference, target_sections, reference_sections, requires,
              label, token, user_input, input_placement, target_placement,
              reference_placement) = [field.decode('utf-8') for field in fields[:12]]
             git_diff = fields[12].decode('utf-8') if len(fields) >= 13 else ''
             git_status = fields[13].decode('utf-8') if len(fields) >= 14 else ''
-            git_status_placement = fields[14].decode('utf-8') if len(fields) == 15 else 'bottom'
+            git_status_placement = fields[14].decode('utf-8') if len(fields) >= 15 else 'bottom'
+            git_diff_placement = fields[15].decode('utf-8') if len(fields) == 16 else 'bottom'
             output = assemble_prompt(
                 body, requires_user_input=requires == 'Yes', input_label=label,
                 placeholder=token, user_input=user_input,
@@ -599,7 +610,8 @@ def _cli():
                 target_placement=target_placement,
                 reference_placement=reference_placement, git_diff=git_diff,
                 git_status=git_status,
-                git_status_placement=git_status_placement)
+                git_status_placement=git_status_placement,
+                git_diff_placement=git_diff_placement)
             sys.stdout.write(base64.b64encode(output.encode('utf-8')).decode('ascii'))
             return 0
         body, block, has_sections, requires, label, token, user_input = [

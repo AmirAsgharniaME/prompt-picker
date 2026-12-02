@@ -18,7 +18,9 @@ import sys
 
 path = Path(sys.argv[1])
 rows = path.read_text(encoding='utf-8').splitlines()
-rows = [row + '\ttree' if row and len(row.split('\t')) == 17 else row for row in rows]
+rows = [row + '\ttree\tbottom' if row and len(row.split('\t')) == 17 else
+        row + '\tbottom' if row and len(row.split('\t')) == 18 else row
+        for row in rows]
 path.write_text('\n'.join(rows) + ('\n' if rows else ''), encoding='utf-8')
 PY
     then
@@ -1111,7 +1113,7 @@ make_sync_entities_block() {
 # references, legacy reference source, base64 body, User Input flag, base64
 # input label, base64 placeholder token, input placement, Target placement,
 # legacy source_placement, git_diff, git_status, git_status_placement, and
-# item_source. Keep the source-named columns for stored-row compatibility;
+# item_source, and git_diff_placement. Keep the source-named columns for stored-row compatibility;
 # dynamic selections come from the active tree and item_source filters them.
 # Older rows default Git Status to disabled with a bottom fallback.
 # Older rows default missing placements to bottom.
@@ -1163,7 +1165,7 @@ CUSTOM_PROMPT_CACHE_CONTENTS=""
 load_custom_prompts() {
     local id category64 name64 targets target_source references reference_source body64
     local requires_user_input input_prompt_label64 input_placeholder64 input_placement
-    local target_placement reference_placement git_diff git_status git_status_placement item_source extra category name
+    local target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement extra category name
     CUSTOM_IDS=(); CUSTOM_CATEGORIES=(); CUSTOM_NAMES=(); CUSTOM_RECORDS=()
     custom_prompt_storage || return 1
     [[ -f "$CUSTOM_PROMPT_DB" ]] || return 0
@@ -1180,7 +1182,7 @@ load_custom_prompts() {
     [[ -n "$CUSTOM_PROMPT_CACHE_CONTENTS" ]] || return 0
     while IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
         requires_user_input input_prompt_label64 input_placeholder64 input_placement \
-        target_placement reference_placement git_diff git_status git_status_placement item_source extra; do
+        target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement extra; do
         if [[ -z "$body64" && -z "$extra" ]]; then
             body64="$reference_source"; reference_source="$references"; references="$target_source"
             target_source="$targets"; targets="$name64"; name64="$category64"; category64="SW1wb3J0ZWQ="
@@ -1195,6 +1197,7 @@ load_custom_prompts() {
         [[ -n "$git_status" ]] || git_status=No
         [[ -n "$git_status_placement" ]] || git_status_placement=bottom
         [[ -n "$item_source" ]] || item_source=tree
+        [[ -n "$git_diff_placement" ]] || git_diff_placement=bottom
         [[ -n "$id" && -n "$category64" && -n "$name64" && -n "$body64" && -z "$extra" &&
             ( "$requires_user_input" == Yes || "$requires_user_input" == No ) &&
             ( "$input_placement" == bottom || "$input_placement" == top ) &&
@@ -1202,7 +1205,8 @@ load_custom_prompts() {
             ( "$reference_placement" == bottom || "$reference_placement" == top ) &&
             ( "$git_diff" == Yes || "$git_diff" == No ) &&
             ( "$git_status" == Yes || "$git_status" == No || "$git_status" == Companion || "$git_status" == Both ) &&
-            ( "$git_status_placement" == bottom || "$git_status_placement" == top ) ]] || {
+            ( "$git_status_placement" == bottom || "$git_status_placement" == top ) &&
+            ( "$git_diff_placement" == bottom || "$git_diff_placement" == top ) ]] || {
             report_prompt_error "Invalid saved prompt record."
             return 1
         }
@@ -1218,7 +1222,7 @@ load_custom_prompts() {
         }
         [[ -n "$category" && -n "$name" && "$category$name" != *$'\n'* ]] || { report_prompt_error "Invalid saved prompt name or category."; return 1; }
         CUSTOM_IDS+=("$id"); CUSTOM_CATEGORIES+=("$category"); CUSTOM_NAMES+=("$name")
-        CUSTOM_RECORDS+=("$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"$'\t'"$git_diff"$'\t'"$git_status"$'\t'"$git_status_placement"$'\t'"$item_source")
+        CUSTOM_RECORDS+=("$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"$'\t'"$git_diff"$'\t'"$git_status"$'\t'"$git_status_placement"$'\t'"$item_source"$'\t'"$git_diff_placement")
     done <<< "$CUSTOM_PROMPT_CACHE_CONTENTS"
 }
 
@@ -1533,6 +1537,7 @@ save_prompt_edit() {
     local git_status="${20:-No}"
     local git_status_placement="${21:-bottom}"
     local item_source="${22:-tree}"
+    local git_diff_placement="${23:-bottom}"
     local category name body input_prompt_label input_placeholder record existing_id temporary lock_fd index
     local identifier id_temp found_id found_category
     category=$(printf '%s' "$category64" | base64 -d 2>/dev/null) || { report_prompt_error "Invalid prompt category encoding."; return 1; }
@@ -1591,6 +1596,10 @@ save_prompt_edit() {
         report_prompt_error "Invalid Git Status fallback placement."
         return 1
     }
+    [[ "$git_diff_placement" == bottom || "$git_diff_placement" == top ]] || {
+        report_prompt_error "Invalid Git Diff fallback placement."
+        return 1
+    }
     [[ "$item_source" == tree || "$item_source" == markdown || "$item_source" == git_changed || "$item_source" == git_branches ]] || {
         report_prompt_error "Invalid item source setting."
         return 1
@@ -1647,7 +1656,7 @@ save_prompt_edit() {
             done
             ((found_id)) || break
         done
-        record="$identifier"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"$'\t'"$git_diff"$'\t'"$git_status"$'\t'"$git_status_placement"$'\t'"$item_source"
+        record="$identifier"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"$'\t'"$git_diff"$'\t'"$git_status"$'\t'"$git_status_placement"$'\t'"$item_source"$'\t'"$git_diff_placement"
         for existing_record in "${CUSTOM_RECORDS[@]}"; do
             printf '%s\n' "$existing_record" >> "$temporary" || {
                 rm -f -- "$temporary"; exec {lock_fd}>&-
@@ -1679,7 +1688,7 @@ save_prompt_edit() {
             report_prompt_error "The custom prompt no longer exists."
             return 1
         }
-        record="$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"$'\t'"$git_diff"$'\t'"$git_status"$'\t'"$git_status_placement"$'\t'"$item_source"
+        record="$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"$'\t'"$git_diff"$'\t'"$git_status"$'\t'"$git_status_placement"$'\t'"$item_source"$'\t'"$git_diff_placement"
         while IFS= read -r existing_record || [[ -n "$existing_record" ]]; do
             [[ -n "$existing_record" ]] || continue
             IFS=$'\t' read -r existing_id _ <<< "$existing_record"
@@ -1745,7 +1754,7 @@ rename_prompt_category() {
     local old_category="$1" new_category="$2" mode="$3" requested_position="$4"
     local index record id category64 name64 targets target_source references reference_source body64
     local requires_user_input input_prompt_label64 input_placeholder64 input_placement
-    local target_placement reference_placement git_diff git_status git_status_placement item_source
+    local target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement
     local existing existing_clean new_category_clean new_category64 temporary lock_fd found=0
     custom_prompt_storage || return 1
     if [[ "$new_category" =~ ^[0-9]+\.[[:space:]]*(.*)$ ]]; then new_category="${BASH_REMATCH[1]}"; fi
@@ -1773,15 +1782,16 @@ rename_prompt_category() {
     for record in "${CUSTOM_RECORDS[@]}"; do
         IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
             requires_user_input input_prompt_label64 input_placeholder64 input_placement \
-            target_placement reference_placement git_diff git_status git_status_placement item_source <<< "$record"
+            target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement <<< "$record"
         [[ -n "$item_source" ]] || item_source=tree
+        [[ -n "$git_diff_placement" ]] || git_diff_placement=bottom
         local decoded_category
         decoded_category=$(printf '%s' "$category64" | base64 -d) || { rm -f -- "$temporary"; exec {lock_fd}>&-; return 1; }
         [[ "$decoded_category" == "$old_category" ]] && category64="$new_category64"
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
             "$id" "$category64" "$name64" "$targets" "$target_source" "$references" "$reference_source" "$body64" \
             "$requires_user_input" "$input_prompt_label64" "$input_placeholder64" "$input_placement" \
-            "$target_placement" "$reference_placement" "$git_diff" "$git_status" "$git_status_placement" "$item_source" >> "$temporary" || {
+            "$target_placement" "$reference_placement" "$git_diff" "$git_status" "$git_status_placement" "$item_source" "$git_diff_placement" >> "$temporary" || {
             rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not write renamed prompts."; return 1;
         }
     done
@@ -1854,6 +1864,7 @@ run_prompt_with_settings() {
     local git_diff_enabled="${14:-No}" git_status_setting="${15:-No}"
     local git_status_placement="${16:-bottom}"
     local item_source="${17:-tree}"
+    local git_diff_placement="${18:-bottom}"
     local git_status_enabled=No
     local git_diff64="" git_diff="" git_status64="" git_status="" confirmation
     local target_block="" reference_block="" target_has_sections=No reference_has_sections=No
@@ -1867,7 +1878,7 @@ run_prompt_with_settings() {
     fi
     if [[ "$git_diff_enabled" == Yes &&
           ( "$git_status_setting" == Companion || "$git_status_setting" == Both ) ]]; then
-        git_status_placement=bottom
+        git_status_placement="$git_diff_placement"
     fi
     if [[ "$targets" == Yes ]]; then
         select_custom_entities targets "$item_source" || return 0
@@ -1941,7 +1952,7 @@ run_prompt_with_settings() {
         "$target_has_sections" "$reference_has_sections" "$requires_user_input" \
         "$input_prompt_label" "$input_placeholder" "$user_input" "$input_placement" \
         "$target_placement" "$reference_placement" "$git_diff" "$git_status" \
-        "$git_status_placement" |
+        "$git_status_placement" "$git_diff_placement" |
         python3 "$SCRIPT_DIR/prompt_assembly.py" --assemble) || {
         report_prompt_error "Could not assemble the selected prompt."
         return 0
@@ -1958,7 +1969,7 @@ run_prompt_with_settings() {
 run_saved_prompt() {
     local selected_id="$1" id category64 name64 targets target_source references reference_source body64
     local requires_user_input input_prompt_label64 input_placeholder64 input_placement
-    local target_placement reference_placement git_diff git_status git_status_placement item_source
+    local target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement
     local input_prompt_label input_placeholder body index selected=-1
     load_custom_prompts || return 0
     for index in "${!CUSTOM_IDS[@]}"; do [[ "${CUSTOM_IDS[index]}" == "$selected_id" ]] && selected="$index" && break; done
@@ -1968,7 +1979,7 @@ run_saved_prompt() {
     fi
     IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
         requires_user_input input_prompt_label64 input_placeholder64 input_placement \
-        target_placement reference_placement git_diff git_status git_status_placement item_source \
+        target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement \
         <<< "${CUSTOM_RECORDS[selected]}"
     body=$(decode_prompt_body "$body64" && printf '\034') || { report_prompt_error "Invalid custom prompt body."; return 0; }
     body="${body%$'\034'}"
@@ -1978,14 +1989,15 @@ run_saved_prompt() {
         "$targets" "$target_source" "$references" "$reference_source" "$body" \
         "$requires_user_input" "$input_prompt_label" "$input_placeholder" "$input_placement" \
         "$target_placement" "$reference_placement" "${git_diff:-No}" \
-        "${git_status:-No}" "${git_status_placement:-bottom}" "${item_source:-tree}"
+        "${git_status:-No}" "${git_status_placement:-bottom}" "${item_source:-tree}" \
+        "${git_diff_placement:-bottom}"
 }
 
 show_prompt_submenu() {
     local prompt="$1" selected index old_category new_category edit_payload
     local action_rows="" edit_records="" category64 name64 targets target_source references reference_source body64
     local disposition order_mode order_position requires_user_input input_prompt_label64 input_placeholder64
-    local input_placement target_placement reference_placement git_diff git_status git_status_placement item_source
+    local input_placement target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement
     local custom_index custom_id custom_category64 custom_name64 custom_targets custom_target_source
     local custom_references custom_reference_source custom_body64 custom_body custom_requires
     local custom_label64 custom_placeholder64 custom_placement custom_target_placement custom_reference_placement
@@ -2013,7 +2025,7 @@ show_prompt_submenu() {
             IFS=$'\t' read -r custom_id custom_category64 custom_name64 custom_targets custom_target_source \
                 custom_references custom_reference_source custom_body64 custom_requires custom_label64 \
                 custom_placeholder64 custom_placement custom_target_placement custom_reference_placement \
-                custom_git_diff custom_git_status custom_git_status_placement item_source <<< "${CUSTOM_RECORDS[custom_index]}"
+                custom_git_diff custom_git_status custom_git_status_placement item_source git_diff_placement <<< "${CUSTOM_RECORDS[custom_index]}"
             custom_body=$(decode_prompt_body "$custom_body64" && printf '\034') || return 1
             custom_body="${custom_body%$'\034'}"
             custom_label=$(printf '%s' "$custom_label64" | base64 -d) || return 1
@@ -2031,11 +2043,11 @@ show_prompt_submenu() {
                 "${custom_git_diff:-No}" "${custom_git_diff:-No}" \
                 "${custom_git_status:-No}" "${custom_git_status:-No}" \
                 "${custom_git_status_placement:-bottom}" "${custom_git_status_placement:-bottom}" \
-                "${item_source:-tree}"
+                "${item_source:-tree}" "${git_diff_placement:-bottom}"
         done
         ((${#menu_entries[@]})) || { printf '\034CATEGORY_CHANGED\n'; return 0; }
         ((${#PROMPT_EDIT_RECORD_FIELDS[@]})) &&
-            edit_records="v7:$(printf '%s\0' "${PROMPT_EDIT_RECORD_FIELDS[@]}" | base64 -w 0)"
+            edit_records="v8:$(printf '%s\0' "${PROMPT_EDIT_RECORD_FIELDS[@]}" | base64 -w 0)"
         selected=$(printf '%s\n' "${menu_entries[@]}" | rofi -dmenu -i -no-custom -format i \
             -prompt-actions "$action_rows" -prompt-edit-records "$edit_records" \
             -prompt-edit-categories "$(printf '%s\n' "${PROMPT_CATEGORIES[@]}" | base64 -w 0)" \
@@ -2045,8 +2057,9 @@ show_prompt_submenu() {
             IFS=$'\t' read -r edit_kind edit_id category64 name64 targets target_source references reference_source \
                 body64 disposition order_mode order_position requires_user_input input_prompt_label64 \
                 input_placeholder64 input_placement target_placement reference_placement git_diff git_status \
-                git_status_placement item_source <<< "$edit_payload"
+                git_status_placement item_source git_diff_placement <<< "$edit_payload"
             [[ -n "$item_source" ]] || item_source=tree
+            [[ -n "$git_diff_placement" ]] || git_diff_placement=bottom
             [[ "$edit_kind" == custom ]] || { report_prompt_error "Invalid prompt identity."; continue; }
             old_category=""
             for index in "${!CUSTOM_IDS[@]}"; do
@@ -2055,7 +2068,7 @@ show_prompt_submenu() {
             if save_prompt_edit custom "$edit_id" "$category64" "$name64" "$targets" "$target_source" \
                 "$references" "$reference_source" "$body64" "$disposition" "$order_mode" "$order_position" \
                 "$requires_user_input" "$input_prompt_label64" "$input_placeholder64" "$input_placement" \
-                "$target_placement" "$reference_placement" "$git_diff" "$git_status" "$git_status_placement" "$item_source"; then
+                "$target_placement" "$reference_placement" "$git_diff" "$git_status" "$git_status_placement" "$item_source" "$git_diff_placement"; then
                 new_category=$(printf '%s' "$category64" | base64 -d)
                 [[ "$new_category" == "$old_category" ]] || { printf '\034CATEGORY_CHANGED\n'; return 0; }
             fi
@@ -2348,7 +2361,7 @@ show_prompts_menu() {
     local create_references create_reference_source create_body64 create_order_mode create_order_position
     local create_requires_input create_input_label64 create_input_placeholder64
     local create_input_placement create_target_placement create_reference_placement create_git_diff
-    local create_git_status create_git_status_placement create_item_source
+    local create_git_status create_git_status_placement create_item_source create_git_diff_placement
     local -a menu_options=() category_record_fields=()
 
     while true; do
@@ -2390,11 +2403,12 @@ show_prompts_menu() {
                 create_order_position create_requires_input create_input_label64 \
                 create_input_placeholder64 create_input_placement create_target_placement \
                 create_reference_placement create_git_diff create_git_status \
-                create_git_status_placement create_item_source create_extra <<< "$create_payload"
+                create_git_status_placement create_item_source create_git_diff_placement create_extra <<< "$create_payload"
             [[ -n "$create_git_diff" ]] || create_git_diff=No
             [[ -n "$create_git_status" ]] || create_git_status=No
             [[ -n "$create_git_status_placement" ]] || create_git_status_placement=bottom
             [[ -n "$create_item_source" ]] || create_item_source=tree
+            [[ -n "$create_git_diff_placement" ]] || create_git_diff_placement=bottom
             if [[ -n "$create_extra" || -z "$create_category64" || -z "$create_name64" ||
                   -z "$create_targets" || -z "$create_target_source" ||
                   -z "$create_references" || -z "$create_reference_source" ||
@@ -2414,7 +2428,7 @@ show_prompts_menu() {
                 "$create_input_placeholder64" "$create_input_placement" \
                 "$create_target_placement" "$create_reference_placement" \
                 "$create_git_diff" "$create_git_status" \
-                "$create_git_status_placement" "$create_item_source"; then
+                "$create_git_status_placement" "$create_item_source" "$create_git_diff_placement"; then
                 rofi -error-message "${PROMPT_LAST_ERROR:-Prompt creation failed.}" \
                     -p "Prompt Not Saved:" </dev/null >/dev/null || true
             fi

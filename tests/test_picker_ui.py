@@ -114,6 +114,17 @@ class PromptTokenInsertionTests(unittest.TestCase):
                         'also_git_status_check'):
             self.assertIn(control, source)
 
+    def test_git_diff_fallback_uses_shared_enabled_two_option_selector(self):
+        source = Path(__file__).resolve().parents[1].joinpath('picker_ui.py').read_text()
+        selector_builder = source.split('def add_placement_control(', 1)[1].split(
+            "            add_placement_control(\n                'input_placement'", 1)[0]
+        self.assertIn('for option in placement_labels:', selector_builder)
+        self.assertNotIn('placement_labels[:1]', selector_builder)
+        self.assertIn("prompt_assembly.GIT_DIFF_PLACEHOLDER,\n                record.get('git_diff_placement', 'bottom'), 0, row=1,", source)
+        self.assertIn('active=git_diff_check.get_active()', source)
+        self.assertIn('update_fallback_selector(\n                            body_text, token, active_components[key], selector, status)',
+                      source)
+
 
 class PromptDeletePayloadTests(unittest.TestCase):
     def test_confirmation_names_prompt_and_cancel_has_no_delete_payload(self):
@@ -214,7 +225,7 @@ class GitDiffUITests(unittest.TestCase):
         ])
 
         fields = payload.split('\x1cCREATE_PROMPT\x1c', 1)[1].split('\t')
-        self.assertEqual(fields[-4:], ['Yes', 'No', 'bottom', 'tree'])
+        self.assertEqual(fields[-5:], ['Yes', 'No', 'bottom', 'tree', 'bottom'])
 
     def test_prompt_creation_payload_persists_git_status_and_placement(self):
         payload = picker.prompt_creation_action_payload([
@@ -224,7 +235,7 @@ class GitDiffUITests(unittest.TestCase):
         ])
 
         fields = payload.split('\x1cCREATE_PROMPT\x1c', 1)[1].split('\t')
-        self.assertEqual(fields[-4:], ['Yes', 'Yes', 'top', 'tree'])
+        self.assertEqual(fields[-5:], ['Yes', 'Yes', 'top', 'tree', 'bottom'])
 
     def test_prompt_creation_payload_persists_git_branches_item_source(self):
         payload = picker.prompt_creation_action_payload([
@@ -234,7 +245,7 @@ class GitDiffUITests(unittest.TestCase):
         ])
 
         fields = payload.split('\x1cCREATE_PROMPT\x1c', 1)[1].split('\t')
-        self.assertEqual(fields[-1], 'git_branches')
+        self.assertEqual(fields[-2:], ['git_branches', 'bottom'])
 
     def test_prompt_list_shows_name_regardless_of_git_diff_state(self):
         enabled = {'name': 'Git Review', 'git_diff': 'Yes'}
@@ -399,11 +410,17 @@ class PromptAssemblyTests(unittest.TestCase):
         self.assertLess(result.index('the file `a.txt`'), result.index('## Git Diff'))
         self.assertTrue(result.endswith('+new\n```'))
 
+    def test_git_diff_top_fallback_prepends_before_prompt_body(self):
+        result = prompt_assembly.assemble_prompt(
+            'Review this patch.', git_diff='diff --git a/a.txt b/a.txt\n+new',
+            git_diff_placement='top')
+        self.assertLess(result.index('## Git Diff'), result.index('Review this patch.'))
+
     def test_git_diff_editor_preview_shows_inline_and_bottom_default_guidance(self):
         guidance, appended = prompt_assembly.sample_assembly(
             'Review the change.', {'git_diff': 'Yes',
                                    'git_diff_value': 'diff --git a/file b/file\n+change'})
-        self.assertIn('Bottom / Append', guidance)
+        self.assertIn('Bottom (Append)', guidance)
         self.assertIn('## Git Diff', appended)
 
         guidance, inline = prompt_assembly.sample_assembly(
@@ -411,6 +428,12 @@ class PromptAssemblyTests(unittest.TestCase):
                                     'git_diff_value': 'diff --git a/file b/file\n+change'})
         self.assertIn('Explicitly placed in body', guidance)
         self.assertEqual(inline.count('## Git Diff'), 1)
+
+        top_guidance, top_preview = prompt_assembly.sample_assembly(
+            'Review the change.', {'git_diff': 'Yes', 'git_diff_placement': 'top',
+                                  'git_diff_value': 'diff --git a/file b/file\n+change'})
+        self.assertIn('Top (Prepend)', top_guidance)
+        self.assertLess(top_preview.index('## Git Diff'), top_preview.index('Review the change.'))
 
     @staticmethod
     def assemble_git_body(body, **contexts):
@@ -1071,7 +1094,8 @@ class CategoryActionUITests(unittest.TestCase):
         ])
         self.assertEqual(base64.b64decode(fields[10]).decode(), 'Task details:')
         self.assertEqual(base64.b64decode(fields[11]).decode(), '{{TASK}}')
-        self.assertEqual(fields[12:], ['top', 'bottom', 'top', 'No', 'No', 'bottom', 'tree'])
+        self.assertEqual(fields[12:], [
+            'top', 'bottom', 'top', 'No', 'No', 'bottom', 'tree', 'bottom'])
 
     def test_category_order_control_is_bounded_by_the_category_count(self):
         grid = Mock()
@@ -1406,14 +1430,14 @@ class PromptDeleteFlowTests(unittest.TestCase):
                             input_placement='bottom', target_placement='bottom',
                             source_placement='bottom', git_diff='No',
                             git_status='No', git_status_placement='bottom',
-                            item_source='tree'):
+                            item_source='tree', git_diff_placement='bottom'):
         fields = (
             'custom', prompt_id, self.encoded(category), self.encoded(name),
             'No', '-', 'No', '-', self.encoded(body), 'Save',
             order_mode, str(order_position), requires_user_input,
             self.encoded(input_prompt_label), self.encoded(input_placeholder),
             input_placement, target_placement, source_placement, git_diff,
-            git_status, git_status_placement, item_source,
+            git_status, git_status_placement, item_source, git_diff_placement,
         )
         return '\x1cEDIT\x1c' + '\t'.join(fields)
 
@@ -1568,7 +1592,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                        input_placement='top', target_placement='top',
                        source_placement='top', git_diff='No',
                        git_status='No', git_status_placement='bottom',
-                       item_source='tree'):
+                       item_source='tree', git_diff_placement='bottom'):
         state = {'created_category': False, 'created_prompt': False}
         encoded_body = base64.b64encode(body.encode()).decode()
         encoded_label = base64.b64encode(
@@ -1580,7 +1604,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
             '-', references, '-', encoded_body,
             order_mode, str(position), requires_user_input, encoded_label,
             encoded_placeholder, input_placement, target_placement, source_placement,
-            git_diff, git_status, git_status_placement, item_source))
+            git_diff, git_status, git_status_placement, item_source,
+            git_diff_placement))
 
         def choose(request_data, _index):
             title = self.menu_title(request_data)
@@ -2012,11 +2037,12 @@ class PromptDeleteFlowTests(unittest.TestCase):
             config.name, placement='New Category', category='Runtime Input',
             name='Task Prompt', body='Do {{USER_INPUT}}.', requires_user_input='Yes',
             input_prompt_label='', input_placeholder='', git_diff='Yes',
-            git_status='Yes', git_status_placement='top', item_source='markdown')
+            git_status='Yes', git_status_placement='top', item_source='markdown',
+            git_diff_placement='top')
         self.assertEqual(process.stdout, '')
         database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
         fields = database.read_text().strip().split('\t')
-        self.assertEqual(len(fields), 18)
+        self.assertEqual(len(fields), 19)
         self.assertEqual(fields[8], 'Yes')
         self.assertEqual(base64.b64decode(fields[9]).decode(), 'Enter your input:')
         self.assertEqual(base64.b64decode(fields[10]).decode(), '{{USER_INPUT}}')
@@ -2025,6 +2051,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(fields[14], 'Yes')
         self.assertEqual(fields[15:17], ['Yes', 'top'])
         self.assertEqual(fields[17], 'markdown')
+        self.assertEqual(fields[18], 'top')
         self.assertFalse(any(self.menu_title(item) == 'Requires custom text input at runtime? (Yes / No)'
                              for item in requests))
 
@@ -2051,6 +2078,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(loaded['git_diff'], 'Yes')
         self.assertEqual(loaded['git_status'], 'Yes')
         self.assertEqual(loaded['git_status_placement'], 'top')
+        self.assertEqual(loaded['git_diff_placement'], 'top')
 
     def test_legacy_custom_prompt_without_git_status_fields_loads_disabled(self):
         config = self.make_no_list_config()
@@ -2369,7 +2397,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(menus[-1]['items'], ['1. Renamed Prompt', '2. Sibling Prompt'])
         updated = self.custom_record(
             'custom-1', 'Test Category', 'Renamed Prompt', 'updated body')
-        self.assertCountEqual(db.read_text().splitlines(), [updated + '\ttree', sibling + '\ttree'])
+        self.assertCountEqual(db.read_text().splitlines(), [
+            updated + '\ttree\tbottom', sibling + '\ttree\tbottom'])
 
     def test_custom_edit_persists_runtime_input_metadata(self):
         config = self.make_no_list_config()
@@ -2383,7 +2412,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
             requires_user_input='Yes', input_prompt_label='Describe the task:',
             input_placeholder='{{TASK}}', input_placement='top',
             target_placement='top', source_placement='bottom', git_diff='Yes',
-            git_status='Yes', git_status_placement='top', item_source='git_changed')
+            git_status='Yes', git_status_placement='top', item_source='git_changed',
+            git_diff_placement='top')
 
         requests, _visible = self.run_prompt_order_flow(
             config.name, 'Runtime Input', payload)
@@ -2397,12 +2427,14 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(row[14], 'Yes')
         self.assertEqual(row[15:17], ['Yes', 'top'])
         self.assertEqual(row[17], 'git_changed')
+        self.assertEqual(row[18], 'top')
         submenu = [item for item in requests
                    if self.menu_title(item) == 'Runtime Input:'][-1]
         records = picker.decode_prompt_edit_records(
             submenu['arguments'][submenu['arguments'].index('-prompt-edit-records') + 1])
         self.assertEqual(records[0]['git_status'], 'Yes')
         self.assertEqual(records[0]['git_status_placement'], 'top')
+        self.assertEqual(records[0]['git_diff_placement'], 'top')
 
     def test_custom_catalog_load_and_edit_preserve_git_branches_item_source(self):
         config = self.make_no_list_config()
@@ -2426,6 +2458,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         records = picker.decode_prompt_edit_records(
             submenu['arguments'][submenu['arguments'].index('-prompt-edit-records') + 1])
         self.assertEqual(records[0]['item_source'], 'git_branches')
+        self.assertEqual(records[0]['git_diff_placement'], 'bottom')
 
     def test_custom_edit_can_disable_a_previously_enabled_git_diff_setting(self):
         config = self.make_no_list_config()
@@ -2479,7 +2512,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         refreshed = [item for item in requests if self.menu_title(item) == 'Test Category:']
         self.assertEqual(len(refreshed), 2)
         self.assertEqual(refreshed[-1]['items'], ['1. Second Prompt'])
-        self.assertEqual(db.read_text(), second + '\ttree\n')
+        self.assertEqual(db.read_text(), second + '\ttree\tbottom\n')
         self.assertNotIn('first body', db.read_text())
         self.assertEqual(process.stdout, '')
         self.assert_stale_prompt_cannot_run(config.name, 'run_saved_prompt "custom-1"',
@@ -2543,7 +2576,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                             if self.menu_title(item) == 'Test Category:']
         self.assertEqual(len(submenu_requests), 3)
         self.assertEqual(submenu_requests[-1]['items'], ['1. Second Prompt'])
-        self.assertEqual(db.read_text(), second + '\ttree\n')
+        self.assertEqual(db.read_text(), second + '\ttree\tbottom\n')
         self.assertIn('prompt is missing or has duplicate saved records', process.stderr)
 
     def test_deleting_last_prompt_removes_empty_category_but_keeps_catalog_file(self):
@@ -2733,7 +2766,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(seeded.read_bytes(), self.script.with_name('default-prompts.tsv').read_bytes())
         rows = [line.split('\t') for line in seeded.read_text().splitlines()]
         self.assertEqual(len(rows), 36)
-        self.assertTrue(all(len(row) == 18 for row in rows))
+        self.assertTrue(all(len(row) == 19 for row in rows))
+        self.assertTrue(all(row[18] == 'bottom' for row in rows))
         self.assertEqual(len({row[0] for row in rows}), len(rows))
         self.assertEqual(len({base64.b64decode(row[1]).decode() for row in rows}), 11)
         self.assertFalse((seeded.parent / 'builtin-prompts.tsv').exists())
@@ -2757,7 +2791,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             result = subprocess.run(['bash', str(script), '--sync-default-prompts'],
                                     cwd=root, env=environment, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(seed.read_text(), live.rstrip('\n') + '\ttree\n')
+            self.assertEqual(seed.read_text(), live.rstrip('\n') + '\ttree\tbottom\n')
             self.assertIn('Exported', result.stdout)
 
     def assert_stale_prompt_cannot_run(self, config_home, invocation, error):
@@ -3358,6 +3392,7 @@ class SavedPromptGitDiffTests(unittest.TestCase):
     def run_saved_prompt(self, *, changes=False, confirm_answer='OK', git_repository=True,
                          commit=True, git_diff_enabled='Yes',
                          git_status_enabled='No', git_status_placement='bottom',
+                         git_diff_placement='bottom',
                          body='Review the project changes.'):
         with tempfile.TemporaryDirectory(prefix='picker-runtime-git-diff-') as directory:
             parent = Path(directory)
@@ -3385,7 +3420,7 @@ class SavedPromptGitDiffTests(unittest.TestCase):
                 self.encoded(body), 'No',
                 self.encoded('Enter your input:'), self.encoded('{{USER_INPUT}}'),
                 'bottom', 'bottom', 'bottom', git_diff_enabled,
-                git_status_enabled, git_status_placement,
+                git_status_enabled, git_status_placement, 'tree', git_diff_placement,
             ))
             database = store / 'custom-prompts.tsv'
             database.write_text(record + '\n', encoding='utf-8')
@@ -3468,6 +3503,16 @@ class SavedPromptGitDiffTests(unittest.TestCase):
         self.assertIsNotNone(clipboard)
         self.assertIn('staged update', clipboard)
         self.assertFalse(any('-confirm-message' in request['arguments'] for request in requests))
+
+    def test_saved_git_diff_placement_controls_top_and_bottom_assembly(self):
+        top, _requests, _clipboard, _record = self.run_saved_prompt(
+            changes=True, git_diff_placement='top')
+        bottom, _requests, _clipboard, _record = self.run_saved_prompt(
+            changes=True, git_diff_placement='bottom')
+        self.assertLess(top.stdout.index('## Git Diff'),
+                        top.stdout.index('Review the project changes.'))
+        self.assertLess(bottom.stdout.index('Review the project changes.'),
+                        bottom.stdout.index('## Git Diff'))
 
     def test_status_only_prompt_captures_staged_unstaged_and_untracked_state(self):
         process, requests, clipboard, _record = self.run_saved_prompt(
