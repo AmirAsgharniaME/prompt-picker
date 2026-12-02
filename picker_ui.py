@@ -1024,10 +1024,6 @@ def run_window(script):
             placement_controls = {}
 
             if has_preview:
-                guidance = Gtk.Label(xalign=0)
-                guidance.set_line_wrap(True)
-                guidance.set_selectable(True)
-                content.pack_start(guidance, False, False, 0)
                 panes = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
                 panes.set_wide_handle(True)
                 panes.set_vexpand(True)
@@ -1106,9 +1102,8 @@ def run_window(script):
                         if selector.get_active() >= 0:
                             active_context[key] = placement_options[selector.get_active()]
                         update_fallback_selector(body, token, True, selector, status)
-                    notes, assembled = prompt_assembly.sample_assembly(
+                    _guidance, assembled = prompt_assembly.sample_assembly(
                         body, active_context)
-                    guidance.set_text(notes)
                     preview_buffer = preview.get_buffer()
                     preview_buffer.set_text(assembled)
 

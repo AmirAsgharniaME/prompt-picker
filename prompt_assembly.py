@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared prompt assembly and sample preview helpers."""
+"""Shared prompt assembly and exact editor preview helpers."""
 import base64
 import json
 import re
@@ -441,27 +441,14 @@ def needs_placeholder_warning(body, requires_user_input, placeholder):
     return bool(requires_user_input and token not in body)
 
 
-def _sample_candidates(role):
-    """Return representative structured candidates for the live prompt preview."""
-    prefix = 'target' if role == 'target' else 'reference'
-    return [
-        {'item': {'prompt_reference': {
-            'kind': 'file', 'path': f'<sample-{prefix}-file.ext>',
-            'is_markdown': False}}},
-        {'item': {'prompt_reference': {
-            'kind': 'directory', 'path': f'<sample-{prefix}-directory>'}}},
-        {'item': {'prompt_reference': {
-            'kind': 'file', 'path': f'<sample-{prefix}-document.md>',
-            'is_markdown': True}}},
-        {'item': {'prompt_reference': {
-            'kind': 'heading', 'path': f'<sample-{prefix}-document.md>',
-            'heading': 'Sample Section', 'level': 2, 'line': 2,
-            'anchor': 'sample-section'}}},
-    ]
-
-
 def sample_assembly(body, context):
-    """Build the live sample output and guidance for a prompt body editor."""
+    """Build an editor preview with the shared runtime assembly rules.
+
+    Runtime values are optional keys in ``context``. Missing values remain
+    missing, so the preview follows assemble_prompt's empty and unresolved
+    token behavior instead of substituting illustrative sample content.
+    The returned guidance is developer-facing metadata and is not prompt text.
+    """
     targets = context.get('targets') == 'Yes'
     references = context.get('references') == 'Yes'
     requires_input = context.get('requires_user_input') == 'Yes'
@@ -547,28 +534,19 @@ def sample_assembly(body, context):
          f'{status_placement_guidance}.')
         if (git_status_enabled or (git_status_companion and git_diff_enabled))
         else 'Git Status: Inactive')
-    guidance.append('The sample data below is illustrative; selected items supply the real paths and locators.')
-
-    target_context = format_candidate_context(_sample_candidates('target'), 'target') if targets else ''
-    reference_context = format_candidate_context(
-        _sample_candidates('reference'), 'reference') if references else ''
     assembled = assemble_prompt(
         body, requires_user_input=requires_input, input_label=label,
         placeholder=placeholder,
-        user_input='<sample user input text>' if requires_input else '',
+        user_input=context.get('user_input', ''),
         input_placement=placement,
-        target_references=target_context,
-        reference_items=reference_context,
-        target_has_sections=targets,
-        reference_has_sections=references,
+        target_references=context.get('target_references', ''),
+        reference_items=context.get('reference_items', ''),
+        target_has_sections=context.get('target_has_sections', False),
+        reference_has_sections=context.get('reference_has_sections', False),
         target_placement=target_placement,
         reference_placement=reference_placement,
-        git_diff=('diff --git a/sample.txt b/sample.txt\n'
-                  '--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-old\n+new'
-                  if git_diff_enabled else ''),
-        git_status=('## main\n M sample.txt\n?? new-file.txt'
-                    if (git_status_enabled or
-                        (git_status_companion and git_diff_enabled)) else ''),
+        git_diff=context.get('git_diff_value', ''),
+        git_status=context.get('git_status_value', ''),
         git_status_placement=git_status_placement)
     return '\n'.join(guidance), assembled
 

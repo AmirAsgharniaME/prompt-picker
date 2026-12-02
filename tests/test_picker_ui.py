@@ -401,12 +401,14 @@ class PromptAssemblyTests(unittest.TestCase):
 
     def test_git_diff_editor_preview_shows_inline_and_bottom_default_guidance(self):
         guidance, appended = prompt_assembly.sample_assembly(
-            'Review the change.', {'git_diff': 'Yes'})
+            'Review the change.', {'git_diff': 'Yes',
+                                   'git_diff_value': 'diff --git a/file b/file\n+change'})
         self.assertIn('Bottom / Append', guidance)
         self.assertIn('## Git Diff', appended)
 
         guidance, inline = prompt_assembly.sample_assembly(
-            'Review {{GIT_DIFF}}', {'git_diff': 'Yes'})
+            'Review {{GIT_DIFF}}', {'git_diff': 'Yes',
+                                    'git_diff_value': 'diff --git a/file b/file\n+change'})
         self.assertIn('Explicitly placed in body', guidance)
         self.assertEqual(inline.count('## Git Diff'), 1)
 
@@ -534,28 +536,28 @@ class PromptAssemblyTests(unittest.TestCase):
     def test_preview_and_runtime_cli_share_reference_token_assembly(self):
         body = ('Use {{TARGET_ITEMS}}. Add {{USER_NOTES}}. Then cite '
                 '{{REFERENCE_ITEMS}} and {{REFERENCE_ITEMS}}.')
+        target = 'the file `src/app.py`'
+        source = '(Reference only — read-only; use `docs/design.md`.)'
+        user_input = 'Keep the API stable.'
         context = {
-            'targets': 'Yes', 'target_source': '-',
-            'references': 'Yes', 'reference_source': '-',
+            'targets': 'Yes', 'references': 'Yes',
+            'target_references': target, 'reference_items': source,
             'requires_user_input': 'Yes', 'input_prompt_label': 'Notes:',
             'input_placeholder': '{{USER_NOTES}}', 'input_placement': 'top',
-            'target_placement': 'top', 'source_placement': 'bottom',
+            'target_placement': 'top', 'reference_placement': 'bottom',
+            'user_input': user_input,
         }
         _guidance, preview = prompt_assembly.sample_assembly(body, context)
-        target = prompt_assembly.format_candidate_context(
-            prompt_assembly._sample_candidates('target'), 'target')
-        source = prompt_assembly.format_candidate_context(
-            prompt_assembly._sample_candidates('reference'), 'reference')
         fields = (body, target, source,
-                  'Yes', 'Yes', 'Yes', 'Notes:',
-                  '{{USER_NOTES}}', '<sample user input text>', 'top', 'top', 'bottom')
+                  'No', 'No', 'Yes', 'Notes:',
+                  '{{USER_NOTES}}', user_input, 'top', 'top', 'bottom')
         helper = Path(__file__).resolve().parents[1] / 'prompt_assembly.py'
         process = subprocess.run(
             ['python3', str(helper), '--assemble'],
             input='\0'.join(fields).encode() + b'\0', capture_output=True, check=True)
         runtime = base64.b64decode(process.stdout).decode()
         self.assertEqual(runtime, preview)
-        self.assertEqual(runtime.count('Reference only — read-only; do not modify'), 8)
+        self.assertEqual(runtime.count('Reference only — read-only'), 2)
         self.assertNotIn('Discovered project items', runtime)
         self.assertNotIn('Source:', runtime)
 
@@ -567,93 +569,88 @@ class PromptAssemblyTests(unittest.TestCase):
         self.assertFalse(prompt_assembly.needs_placeholder_warning(
             'Review this change.', False, '{{TASK}}'))
 
-    def test_preview_uses_shared_assembly_and_displays_configured_samples(self):
-        body = 'Apply this request: {{TASK}}'
-        context = {
-            'targets': 'Yes', 'target_source': '-',
-            'references': 'Yes', 'reference_source': '-',
-            'requires_user_input': 'Yes', 'input_prompt_label': 'Task notes:',
-            'input_placeholder': '{{TASK}}', 'input_placement': 'bottom',
-        }
-        guidance, preview = prompt_assembly.sample_assembly(body, context)
-        self.assertIn('the file `<sample-target-file.ext>`', preview)
-        self.assertIn('the directory `<sample-target-directory>`', preview)
-        self.assertIn('the Markdown file `<sample-target-document.md>`', preview)
-        self.assertIn('the section `Sample Section` in the Markdown file '
-                      '`<sample-target-document.md>`', preview)
-        self.assertIn('(Reference only — read-only; do not modify;', preview)
-        self.assertIn('For Markdown section targets', preview)
-        self.assertIn('For Markdown section references', preview)
-        self.assertTrue(preview.endswith('Apply this request: <sample user input text>'))
-        self.assertNotIn('Editable targets', preview)
-        self.assertNotIn('Source:', preview)
-        self.assertNotIn('Discovered project items', preview)
-        self.assertIn('Target: Active', guidance)
-        self.assertIn('Reference: Active', guidance)
-        self.assertIn('User Input: Active — Label: "Task notes:", Token: \'{{TASK}}\';',
-                      guidance)
-        self.assertIn("Place '{{TASK}}' anywhere in your Prompt Body", guidance)
-        self.assertIn("automatically appended under '## User Input — Task notes'", guidance)
-        self.assertIn('internal replacement marker', guidance)
-        self.assertIn("token '{{TARGET_ITEMS}}'", guidance)
-        self.assertIn("token '{{REFERENCE_ITEMS}}'", guidance)
-        self.assertIn('<sample-target-file.ext>', preview)
-        self.assertIn('<sample-reference-file.ext>', preview)
+    def test_preview_expands_each_token_with_exact_runtime_values(self):
+        cases = (
+            ('{{TARGET_ITEMS}}', 'the file `src/main.cpp`', {
+                'targets': 'Yes', 'target_references': 'the file `src/main.cpp`'}),
+            ('{{REFERENCE_ITEMS}}', '(Reference only: `docs/design.md`.)', {
+                'references': 'Yes',
+                'reference_items': '(Reference only: `docs/design.md`.)'}),
+            ('{{USER_INPUT}}', 'Keep the API stable.', {
+                'requires_user_input': 'Yes', 'user_input': 'Keep the API stable.'}),
+            ('{{GIT_DIFF}}', 'diff --git a/src/main.cpp b/src/main.cpp\n+change', {
+                'git_diff': 'Yes',
+                'git_diff_value': 'diff --git a/src/main.cpp b/src/main.cpp\n+change'}),
+            ('{{GIT_STATUS}}', '## main\n M src/main.cpp', {
+                'git_status': 'Yes', 'git_status_value': '## main\n M src/main.cpp'}),
+        )
+        for token, value, context in cases:
+            with self.subTest(token=token):
+                body = 'Before: ' + token + ' ; after.'
+                _guidance, preview = prompt_assembly.sample_assembly(body, context)
+                expected = prompt_assembly.assemble_prompt(
+                    body, target_references=context.get('target_references', ''),
+                    reference_items=context.get('reference_items', ''),
+                    requires_user_input=context.get('requires_user_input') == 'Yes',
+                    placeholder='{{USER_INPUT}}',
+                    user_input=context.get('user_input', ''),
+                    git_diff=context.get('git_diff_value', ''),
+                    git_status=context.get('git_status_value', ''))
+                self.assertEqual(preview, expected)
+                self.assertTrue(preview.startswith('Before: '))
+                self.assertTrue(preview.endswith(' ; after.'))
+                self.assertIn(value, preview)
 
-    def test_live_preview_uses_top_fallback_placement_when_token_is_absent(self):
-        context = {
-            'requires_user_input': 'Yes', 'input_prompt_label': 'Task notes:',
-            'input_placeholder': '{{TASK}}', 'input_placement': 'top',
-        }
-        guidance, preview = prompt_assembly.sample_assembly('Review this change.', context)
-        self.assertEqual(preview,
-                         '## User Input — Task notes\n<sample user input text>\n\nReview this change.')
-        self.assertIn('prepended', guidance)
-        self.assertIn('Top (Prepend)', guidance)
-
-    def test_companion_git_status_preview_places_status_before_diff(self):
-        guidance, preview = prompt_assembly.sample_assembly('Review this change.', {
-            'git_diff': 'Yes', 'git_status': 'No',
-            'git_status_companion': True,
-        })
-        self.assertLess(preview.index('## Git Status'), preview.index('## Git Diff'))
-        self.assertIn('placed immediately before Git Diff', guidance)
-
-    def test_live_preview_ignores_fallback_placement_when_token_is_present(self):
-        _guidance, preview = prompt_assembly.sample_assembly(
-            'Review {{TASK}}.', {
-                'requires_user_input': 'Yes', 'input_prompt_label': 'Task notes:',
-                'input_placeholder': '{{TASK}}', 'input_placement': 'top',
-            })
-        self.assertEqual(preview, 'Review <sample user input text>.')
-
-    def test_live_preview_fallback_tracks_sanitized_custom_label(self):
-        for label, expected_heading in (
-                ('Issue Summary:', '## User Input — Issue Summary'),
-                ('New Rule?', '## User Input — New Rule')):
-            with self.subTest(label=label):
-                guidance, preview = prompt_assembly.sample_assembly(
-                    'Review this change.', {
-                        'requires_user_input': 'Yes',
-                        'input_prompt_label': label,
-                        'input_placeholder': '{{DETAILS}}',
-                    })
-                self.assertIn(expected_heading + '\n<sample user input text>', preview)
-                self.assertIn(f'under \'{expected_heading}\'', guidance)
-
-    def test_omitted_tokens_default_all_active_fallbacks_to_top(self):
+    def test_preview_uses_actual_runtime_content_at_fallback_positions(self):
         context = {
             'targets': 'Yes', 'references': 'Yes', 'requires_user_input': 'Yes',
-            'input_prompt_label': 'Notes:', 'input_placeholder': '{{USER_INPUT}}',
+            'input_placeholder': '{{USER_INPUT}}', 'input_prompt_label': 'Notes:',
+            'input_placement': 'top', 'target_placement': 'top',
+            'reference_placement': 'bottom', 'git_status_placement': 'top',
+            'target_references': 'the file `src/main.cpp`',
+            'reference_items': '(Reference only: `docs/design.md`.)',
+            'user_input': 'Keep API stable.',
+            'git_diff_value': 'diff --git a/a b/a\n+line',
+            'git_status_value': '## main\n M src/main.cpp',
         }
         _guidance, preview = prompt_assembly.sample_assembly('Review this change.', context)
-        self.assertTrue(preview.startswith('the file `<sample-target-file.ext>`'))
-        self.assertIn('(Reference only — read-only; do not modify;', preview)
-        self.assertIn('\n\n## User Input — Notes\n<sample user input text>\n\nReview this change.', preview)
-        self.assertEqual(prompt_assembly.assemble_prompt(
-            'Body', requires_user_input=True, user_input='Input',
-            target_references='Targets', source_references='Sources'),
-            'Targets\n\nSources\n\n## User Input — Enter your input\nInput\n\nBody')
+        self.assertEqual(preview, prompt_assembly.assemble_prompt(
+            'Review this change.', requires_user_input=True, input_label='Notes:',
+            placeholder='{{USER_INPUT}}', user_input=context['user_input'],
+            input_placement='top', target_references=context['target_references'],
+            reference_items=context['reference_items'], target_placement='top',
+            reference_placement='bottom', git_diff=context['git_diff_value'],
+            git_status=context['git_status_value'], git_status_placement='top'))
+        for fake in ('sample-target', 'sample-reference', 'sample user input',
+                     'sample.txt', 'new-file.txt'):
+            self.assertNotIn(fake, preview)
+
+    def test_preview_preserves_unresolved_tokens_without_inventing_content(self):
+        body = ('Target {{TARGET_ITEMS}}; reference {{REFERENCE_ITEMS}}; '
+                'input {{USER_INPUT}}; diff {{GIT_DIFF}}; status {{GIT_STATUS}}.')
+        _guidance, preview = prompt_assembly.sample_assembly(body, {
+            'targets': 'Yes', 'references': 'Yes', 'requires_user_input': 'Yes',
+            'git_diff': 'Yes', 'git_status': 'Yes',
+        })
+        self.assertEqual(preview, prompt_assembly.assemble_prompt(
+            body, requires_user_input=True, git_diff='', git_status='',
+            target_references='', reference_items=''))
+        for fake in ('sample', 'illustrative', 'For Markdown section',
+                     'read-only; do not modify'):
+            self.assertNotIn(fake, preview)
+        self.assertNotIn('{{USER_INPUT}}', preview)
+        for token in ('{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}',
+                      '{{GIT_DIFF}}', '{{GIT_STATUS}}'):
+            self.assertIn(token, preview)
+
+    def test_add_and_edit_prompt_previews_share_runtime_assembly(self):
+        root = Path(__file__).resolve().parents[1]
+        ui_source = root.joinpath('picker_ui.py').read_text()
+        assembly_source = root.joinpath('prompt_assembly.py').read_text()
+        self.assertEqual(ui_source.count('prompt_assembly.sample_assembly('), 2)
+        self.assertNotIn('guidance.set_text', ui_source)
+        self.assertIn('Runtime values are optional keys in ``context``', assembly_source)
+        self.assertIn('Markdown section', root.joinpath('README.md').read_text())
 
 
 class GitDiffCaptureTests(unittest.TestCase):
@@ -1324,9 +1321,10 @@ class PromptNameAndOrderUITests(unittest.TestCase):
                          'top')
 
         guidance, preview = prompt_assembly.sample_assembly(
-            'Review the selected project.', context)
+            'Review {{ISSUE_TEXT}}.', context)
         self.assertIn("Label: \"Issue Summary?\", Token: '{{ISSUE_TEXT}}'", guidance)
-        self.assertIn("## User Input — Issue Summary\n<sample user input text>", preview)
+        self.assertEqual(preview, 'Review .')
+        self.assertNotIn('sample', preview)
 
         extended = arguments + ['top', 'bottom', 'top']
         extended_context = picker.prompt_body_context(extended)
