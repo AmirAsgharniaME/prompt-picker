@@ -26,6 +26,11 @@ def project_context_title(project_root):
     return 'Prompt Picker — ' + label
 
 
+def item_source_enabled(has_targets, has_references):
+    """The shared source selector is active whenever either item role is enabled."""
+    return bool(has_targets or has_references)
+
+
 def menu_client(arguments):
     request = {'arguments': arguments, 'items': sys.stdin.read().splitlines(),
                'generation': os.environ['PICKER_GENERATION']}
@@ -101,7 +106,7 @@ def menu_stream_client():
 
 def append_prompt_edit_record_fields(values):
     """Decode a packed set of raw edit records from the Bash worker."""
-    if len(values) not in (19, 25, 27, 31, 33, 37):
+    if len(values) not in (19, 25, 27, 31, 33, 37, 38):
         return None
     try:
         row, kind, prompt_id, category, name = values[:5]
@@ -122,8 +127,9 @@ def append_prompt_edit_record_fields(values):
             'git_status': 'No', 'default_git_status': 'No',
             'git_status_placement': 'bottom',
             'default_git_status_placement': 'bottom',
+            'item_source': 'tree',
         }
-        if len(values) in (33, 37):
+        if len(values) in (33, 37, 38):
             (record['requires_user_input'], record['input_prompt_label'],
              record['input_placeholder'], record['default_requires_user_input'],
              record['default_input_prompt_label'], record['default_input_placeholder'],
@@ -131,10 +137,12 @@ def append_prompt_edit_record_fields(values):
              record['target_placement'], record['default_target_placement'],
              record['reference_placement'], record['default_reference_placement'],
              record['git_diff'], record['default_git_diff']) = values[19:33]
-            if len(values) == 37:
+            if len(values) >= 37:
                 (record['git_status'], record['default_git_status'],
                  record['git_status_placement'],
                  record['default_git_status_placement']) = values[33:37]
+            if len(values) == 38:
+                record['item_source'] = values[37]
         elif len(values) == 27:
             (record['requires_user_input'], record['input_prompt_label'],
              record['input_placeholder'], record['default_requires_user_input'],
@@ -193,7 +201,7 @@ def append_prompt_edit_record_fields(values):
 def decode_prompt_edit_records(records_text):
     """Decode packed edit rows, retaining support for the original row format."""
     version = records_text[:3]
-    if version not in ('v1:', 'v2:', 'v3:', 'v4:', 'v5:', 'v6:'):
+    if version not in ('v1:', 'v2:', 'v3:', 'v4:', 'v5:', 'v6:', 'v7:'):
         return [record for record in
                 (decode_prompt_edit_record(line) for line in records_text.splitlines())
                 if record]
@@ -205,7 +213,7 @@ def decode_prompt_edit_records(records_text):
     if fields and fields[-1] == '':
         fields.pop()
     width = {'v1:': 19, 'v2:': 25, 'v3:': 27, 'v4:': 31,
-             'v5:': 33, 'v6:': 37}[version]
+             'v5:': 33, 'v6:': 37, 'v7:': 38}[version]
     if not fields or len(fields) % width:
         return []
     records = []
@@ -452,7 +460,7 @@ def menu_row_value(items, row_index, by_index=False, multi=False):
 def decode_prompt_edit_record(record):
     """Decode one shell-provided prompt descriptor for the Edit dialog."""
     fields = record.split('\t')
-    if len(fields) not in (18, 19, 25, 27, 31, 33, 37):
+    if len(fields) not in (18, 19, 25, 27, 31, 33, 37, 38):
         return None
 
     def decoded(value):
@@ -477,8 +485,9 @@ def decode_prompt_edit_record(record):
             'git_status': 'No', 'default_git_status': 'No',
             'git_status_placement': 'bottom',
             'default_git_status_placement': 'bottom',
+            'item_source': 'tree',
         }
-        if len(fields) in (33, 37):
+        if len(fields) in (33, 37, 38):
             (decoded_record['requires_user_input'], decoded_record['input_prompt_label'],
              decoded_record['input_placeholder'], decoded_record['default_requires_user_input'],
              decoded_record['default_input_prompt_label'],
@@ -487,10 +496,12 @@ def decode_prompt_edit_record(record):
              decoded_record['default_target_placement'], decoded_record['reference_placement'],
              decoded_record['default_reference_placement'], decoded_record['git_diff'],
              decoded_record['default_git_diff']) = fields[19:33]
-            if len(fields) == 37:
+            if len(fields) >= 37:
                 (decoded_record['git_status'], decoded_record['default_git_status'],
                  decoded_record['git_status_placement'],
                  decoded_record['default_git_status_placement']) = fields[33:37]
+            if len(fields) == 38:
+                decoded_record['item_source'] = fields[37]
         elif len(fields) == 31:
             (decoded_record['requires_user_input'], decoded_record['input_prompt_label'],
              decoded_record['input_placeholder'], decoded_record['default_requires_user_input'],
@@ -539,6 +550,8 @@ def decode_prompt_edit_record(record):
                 decoded_record['default_git_status'] not in ('Yes', 'No', 'Companion', 'Both') or
                 decoded_record['git_status_placement'] not in ('top', 'bottom') or
                 decoded_record['default_git_status_placement'] not in ('top', 'bottom')):
+            return None
+        if decoded_record['item_source'] not in ('tree', 'markdown', 'git_changed'):
             return None
         decoded_record['source_placement'] = decoded_record['reference_placement']
         decoded_record['default_source_placement'] = decoded_record['default_reference_placement']
@@ -664,6 +677,7 @@ def prompt_creation_action_payload(fields):
     git_diff = fields[15] if len(fields) > 15 else 'No'
     git_status = fields[16] if len(fields) > 16 else 'No'
     git_status_placement = fields[17] if len(fields) > 17 else 'bottom'
+    item_source = fields[18] if len(fields) > 18 else 'tree'
     encoded = (base64.b64encode(category.encode()).decode('ascii'),
                base64.b64encode(name.encode()).decode('ascii'), targets, target_source,
                references, reference_source,
@@ -671,7 +685,7 @@ def prompt_creation_action_payload(fields):
                requires_input, base64.b64encode(input_label.encode()).decode('ascii'),
                base64.b64encode(input_placeholder.encode()).decode('ascii'),
                input_placement, target_placement, reference_placement, git_diff,
-               git_status, git_status_placement)
+               git_status, git_status_placement, item_source)
     return '\x1cCREATE_PROMPT\x1c' + '\t'.join(encoded)
 
 
@@ -1720,6 +1734,7 @@ def run_window(script):
                 'input_placement': 'top', 'target_placement': 'top',
                 'reference_placement': 'top', 'git_diff': 'No',
                 'git_status': 'No', 'git_status_placement': 'bottom',
+                'item_source': 'tree',
                 'default_category': category, 'default_name': '',
                 'default_targets': 'No', 'default_target_source': '-',
                 'default_references': 'No', 'default_reference_source': '-',
@@ -1730,6 +1745,7 @@ def run_window(script):
                 'default_target_placement': 'top', 'default_reference_placement': 'top',
                 'default_git_diff': 'No', 'default_git_status': 'No',
                 'default_git_status_placement': 'bottom',
+                'default_item_source': 'tree',
             }
             self.prompt_editor_dialog(record, create=True)
 
@@ -1852,7 +1868,33 @@ def run_window(script):
             preview_guidance.set_line_wrap(True)
             preview_guidance.set_selectable(True)
             preview_guidance.set_max_width_chars(150)
-            grid.attach(preview_guidance, 0, 5, 2, 1)
+            item_source_combo = Gtk.ComboBoxText()
+            item_source_values = ('tree', 'markdown', 'git_changed')
+            item_source_labels = ('Entire Project Tree', 'Markdown Files and Sections',
+                                  'Git Changed Files')
+            for label in item_source_labels:
+                item_source_combo.append_text(label)
+            saved_item_source = record.get('item_source', 'tree')
+            item_source_combo.set_active(
+                item_source_values.index(saved_item_source)
+                if saved_item_source in item_source_values else 0)
+            item_source_combo.set_sensitive(item_source_enabled(
+                targets_check.get_active(), references_check.get_active()))
+            item_source_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            item_source_row.pack_start(
+                Gtk.Label(label='Available Items From:', xalign=1), False, False, 0)
+            item_source_row.pack_start(item_source_combo, False, False, 0)
+            preview_status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            preview_guidance.set_hexpand(True)
+            preview_status_row.pack_start(preview_guidance, True, True, 0)
+            item_source_row.set_valign(Gtk.Align.START)
+            preview_status_row.pack_start(item_source_row, False, False, 0)
+            grid.attach(preview_status_row, 0, 5, 2, 1)
+            def refresh_item_source_sensitivity(*_args):
+                item_source_combo.set_sensitive(item_source_enabled(
+                    targets_check.get_active(), references_check.get_active()))
+            targets_check.connect('toggled', refresh_item_source_sensitivity)
+            references_check.connect('toggled', refresh_item_source_sensitivity)
 
             body_panes = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
             body_panes.set_wide_handle(True)
@@ -2027,6 +2069,7 @@ def run_window(script):
                            input_required, input_label_entry, input_placeholder_entry):
                 widget.connect('changed' if isinstance(widget, (Gtk.ComboBox, Gtk.Entry))
                                else 'toggled', refresh_edit_preview)
+            item_source_combo.connect('changed', refresh_edit_preview)
             for selector, _status, _token in placement_controls.values():
                 selector.connect('changed', refresh_edit_preview)
 
@@ -2096,6 +2139,8 @@ def run_window(script):
                     git_status_check.get_active(), also_git_status_check.get_active()))
                 fields.append(placement_options[git_status_placement.get_active()]
                               if git_status_placement.get_active() >= 0 else 'bottom')
+                fields.append(item_source_values[item_source_combo.get_active()]
+                              if item_source_combo.get_active() >= 0 else 'tree')
                 if create:
                     value = prompt_creation_action_payload([
                         category_value, name_value,
@@ -2117,6 +2162,8 @@ def run_window(script):
                             git_status_check.get_active(), also_git_status_check.get_active()),
                         placement_options[git_status_placement.get_active()]
                         if git_status_placement.get_active() >= 0 else 'bottom',
+                        item_source_values[item_source_combo.get_active()]
+                        if item_source_combo.get_active() >= 0 else 'tree',
                     ])
                     self.repeat_rewind = 1
                 else:

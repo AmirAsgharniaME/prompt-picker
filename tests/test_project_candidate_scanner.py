@@ -69,6 +69,63 @@ class DynamicProjectScannerTests(unittest.TestCase):
                          list(range(guide_file_index + 1,
                                     guide_file_index + 1 + len(guide_heading_indices))))
 
+    def test_source_eligibility_filters_tree_markdown_and_git_changed_items(self):
+        (self.root / "guide.markdown").write_text("# Heading\n", encoding="utf-8")
+        (self.root / "notes.txt").write_text("notes\n", encoding="utf-8")
+        unusual_name = "name with\tcontrol\nchars.txt"
+        (self.root / unusual_name).write_text("special path\n", encoding="utf-8")
+        items = self.items()
+        by_path_kind = {(item.prompt_reference["path"], item.prompt_reference["kind"]): item
+                        for item in items}
+        self.assertIn("tree", by_path_kind[("notes.txt", "file")].available_sources)
+        self.assertNotIn("markdown", by_path_kind[("notes.txt", "file")].available_sources)
+        self.assertIn("markdown", by_path_kind[("guide.markdown", "file")].available_sources)
+        self.assertIn("markdown", by_path_kind[("guide.markdown", "heading")].available_sources)
+        self.assertNotIn("git_changed", by_path_kind[("notes.txt", "file")].available_sources)
+        unusual = by_path_kind[(unusual_name, "file")]
+        self.assertNotIn("\n", unusual.display_label)
+        self.assertNotIn("\t", unusual.display_label)
+
+    def test_git_changed_source_handles_spaces_renames_and_deleted_paths(self):
+        def git(*args):
+            return subprocess.run(["git", "-C", str(self.root), *args], check=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+        git("init", "-q")
+        git("config", "user.email", "picker@example.test")
+        git("config", "user.name", "Picker Test")
+        (self.root / "staged old.md").write_text("# Original\n", encoding="utf-8")
+        (self.root / "modified file.txt").write_text("initial\n", encoding="utf-8")
+        (self.root / "deleted.txt").write_text("remove\n", encoding="utf-8")
+        git("add", "--all")
+        git("commit", "-qm", "initial")
+        (self.root / "modified file.txt").write_text("changed\n", encoding="utf-8")
+        git("mv", "staged old.md", "renamed file.md")
+        git("add", "modified file.txt")
+        (self.root / "untracked # file.txt").write_text("new\n", encoding="utf-8")
+        (self.root / "deleted.txt").unlink()
+
+        items = self.items()
+        changed_paths = {item.prompt_reference.get("path") for item in items
+                         if "git_changed" in item.available_sources}
+        self.assertIn("modified file.txt", changed_paths)
+        self.assertIn("renamed file.md", changed_paths)
+        self.assertIn("untracked # file.txt", changed_paths)
+        self.assertNotIn("deleted.txt", changed_paths)
+        self.assertNotIn("staged old.md", changed_paths)
+
+    def test_clean_git_tree_has_no_git_changed_candidates(self):
+        subprocess.run(["git", "-C", str(self.root), "init", "-q"], check=True)
+        (self.root / "clean.txt").write_text("clean\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.root), "config", "user.email",
+                        "picker@example.test"], check=True)
+        subprocess.run(["git", "-C", str(self.root), "config", "user.name",
+                        "Picker Test"], check=True)
+        subprocess.run(["git", "-C", str(self.root), "add", "clean.txt"], check=True)
+        subprocess.run(["git", "-C", str(self.root), "commit", "-qm", "initial"], check=True)
+        items = self.items()
+        self.assertFalse(any("git_changed" in item.available_sources for item in items))
+
     def test_gitignore_rules_and_metadata_directories_are_respected(self):
         (self.root / ".gitignore").write_text(
             "ignored/\n*.secret\n", encoding="utf-8")

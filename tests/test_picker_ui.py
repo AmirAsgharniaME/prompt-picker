@@ -147,7 +147,7 @@ class GitDiffUITests(unittest.TestCase):
         ])
 
         fields = payload.split('\x1cCREATE_PROMPT\x1c', 1)[1].split('\t')
-        self.assertEqual(fields[-3:], ['Yes', 'No', 'bottom'])
+        self.assertEqual(fields[-4:], ['Yes', 'No', 'bottom', 'tree'])
 
     def test_prompt_creation_payload_persists_git_status_and_placement(self):
         payload = picker.prompt_creation_action_payload([
@@ -157,7 +157,7 @@ class GitDiffUITests(unittest.TestCase):
         ])
 
         fields = payload.split('\x1cCREATE_PROMPT\x1c', 1)[1].split('\t')
-        self.assertEqual(fields[-3:], ['Yes', 'Yes', 'top'])
+        self.assertEqual(fields[-4:], ['Yes', 'Yes', 'top', 'tree'])
 
     def test_prompt_list_shows_name_regardless_of_git_diff_state(self):
         enabled = {'name': 'Git Review', 'git_diff': 'Yes'}
@@ -985,7 +985,7 @@ class CategoryActionUITests(unittest.TestCase):
         ])
         self.assertEqual(base64.b64decode(fields[10]).decode(), 'Task details:')
         self.assertEqual(base64.b64decode(fields[11]).decode(), '{{TASK}}')
-        self.assertEqual(fields[12:], ['top', 'bottom', 'top', 'No', 'No', 'bottom'])
+        self.assertEqual(fields[12:], ['top', 'bottom', 'top', 'No', 'No', 'bottom', 'tree'])
 
     def test_category_order_control_is_bounded_by_the_category_count(self):
         grid = Mock()
@@ -1070,6 +1070,29 @@ class PromptNameAndOrderUITests(unittest.TestCase):
         self.assertEqual(records[0]['position'], 2)
         self.assertEqual(records[0]['requires_user_input'], 'No')
         self.assertEqual(records[0]['input_placeholder'], '{{USER_INPUT}}')
+        self.assertEqual(records[0]['item_source'], 'tree')
+
+    def test_item_source_selector_is_enabled_for_either_item_role_only(self):
+        self.assertFalse(picker.item_source_enabled(False, False))
+        self.assertTrue(picker.item_source_enabled(True, False))
+        self.assertTrue(picker.item_source_enabled(False, True))
+        self.assertTrue(picker.item_source_enabled(True, True))
+
+    def test_v7_packed_edit_records_preserve_item_source(self):
+        fields = [
+            '4', 'custom', 'stable-id', 'Review', 'Prompt Name',
+            'Yes', '-', 'No', '-', 'Use changed files', 'No',
+            'Review', 'Prompt Name', 'Yes', '-', 'No', '-', 'Use changed files', '2',
+            'No', 'Enter your input:', '{{USER_INPUT}}', 'No',
+            'Enter your input:', '{{USER_INPUT}}', 'bottom', 'bottom', 'top', 'bottom',
+            'top', 'bottom', 'Yes', 'Yes', 'Yes', 'Yes', 'bottom', 'bottom', 'git_changed',
+        ]
+        payload = base64.b64encode(('\0'.join(fields) + '\0').encode()).decode()
+
+        records = picker.decode_prompt_edit_records('v7:' + payload)
+
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]['item_source'], 'git_changed')
 
     def test_v2_packed_prompt_edit_records_include_runtime_input_metadata(self):
         fields = [
@@ -1261,14 +1284,15 @@ class PromptDeleteFlowTests(unittest.TestCase):
                             input_placeholder='{{USER_INPUT}}',
                             input_placement='bottom', target_placement='bottom',
                             source_placement='bottom', git_diff='No',
-                            git_status='No', git_status_placement='bottom'):
+                            git_status='No', git_status_placement='bottom',
+                            item_source='tree'):
         fields = (
             'custom', prompt_id, self.encoded(category), self.encoded(name),
             'No', '-', 'No', '-', self.encoded(body), 'Save',
             order_mode, str(order_position), requires_user_input,
             self.encoded(input_prompt_label), self.encoded(input_placeholder),
             input_placement, target_placement, source_placement, git_diff,
-            git_status, git_status_placement,
+            git_status, git_status_placement, item_source,
         )
         return '\x1cEDIT\x1c' + '\t'.join(fields)
 
@@ -1422,7 +1446,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
                        input_placeholder='{{USER_INPUT}}',
                        input_placement='top', target_placement='top',
                        source_placement='top', git_diff='No',
-                       git_status='No', git_status_placement='bottom'):
+                       git_status='No', git_status_placement='bottom',
+                       item_source='tree'):
         state = {'created_category': False, 'created_prompt': False}
         encoded_body = base64.b64encode(body.encode()).decode()
         encoded_label = base64.b64encode(
@@ -1434,7 +1459,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             '-', references, '-', encoded_body,
             order_mode, str(position), requires_user_input, encoded_label,
             encoded_placeholder, input_placement, target_placement, source_placement,
-            git_diff, git_status, git_status_placement))
+            git_diff, git_status, git_status_placement, item_source))
 
         def choose(request_data, _index):
             title = self.menu_title(request_data)
@@ -1866,11 +1891,11 @@ class PromptDeleteFlowTests(unittest.TestCase):
             config.name, placement='New Category', category='Runtime Input',
             name='Task Prompt', body='Do {{USER_INPUT}}.', requires_user_input='Yes',
             input_prompt_label='', input_placeholder='', git_diff='Yes',
-            git_status='Yes', git_status_placement='top')
+            git_status='Yes', git_status_placement='top', item_source='markdown')
         self.assertEqual(process.stdout, '')
         database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
         fields = database.read_text().strip().split('\t')
-        self.assertEqual(len(fields), 17)
+        self.assertEqual(len(fields), 18)
         self.assertEqual(fields[8], 'Yes')
         self.assertEqual(base64.b64decode(fields[9]).decode(), 'Enter your input:')
         self.assertEqual(base64.b64decode(fields[10]).decode(), '{{USER_INPUT}}')
@@ -1878,6 +1903,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(fields[12:14], ['top', 'top'])
         self.assertEqual(fields[14], 'Yes')
         self.assertEqual(fields[15:17], ['Yes', 'top'])
+        self.assertEqual(fields[17], 'markdown')
         self.assertFalse(any(self.menu_title(item) == 'Requires custom text input at runtime? (Yes / No)'
                              for item in requests))
 
@@ -2222,7 +2248,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(menus[-1]['items'], ['1. Renamed Prompt', '2. Sibling Prompt'])
         updated = self.custom_record(
             'custom-1', 'Test Category', 'Renamed Prompt', 'updated body')
-        self.assertCountEqual(db.read_text().splitlines(), [updated, sibling])
+        self.assertCountEqual(db.read_text().splitlines(), [updated + '\ttree', sibling + '\ttree'])
 
     def test_custom_edit_persists_runtime_input_metadata(self):
         config = self.make_no_list_config()
@@ -2236,7 +2262,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             requires_user_input='Yes', input_prompt_label='Describe the task:',
             input_placeholder='{{TASK}}', input_placement='top',
             target_placement='top', source_placement='bottom', git_diff='Yes',
-            git_status='Yes', git_status_placement='top')
+            git_status='Yes', git_status_placement='top', item_source='git_changed')
 
         requests, _visible = self.run_prompt_order_flow(
             config.name, 'Runtime Input', payload)
@@ -2249,6 +2275,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(row[12:14], ['top', 'bottom'])
         self.assertEqual(row[14], 'Yes')
         self.assertEqual(row[15:17], ['Yes', 'top'])
+        self.assertEqual(row[17], 'git_changed')
         submenu = [item for item in requests
                    if self.menu_title(item) == 'Runtime Input:'][-1]
         records = picker.decode_prompt_edit_records(
@@ -2308,7 +2335,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         refreshed = [item for item in requests if self.menu_title(item) == 'Test Category:']
         self.assertEqual(len(refreshed), 2)
         self.assertEqual(refreshed[-1]['items'], ['1. Second Prompt'])
-        self.assertEqual(db.read_text(), second + '\n')
+        self.assertEqual(db.read_text(), second + '\ttree\n')
         self.assertNotIn('first body', db.read_text())
         self.assertEqual(process.stdout, '')
         self.assert_stale_prompt_cannot_run(config.name, 'run_saved_prompt "custom-1"',
@@ -2372,7 +2399,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                             if self.menu_title(item) == 'Test Category:']
         self.assertEqual(len(submenu_requests), 3)
         self.assertEqual(submenu_requests[-1]['items'], ['1. Second Prompt'])
-        self.assertEqual(db.read_text(), second + '\n')
+        self.assertEqual(db.read_text(), second + '\ttree\n')
         self.assertIn('prompt is missing or has duplicate saved records', process.stderr)
 
     def test_deleting_last_prompt_removes_empty_category_but_keeps_catalog_file(self):
@@ -2562,7 +2589,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(seeded.read_bytes(), self.script.with_name('default-prompts.tsv').read_bytes())
         rows = [line.split('\t') for line in seeded.read_text().splitlines()]
         self.assertEqual(len(rows), 36)
-        self.assertTrue(all(len(row) == 17 for row in rows))
+        self.assertTrue(all(len(row) == 18 for row in rows))
         self.assertEqual(len({row[0] for row in rows}), len(rows))
         self.assertEqual(len({base64.b64decode(row[1]).decode() for row in rows}), 11)
         self.assertFalse((seeded.parent / 'builtin-prompts.tsv').exists())
@@ -2586,7 +2613,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             result = subprocess.run(['bash', str(script), '--sync-default-prompts'],
                                     cwd=root, env=environment, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(seed.read_text(), live)
+            self.assertEqual(seed.read_text(), live.rstrip('\n') + '\ttree\n')
             self.assertIn('Exported', result.stdout)
 
     def assert_stale_prompt_cannot_run(self, config_home, invocation, error):

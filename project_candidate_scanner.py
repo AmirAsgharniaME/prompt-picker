@@ -36,6 +36,7 @@ class CandidateItem:
     locator: dict[str, Any]
     allowed_roles: tuple[str, ...]
     prompt_reference: dict[str, Any]
+    available_sources: tuple[str, ...] = ("tree",)
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,12 @@ def _stable_id(kind: str, identity: str) -> str:
     return f"project:{kind}:{digest}"
 
 
+def _safe_display_label(label: str) -> str:
+    """Keep control characters in filenames from splitting GTK menu rows."""
+    return "".join(f"\\x{ord(character):02x}" if ord(character) < 32 or ord(character) == 127
+                   else character for character in label)
+
+
 def _git_ignored_paths(root: Path) -> set[str] | None:
     """Get ignored paths from Git in one call, with ignored directories collapsed."""
     try:
@@ -108,6 +115,35 @@ def _git_ignored_paths(root: Path) -> set[str] | None:
         return None
     return {value.rstrip("/") for value in result.stdout.decode(
         "utf-8", errors="surrogateescape").split("\0") if value}
+
+
+def _git_changed_paths(root: Path) -> set[str] | None:
+    """Return readable changed paths from porcelain output, preserving odd names."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain=v1", "-z"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=3,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode:
+        return None
+    fields = result.stdout.decode("utf-8", errors="surrogateescape").split("\0")
+    changed: set[str] = set()
+    index = 0
+    while index < len(fields) and fields[index]:
+        entry = fields[index]
+        index += 1
+        if len(entry) < 4:
+            continue
+        status, path = entry[:2], entry[3:]
+        # In -z output the destination path is the status record's path. Rename
+        # and copy records have one additional NUL field containing the origin.
+        if "R" in status or "C" in status:
+            index += 1
+        if "D" not in status and path:
+            changed.add(path.replace(os.sep, "/"))
+    return changed
 
 
 def _read_ignore_rules(directory: Path, relative_dir: str) -> list[tuple[str, str, bool, bool]]:
@@ -201,6 +237,7 @@ def scan_project_candidates(selected_root: str | os.PathLike[str]) -> ProjectSca
         return ProjectScan((), (f"Selected project root is not a directory: {root}.",))
 
     ignored = _git_ignored_paths(root)
+    changed_paths = _git_changed_paths(root)
     candidates: list[CandidateItem] = []
     discovery_id = "project.dynamic"
 
@@ -209,16 +246,22 @@ def scan_project_candidates(selected_root: str | os.PathLike[str]) -> ProjectSca
         stable_part = locator.get("anchor", "") if kind == "heading" else relative
         identity = f"{kind}\0{relative}\0{stable_part}"
         item_id = _stable_id(kind, identity)
+        available_sources = ["tree"]
+        if kind in ("file", "heading") and relative.casefold().endswith((".md", ".markdown")):
+            available_sources.append("markdown")
+        if kind == "file" and changed_paths is not None and relative in changed_paths:
+            available_sources.append("git_changed")
         candidates.append(CandidateItem(
-            id=item_id, source_id=discovery_id, display_label=label,
+            id=item_id, source_id=discovery_id, display_label=_safe_display_label(label),
             origin_path=relative, line=line, locator=locator,
             allowed_roles=SUPPORTED_ROLES,
             prompt_reference={
                 "kind": kind,
                 **locator,
-                **({"is_markdown": relative.casefold().endswith(".md")}
+                **({"is_markdown": relative.casefold().endswith((".md", ".markdown"))}
                    if kind == "file" else {}),
             },
+            available_sources=tuple(available_sources),
         ))
         return item_id
 
@@ -261,7 +304,7 @@ def scan_project_candidates(selected_root: str | os.PathLike[str]) -> ProjectSca
 
             add_item("file", normalized, f"📄 {normalized}",
                      {"kind": "file", "path": normalized})
-            if entry.name.casefold().endswith(".md") and resolved.is_file():
+            if entry.name.casefold().endswith((".md", ".markdown")) and resolved.is_file():
                 for line, level, heading, anchor in _markdown_headings(
                         resolved, normalized, diagnostics):
                     add_item("heading", normalized,
