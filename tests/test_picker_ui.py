@@ -416,24 +416,22 @@ class PromptAssemblyTests(unittest.TestCase):
             git_diff_placement='top')
         self.assertLess(result.index('## Git Diff'), result.index('Review this patch.'))
 
-    def test_git_diff_editor_preview_shows_inline_and_bottom_default_guidance(self):
+    def test_git_diff_editor_preview_shows_raw_fallback_and_inline_value(self):
         guidance, appended = prompt_assembly.sample_assembly(
             'Review the change.', {'git_diff': 'Yes',
                                    'git_diff_value': 'diff --git a/file b/file\n+change'})
-        self.assertIn('Bottom (Append)', guidance)
+        self.assertEqual(guidance, '')
         self.assertIn('## Git Diff', appended)
 
         guidance, inline = prompt_assembly.sample_assembly(
-            'Review {{GIT_DIFF}}', {'git_diff': 'Yes',
-                                    'git_diff_value': 'diff --git a/file b/file\n+change'})
-        self.assertIn('Explicitly placed in body', guidance)
-        self.assertEqual(inline.count('## Git Diff'), 1)
+            'Review {{GIT_DIFF}}', {'git_diff': 'Yes'})
+        self.assertEqual(guidance, '')
+        self.assertEqual(inline, 'Review {{GIT_DIFF}}')
 
         top_guidance, top_preview = prompt_assembly.sample_assembly(
-            'Review the change.', {'git_diff': 'Yes', 'git_diff_placement': 'top',
-                                  'git_diff_value': 'diff --git a/file b/file\n+change'})
-        self.assertIn('Top (Prepend)', top_guidance)
-        self.assertLess(top_preview.index('## Git Diff'), top_preview.index('Review the change.'))
+            'Review the change.', {'git_diff': 'Yes', 'git_diff_placement': 'top'})
+        self.assertEqual(top_guidance, '')
+        self.assertEqual(top_preview, '{{GIT_DIFF}}\n\nReview the change.')
 
     @staticmethod
     def assemble_git_body(body, **contexts):
@@ -655,16 +653,35 @@ class PromptAssemblyTests(unittest.TestCase):
             'targets': 'Yes', 'references': 'Yes', 'requires_user_input': 'Yes',
             'git_diff': 'Yes', 'git_status': 'Yes',
         })
-        self.assertEqual(preview, prompt_assembly.assemble_prompt(
-            body, requires_user_input=True, git_diff='', git_status='',
-            target_references='', reference_items=''))
+        self.assertEqual(preview, body)
         for fake in ('sample', 'illustrative', 'For Markdown section',
                      'read-only; do not modify'):
             self.assertNotIn(fake, preview)
-        self.assertNotIn('{{USER_INPUT}}', preview)
-        for token in ('{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}',
+        for token in ('{{USER_INPUT}}', '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}',
                       '{{GIT_DIFF}}', '{{GIT_STATUS}}'):
             self.assertIn(token, preview)
+
+    def test_target_fallback_placement_and_explicit_token_are_symmetric(self):
+        top = prompt_assembly.sample_assembly('remove: ', {
+            'targets': 'Yes', 'target_placement': 'top'})[1]
+        bottom = prompt_assembly.sample_assembly('remove: ', {
+            'targets': 'Yes', 'target_placement': 'bottom'})[1]
+        inline = prompt_assembly.sample_assembly('remove: {{TARGET_ITEMS}}', {
+            'targets': 'Yes', 'target_placement': 'top'})[1]
+        self.assertEqual(top, '{{TARGET_ITEMS}}\n\nremove: ')
+        self.assertEqual(bottom, 'remove: \n\n{{TARGET_ITEMS}}')
+        self.assertEqual(inline, 'remove: {{TARGET_ITEMS}}')
+
+    def test_preview_never_includes_explanatory_guide_text(self):
+        _metadata, preview = prompt_assembly.sample_assembly('Review.', {
+            'targets': 'Yes', 'references': 'Yes', 'requires_user_input': 'Yes',
+            'input_placeholder': '{{NOTES}}', 'git_diff': 'Yes', 'git_status': 'Yes'})
+        for phrase in ('fallback applies', 'Place ', 'automatically', 'read-only reference context',
+                       'internal replacement marker', 'Top (Prepend)', 'Bottom (Append)'):
+            self.assertNotIn(phrase, preview)
+        self.assertEqual(preview, '\n\n'.join((
+            '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}', '{{NOTES}}', 'Review.',
+            '{{GIT_STATUS}}', '{{GIT_DIFF}}')))
 
     def test_add_and_edit_prompt_previews_share_runtime_assembly(self):
         root = Path(__file__).resolve().parents[1]
@@ -672,7 +689,7 @@ class PromptAssemblyTests(unittest.TestCase):
         assembly_source = root.joinpath('prompt_assembly.py').read_text()
         self.assertEqual(ui_source.count('prompt_assembly.sample_assembly('), 2)
         self.assertNotIn('guidance.set_text', ui_source)
-        self.assertIn('Runtime values are optional keys in ``context``', assembly_source)
+        self.assertNotIn('developer-facing metadata', assembly_source)
         self.assertIn('Markdown section', root.joinpath('README.md').read_text())
 
 
@@ -1346,8 +1363,8 @@ class PromptNameAndOrderUITests(unittest.TestCase):
 
         guidance, preview = prompt_assembly.sample_assembly(
             'Review {{ISSUE_TEXT}}.', context)
-        self.assertIn("Label: \"Issue Summary?\", Token: '{{ISSUE_TEXT}}'", guidance)
-        self.assertEqual(preview, 'Review .')
+        self.assertEqual(guidance, '')
+        self.assertEqual(preview, 'Review {{ISSUE_TEXT}}.')
         self.assertNotIn('sample', preview)
 
         extended = arguments + ['top', 'bottom', 'top']
