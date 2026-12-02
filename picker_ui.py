@@ -780,6 +780,11 @@ def delete_prompt_action_payload(record, response, affirmative_response):
     return '\x1cDELETE\x1c' + record['kind'] + '\t' + record['id']
 
 
+def sync_confirmation_accepted(response, affirmative_response):
+    """Return whether the export dialog received its explicit Sync response."""
+    return response == affirmative_response
+
+
 def run_window(script):
     import gi
     gi.require_version('Gtk', '3.0')
@@ -790,6 +795,7 @@ def run_window(script):
         def __init__(self):
             project_root = os.environ.get('PICKER_PROJECT_ROOT', '')
             super().__init__(title=project_context_title(project_root))
+            self.script = script
             self.set_default_size(760, 500)
             self.set_position(Gtk.WindowPosition.CENTER)
             self.set_type_hint(Gdk.WindowTypeHint.NORMAL)
@@ -893,6 +899,10 @@ def run_window(script):
             self.main_pane.pack2(self.selection_panel, False, False)
             self.main_pane.set_position(560)
             box.pack_start(self.main_pane, True, True, 0)
+            action_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.sync_status = Gtk.Label(xalign=0)
+            self.sync_status.set_line_wrap(True)
+            action_bar.pack_start(self.sync_status, True, True, 0)
             buttons = Gtk.ButtonBox()
             buttons.set_layout(Gtk.ButtonBoxStyle.END)
             self.back_button = Gtk.Button(label='Back')
@@ -907,17 +917,50 @@ def run_window(script):
             self.done_button.set_can_focus(True)
             self.done_button.set_can_default(True)
             self.done_button.connect('clicked', lambda *_: self.accept())
+            self.sync_button = Gtk.Button(label='Sync to Repo')
+            self.sync_button.connect('clicked', self.sync_to_repo)
             self.done_action.pack_start(self.done_button, False, False, 0)
             for button in (self.back_button, self.forward_button,
-                           cancel, self.toggle_button):
+                           self.sync_button, cancel, self.toggle_button):
                 buttons.add(button)
-            box.pack_start(buttons, False, False, 0)
+            action_bar.pack_end(buttons, False, False, 0)
+            box.pack_start(action_bar, False, False, 0)
             threading.Thread(target=self.serve, daemon=True).start()
             self.show_all()
             self.selection_panel.hide()
             self.done_button.hide()
             self.entry.grab_focus()
             self.start_worker(0)
+
+        def sync_to_repo(self, *_args):
+            dialog = Gtk.MessageDialog(
+                transient_for=self, modal=True,
+                message_type=Gtk.MessageType.QUESTION,
+                buttons=Gtk.ButtonsType.NONE,
+                text='Sync entire catalog (all categories) to repository default-prompts.tsv?')
+            dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
+            dialog.add_button('Sync', Gtk.ResponseType.YES)
+            dialog.set_default_response(Gtk.ResponseType.CANCEL)
+            response = dialog.run()
+            dialog.destroy()
+            if not sync_confirmation_accepted(response, Gtk.ResponseType.YES):
+                self.entry.grab_focus()
+                return
+            self.sync_button.set_sensitive(False)
+            try:
+                result = subprocess.run(
+                    ['bash', self.script, '--sync-default-prompts'],
+                    capture_output=True, text=True, check=False)
+                if result.returncode == 0:
+                    self.sync_status.set_text('Successfully synced prompts to default-prompts.tsv')
+                else:
+                    message = result.stderr.strip() or 'Could not sync prompts to default-prompts.tsv.'
+                    self.sync_status.set_text(message)
+            except OSError as error:
+                self.sync_status.set_text(f'Could not sync prompts: {error}')
+            finally:
+                self.sync_button.set_sensitive(True)
+                self.entry.grab_focus()
 
         def start_worker(self, target):
             self.stop_worker()

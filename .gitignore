@@ -26,6 +26,8 @@ dist/
 *.log
 *.tmp
 *~
+*.bak
+*.bak.*
 .DS_Store
 
 # Local editor and IDE state

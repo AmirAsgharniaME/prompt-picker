@@ -80,6 +80,31 @@ class PromptTokenInsertionTests(unittest.TestCase):
                 self.assertEqual(body.cursor, len('before ' + token))
                 self.assertEqual(preview.text, 'preview remains separate')
 
+
+class RepositorySyncUiTests(unittest.TestCase):
+    def test_sync_button_is_in_main_action_bar_and_starts_sensitive(self):
+        source = path.read_text()
+        self.assertIn("Gtk.Button(label='Sync to Repo')", source)
+        self.assertIn('self.sync_button.connect(\'clicked\', self.sync_to_repo)', source)
+        self.assertIn('self.sync_button, cancel, self.toggle_button', source)
+        # GTK buttons are sensitive by default; the handler only disables it
+        # while the export subprocess is running and restores it afterward.
+        self.assertIn('self.sync_button.set_sensitive(False)', source)
+        self.assertIn('self.sync_button.set_sensitive(True)', source)
+
+    def test_sync_confirmation_accepts_only_confirm_response(self):
+        self.assertTrue(picker.sync_confirmation_accepted('sync', 'sync'))
+        self.assertFalse(picker.sync_confirmation_accepted('cancel', 'sync'))
+        self.assertFalse(picker.sync_confirmation_accepted('delete', 'sync'))
+
+    def test_sync_confirmation_text_and_cancel_default_are_wired(self):
+        source = path.read_text()
+        self.assertIn(
+            'Sync entire catalog (all categories) to repository default-prompts.tsv?', source)
+        self.assertIn("dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)", source)
+        self.assertIn("dialog.add_button('Sync', Gtk.ResponseType.YES)", source)
+        self.assertIn('dialog.set_default_response(Gtk.ResponseType.CANCEL)', source)
+
     def test_user_input_button_uses_the_configured_placeholder(self):
         self.assertEqual(picker.prompt_token_value('{{USER_INPUT}}', '{{DETAILS}}'),
                          '{{DETAILS}}')
@@ -2802,14 +2827,42 @@ class PromptDeleteFlowTests(unittest.TestCase):
             store = config_home / 'prompt-picker'
             store.mkdir(parents=True)
             live = self.custom_record('exported-id', 'Export', 'Exported Prompt', 'live body') + '\n'
-            (store / 'custom-prompts.tsv').write_text(live)
+            live_path = store / 'custom-prompts.tsv'
+            live_path.write_text(live)
+            seed.write_bytes(b'prior repository seed\n')
             environment = os.environ.copy()
             environment['XDG_CONFIG_HOME'] = str(config_home)
             result = subprocess.run(['bash', str(script), '--sync-default-prompts'],
                                     cwd=root, env=environment, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(seed.read_text(), live.rstrip('\n') + '\ttree\tbottom\n')
+            self.assertEqual(seed.read_bytes(), live_path.read_bytes())
+            self.assertEqual(list(root.glob('default-prompts.tsv.bak.*')), [])
             self.assertIn('Exported', result.stdout)
+
+    def test_sync_cli_rejects_invalid_catalog_without_changing_seed(self):
+        with tempfile.TemporaryDirectory(prefix='picker-catalog-invalid-export-') as directory:
+            root = Path(directory) / 'tool'
+            root.mkdir(parents=True)
+            script = root / 'prompt_picker.sh'
+            shutil.copyfile(self.script, script)
+            seed = root / 'default-prompts.tsv'
+            seed.write_bytes(b'prior repository seed\n')
+            config_home = Path(directory) / 'config'
+            store = config_home / 'prompt-picker'
+            store.mkdir(parents=True)
+            (store / 'custom-prompts.tsv').write_text('invalid\trow\n')
+            environment = os.environ.copy()
+            environment['XDG_CONFIG_HOME'] = str(config_home)
+            result = subprocess.run(['bash', str(script), '--sync-default-prompts'],
+                                    cwd=root, env=environment, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(seed.read_bytes(), b'prior repository seed\n')
+            self.assertEqual(list(root.glob('default-prompts.tsv.bak.*')), [])
+
+    def test_backup_patterns_are_ignored(self):
+        ignore_rules = (path.parent / '.gitignore').read_text().splitlines()
+        self.assertIn('*.bak', ignore_rules)
+        self.assertIn('*.bak.*', ignore_rules)
 
     def assert_stale_prompt_cannot_run(self, config_home, invocation, error):
         marker = '\nshow_prompts_menu || exit 1\n'

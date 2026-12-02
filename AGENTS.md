@@ -30,7 +30,7 @@ There is no build system in this repository; the C++/CFD build and architecture 
 bash prompt_picker.sh
 ```
 
-For direct execution, use `chmod +x prompt_picker.sh` once, then `./prompt_picker.sh`. The picker needs Bash 4+, Python 3 with PyGObject and GTK 3, and an X11 session for full active-window and clipboard behavior. `xclip` or `xsel` provides clipboard support; `xdotool` enables active-window capture and paste. The live prompt catalog and category order are stored in `${XDG_CONFIG_HOME:-$HOME/.config}/prompt-picker/`; set `XDG_CONFIG_HOME` to choose another configuration directory. The checked-in seed can be refreshed with `bash prompt_picker.sh --sync-default-prompts`. To check Bash syntax after editing, run `bash -n prompt_picker.sh`.
+For direct execution, use `chmod +x prompt_picker.sh` once, then `./prompt_picker.sh`. The picker needs Bash 4+, Python 3 with PyGObject and GTK 3, and an X11 session for full active-window and clipboard behavior. `xclip` or `xsel` provides clipboard support; `xdotool` enables active-window capture and paste. The live prompt catalog and category order are stored in `${XDG_CONFIG_HOME:-$HOME/.config}/prompt-picker/`; set `XDG_CONFIG_HOME` to choose another configuration directory. The main window's **Sync to Repo** action and `bash prompt_picker.sh --sync-default-prompts` both validate and directly overwrite the checked-in seed with the live catalog. To check Bash syntax after editing, run `bash -n prompt_picker.sh`.
 
 Run the focused Python suite with `python3 -m unittest discover -s tests`. The GUI tests are opt-in and require an X11 session, `xdotool`, and `PICKER_GUI_TESTS=1`; run them with `PICKER_GUI_TESTS=1 python3 -m unittest discover -s tests`. When changing interactive behavior, exercise the relevant GTK flow in a Linux X11 session with the required tools installed.
 
@@ -56,7 +56,7 @@ Use a short imperative commit summary (for example, `Improve clipboard fallback`
 
 ## Unified Prompt Catalog
 
-`default-prompts.tsv` is the complete repository seed. On startup, if the user-local `custom-prompts.tsv` does not exist, `prompt_picker.sh` copies the seed there. Once present, the user catalog is the only prompt source: Add, Edit, Delete, and prompt reordering modify it directly. The prompt row order in this TSV is the order within categories. `bash prompt_picker.sh --sync-default-prompts` exports the live catalog back to the repository seed for intentional updates committed to Git. Category names and the ordering of empty categories remain in user-local `category-order.tsv`.
+`default-prompts.tsv` is the complete repository seed. On startup, if the user-local `custom-prompts.tsv` does not exist, `prompt_picker.sh` copies the seed there. Once present, the user catalog is the only prompt source: Add, Edit, Delete, and prompt reordering modify it directly. The prompt row order in this TSV is the order within categories. The **Sync to Repo** window action and `bash prompt_picker.sh --sync-default-prompts` validate UTF-8 and catalog row widths, then directly overwrite the seed with the exact live TSV bytes. Category names and the ordering of empty categories remain in user-local `category-order.tsv`.
 
 The catalog stores stable IDs, category, name, Target and Reference capability flags, User Input metadata, Git Diff and Git Status flags and placements, body, one shared `item_source` value, and Git Diff fallback placement. Preserve column ordering and base64 encoding for text fields; append `item_source` with values `tree`, `markdown`, `git_changed`, or `git_branches`, then append `git_diff_placement` with values `top` or `bottom`. The legacy `target_source`, `reference_source`, and `source_placement` column names remain for compatibility. Older rows without `item_source` default to `tree`; rows without `git_diff_placement` default to `bottom`; older rows without other optional fields retain their documented defaults. Prompt writes use a temporary file and atomic rename. An existing empty catalog is valid and must not cause the repository seed to be copied over it.
 
@@ -68,7 +68,7 @@ The **Prompts** category list displays each category's current one-based positio
 
 The inline **[Delete]** control confirms against the clicked row's stable ID and current prompt name. Confirming permanently removes exactly that row from `custom-prompts.tsv`, rebuilds the menu, and drops the category if it became empty. Cancel leaves storage unchanged.
 
-Prompt and category data live under `${XDG_CONFIG_HOME:-$HOME/.config}/prompt-picker/`; the repository seed lives at `default-prompts.tsv`. The `--sync-default-prompts` CLI option exports the live catalog to that seed without opening GTK.
+Prompt and category data live under `${XDG_CONFIG_HOME:-$HOME/.config}/prompt-picker/`; the repository seed lives at `default-prompts.tsv`. The `--sync-default-prompts` CLI option exports the live catalog to that seed without opening GTK, using the same validation and byte-preserving overwrite as the window action.
 
 ## Keeping This Guide Current
 

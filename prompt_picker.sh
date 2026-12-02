@@ -11,21 +11,26 @@ sync_default_prompts() {
     local source="${XDG_CONFIG_HOME:-$HOME/.config}/prompt-picker/custom-prompts.tsv"
     local destination="$SCRIPT_DIR/default-prompts.tsv" temporary
     [[ -f "$source" ]] || { printf 'Prompt catalog does not exist: %s\n' "$source" >&2; return 1; }
-    temporary=$(mktemp "$SCRIPT_DIR/.default-prompts.XXXXXXXXXXXX") || return 1
-    if ! cp -- "$source" "$temporary" || ! python3 - "$temporary" <<'PY'
+    if ! python3 - "$source" <<'PY'
 from pathlib import Path
 import sys
 
-path = Path(sys.argv[1])
-rows = path.read_text(encoding='utf-8').splitlines()
-rows = [row + '\ttree\tbottom' if row and len(row.split('\t')) == 17 else
-        row + '\tbottom' if row and len(row.split('\t')) == 18 else row
-        for row in rows]
-path.write_text('\n'.join(rows) + ('\n' if rows else ''), encoding='utf-8')
+try:
+    text = Path(sys.argv[1]).read_text(encoding='utf-8')
+except (OSError, UnicodeError) as error:
+    print(f'Could not read prompt catalog as UTF-8: {error}', file=sys.stderr)
+    raise SystemExit(1)
+for number, row in enumerate(text.splitlines(), 1):
+    if row and len(row.split('\t')) not in (17, 18, 19):
+        print(f'Invalid prompt catalog row {number}: expected 17, 18, or 19 fields.', file=sys.stderr)
+        raise SystemExit(1)
 PY
     then
+        return 1
+    fi
+    temporary=$(mktemp "$SCRIPT_DIR/.default-prompts.XXXXXXXXXXXX") || return 1
+    if ! cp -- "$source" "$temporary"; then
         rm -f -- "$temporary"
-        printf 'Could not migrate the prompt catalog for export.\n' >&2
         return 1
     fi
     if ! chmod 644 -- "$temporary" || ! mv -f -- "$temporary" "$destination"; then
