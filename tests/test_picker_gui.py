@@ -266,13 +266,14 @@ class PickerGuiTests(unittest.TestCase):
         self.assertIn('Apply First line\nSecond line.',
                       self.clipboard_log.read_text(encoding='utf-8'))
 
-    def test_git_diff_companion_git_status_toggle_in_edit_prompt_is_saved_once(self):
+    def test_legacy_companion_git_status_survives_editing(self):
         store = self.root / 'config' / 'prompt-picker'
         store.mkdir(parents=True, exist_ok=True)
         database = store / 'custom-prompts.tsv'
         record = self.custom_prompt_record(
             'gui-git-diff', 'GUI Git Diff', 'Git Diff Prompt',
-            'Review the project changes.')
+            'Review the project changes.') + '\tNo\t-\t' + base64.b64encode(
+                b'{{USER_INPUT}}').decode() + '\tbottom\tbottom\tbottom\tYes\tCompanion\tbottom'
         database.write_text(record + '\n', encoding='utf-8')
 
         self.restart_picker()
@@ -282,12 +283,6 @@ class PickerGuiTests(unittest.TestCase):
         self.type_text('Git Diff Prompt')
         self.click_prompt_action('Edit')
         dialog = self.wait_dialog('Edit Prompt: Git Diff Prompt')
-        self.xdo('mousemove', '--window', dialog, '22', '115')
-        self.xdo('click', '1')
-        self.xdo('mousemove', '--window', dialog, '300', '115')
-        self.xdo('click', '1')
-        self.xdo('mousemove', '--window', dialog, '420', '650')
-        self.xdo('click', '1')
         self.keys('ctrl+Return')
         self.wait_menu('MENU 1 GUI Git Diff:', 2)
 
@@ -543,8 +538,9 @@ class PickerGuiTests(unittest.TestCase):
         self.xdo('mousemove', '--window', dialog, '420', '650')
         self.xdo('click', '1')
         self.type_text('Review selected category.')
-        self.keys('ctrl+Return')
-        self.wait_menu('MENU 0 Prompts:', 2)
+        self.xdo('mousemove', '--window', dialog, '1125', '870')
+        self.xdo('click', '1')
+        self.wait_menu('MENU 0 Prompts:', 3)
 
         records = [row.split('\t') for row in database.read_text().splitlines()]
         created = next(row for row in records
@@ -561,7 +557,7 @@ class PickerGuiTests(unittest.TestCase):
                           if base64.b64decode(row[0]).decode() == 'GUI Create Category']
         self.assertEqual(category_order, ['gui-create-seed', created[0]])
 
-    def test_add_prompt_with_git_diff_companion_saves_and_runs_after_reopening_category(self):
+    def test_add_prompt_with_git_diff_and_status_saves_and_runs_after_reopening_category(self):
         project = self.root / 'alpha'
         subprocess.run(['git', 'init', '-q'], cwd=project, check=True)
         subprocess.run(['git', 'config', 'user.email', 'picker-tests@example.invalid'],
@@ -592,7 +588,7 @@ class PickerGuiTests(unittest.TestCase):
         fields = database.read_text().strip().split('\t')
         self.assertEqual(fields[3:7], ['No', '-', 'No', '-'])
         self.assertEqual(fields[14], 'Yes')
-        self.assertEqual(fields[15:17], ['Companion', 'bottom'])
+        self.assertEqual(fields[15:17], ['Yes', 'bottom'])
         self.assertEqual(base64.b64decode(fields[7]).decode(), 'Review the working tree.')
         self.type_text('1. Git')
         self.keys('Return')
