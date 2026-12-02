@@ -105,6 +105,56 @@ class RepositorySyncUiTests(unittest.TestCase):
         self.assertIn("dialog.add_button('Sync', Gtk.ResponseType.YES)", source)
         self.assertIn('dialog.set_default_response(Gtk.ResponseType.CANCEL)', source)
 
+    def create_sync_files(self, directory, seed_bytes, live_bytes):
+        root = Path(directory) / 'repo'
+        root.mkdir()
+        script = root / 'prompt_picker.sh'
+        script.write_text('')
+        seed = root / 'default-prompts.tsv'
+        seed.write_bytes(seed_bytes)
+        config_home = Path(directory) / 'config'
+        catalog = config_home / 'prompt-picker' / 'custom-prompts.tsv'
+        catalog.parent.mkdir(parents=True)
+        catalog.write_bytes(live_bytes)
+        return script, seed, catalog, {'XDG_CONFIG_HOME': str(config_home)}
+
+    def test_different_catalog_confirms_exports_and_reports_success(self):
+        with tempfile.TemporaryDirectory(prefix='picker-sync-different-') as directory:
+            script, _seed, _catalog, environment = self.create_sync_files(
+                directory, b'repository catalog', b'live catalog')
+            confirm = Mock(return_value=True)
+            export = Mock(return_value=(True, 'Successfully synced prompts to default-prompts.tsv'))
+            notify = Mock()
+
+            result = picker.run_sync_to_repo_action(
+                script, confirm, export, notify, environment)
+
+            self.assertEqual(result, 'synced')
+            confirm.assert_called_once_with()
+            export.assert_called_once_with()
+            notify.assert_called_once_with(
+                'Successfully synced prompts to default-prompts.tsv')
+
+    def test_identical_catalog_skips_confirmation_and_export(self):
+        identical = b'catalog bytes\tremain exact\n'
+        with tempfile.TemporaryDirectory(prefix='picker-sync-identical-') as directory:
+            script, seed, catalog, environment = self.create_sync_files(
+                directory, identical, identical)
+            before = seed.stat().st_mtime_ns
+            confirm = Mock(return_value=True)
+            export = Mock(return_value=(True, 'unexpected export'))
+            notify = Mock()
+
+            result = picker.run_sync_to_repo_action(
+                script, confirm, export, notify, environment)
+
+            self.assertEqual(result, 'already_in_sync')
+            confirm.assert_not_called()
+            export.assert_not_called()
+            notify.assert_called_once_with('Already in sync with default-prompts.tsv')
+            self.assertEqual(seed.read_bytes(), catalog.read_bytes())
+            self.assertEqual(seed.stat().st_mtime_ns, before)
+
     def test_user_input_button_uses_the_configured_placeholder(self):
         self.assertEqual(picker.prompt_token_value('{{USER_INPUT}}', '{{DETAILS}}'),
                          '{{DETAILS}}')

@@ -785,6 +785,34 @@ def sync_confirmation_accepted(response, affirmative_response):
     return response == affirmative_response
 
 
+def catalog_files_are_identical(script, environment=None):
+    """Compare the live catalog and repository seed byte-for-byte."""
+    environment = os.environ if environment is None else environment
+    config_home = environment.get('XDG_CONFIG_HOME') or os.path.join(
+        environment.get('HOME', os.path.expanduser('~')), '.config')
+    live_catalog = os.path.join(config_home, 'prompt-picker', 'custom-prompts.tsv')
+    repository_seed = os.path.join(os.path.dirname(os.path.abspath(script)),
+                                   'default-prompts.tsv')
+    try:
+        with open(live_catalog, 'rb') as live_file, open(repository_seed, 'rb') as seed_file:
+            return live_file.read() == seed_file.read()
+    except OSError:
+        return False
+
+
+def run_sync_to_repo_action(script, confirm_sync, export_catalog, notify,
+                            environment=None):
+    """Skip redundant syncs, otherwise confirm, export, and report the result."""
+    if catalog_files_are_identical(script, environment):
+        notify('Already in sync with default-prompts.tsv')
+        return 'already_in_sync'
+    if not confirm_sync():
+        return 'cancelled'
+    succeeded, message = export_catalog()
+    notify(message)
+    return 'synced' if succeeded else 'failed'
+
+
 def run_window(script):
     import gi
     gi.require_version('Gtk', '3.0')
@@ -933,34 +961,38 @@ def run_window(script):
             self.start_worker(0)
 
         def sync_to_repo(self, *_args):
-            dialog = Gtk.MessageDialog(
-                transient_for=self, modal=True,
-                message_type=Gtk.MessageType.QUESTION,
-                buttons=Gtk.ButtonsType.NONE,
-                text='Sync entire catalog (all categories) to repository default-prompts.tsv?')
-            dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
-            dialog.add_button('Sync', Gtk.ResponseType.YES)
-            dialog.set_default_response(Gtk.ResponseType.CANCEL)
-            response = dialog.run()
-            dialog.destroy()
-            if not sync_confirmation_accepted(response, Gtk.ResponseType.YES):
-                self.entry.grab_focus()
-                return
-            self.sync_button.set_sensitive(False)
-            try:
-                result = subprocess.run(
-                    ['bash', self.script, '--sync-default-prompts'],
-                    capture_output=True, text=True, check=False)
-                if result.returncode == 0:
-                    self.sync_status.set_text('Successfully synced prompts to default-prompts.tsv')
-                else:
+            def confirm_sync():
+                dialog = Gtk.MessageDialog(
+                    transient_for=self, modal=True,
+                    message_type=Gtk.MessageType.QUESTION,
+                    buttons=Gtk.ButtonsType.NONE,
+                    text='Sync entire catalog (all categories) to repository default-prompts.tsv?')
+                dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
+                dialog.add_button('Sync', Gtk.ResponseType.YES)
+                dialog.set_default_response(Gtk.ResponseType.CANCEL)
+                response = dialog.run()
+                dialog.destroy()
+                return sync_confirmation_accepted(response, Gtk.ResponseType.YES)
+
+            def export_catalog():
+                self.sync_button.set_sensitive(False)
+                try:
+                    result = subprocess.run(
+                        ['bash', self.script, '--sync-default-prompts'],
+                        capture_output=True, text=True, check=False)
+                    if result.returncode == 0:
+                        return True, 'Successfully synced prompts to default-prompts.tsv'
                     message = result.stderr.strip() or 'Could not sync prompts to default-prompts.tsv.'
-                    self.sync_status.set_text(message)
-            except OSError as error:
-                self.sync_status.set_text(f'Could not sync prompts: {error}')
-            finally:
-                self.sync_button.set_sensitive(True)
-                self.entry.grab_focus()
+                    return False, message
+                except OSError as error:
+                    return False, f'Could not sync prompts: {error}'
+                finally:
+                    self.sync_button.set_sensitive(True)
+
+            run_sync_to_repo_action(
+                self.script, confirm_sync, export_catalog,
+                self.sync_status.set_text)
+            self.entry.grab_focus()
 
         def start_worker(self, target):
             self.stop_worker()
