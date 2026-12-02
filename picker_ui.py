@@ -17,11 +17,11 @@ import prompt_assembly
 DEFAULT_INPUT_PROMPT_LABEL = prompt_assembly.DEFAULT_INPUT_PROMPT_LABEL
 DEFAULT_INPUT_PLACEHOLDER = prompt_assembly.DEFAULT_INPUT_PLACEHOLDER
 PROMPT_TOKEN_SPECS = (
-    ('U', DEFAULT_INPUT_PLACEHOLDER, 'Insert User Input token'),
-    ('T', prompt_assembly.TARGET_ITEMS_PLACEHOLDER, 'Insert Target Items token'),
-    ('R', prompt_assembly.REFERENCE_ITEMS_PLACEHOLDER, 'Insert Reference Items token'),
-    ('Δ', prompt_assembly.GIT_DIFF_PLACEHOLDER, 'Insert Git Diff token'),
-    ('S', prompt_assembly.GIT_STATUS_PLACEHOLDER, 'Insert Git Status token'),
+    ('Target', prompt_assembly.TARGET_ITEMS_PLACEHOLDER, 'Insert {{TARGET_ITEMS}} at cursor'),
+    ('Ref', prompt_assembly.REFERENCE_ITEMS_PLACEHOLDER, 'Insert {{REFERENCE_ITEMS}} at cursor'),
+    ('Input', DEFAULT_INPUT_PLACEHOLDER, 'Insert {{USER_INPUT}} at cursor'),
+    ('Δ', prompt_assembly.GIT_DIFF_PLACEHOLDER, 'Insert {{GIT_DIFF}} at cursor'),
+    ('Status', prompt_assembly.GIT_STATUS_PLACEHOLDER, 'Insert {{GIT_STATUS}} at cursor'),
 )
 
 
@@ -1991,22 +1991,54 @@ def run_window(script):
             token_toolbar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
             token_toolbar.set_margin_start(3)
             token_toolbar.set_margin_end(3)
+            token_toolbar.set_spacing(2)
             token_toolbar.set_valign(Gtk.Align.CENTER)
             token_toolbar.set_tooltip_text('Insert a prompt token at the editor cursor')
+            token_feature_checks = {
+                DEFAULT_INPUT_PLACEHOLDER: input_required,
+                prompt_assembly.TARGET_ITEMS_PLACEHOLDER: targets_check,
+                prompt_assembly.REFERENCE_ITEMS_PLACEHOLDER: references_check,
+                prompt_assembly.GIT_DIFF_PLACEHOLDER: git_diff_check,
+            }
+            token_buttons = {}
             for short_label, token, accessible_label in PROMPT_TOKEN_SPECS:
                 button = Gtk.Button(label=short_label)
                 button.set_relief(Gtk.ReliefStyle.NONE)
-                button.set_size_request(30, 28)
+                button.set_size_request(0, 24)
+                button.set_halign(Gtk.Align.CENTER)
+                button.set_margin_start(1)
+                button.set_margin_end(1)
+                button.set_margin_top(1)
+                button.set_margin_bottom(1)
                 tooltip_token = (f'configured token (default {token})'
                                  if token == DEFAULT_INPUT_PLACEHOLDER else token)
-                button.set_tooltip_text(f'{accessible_label}: {tooltip_token}')
-                button.get_accessible().set_name(accessible_label)
+                button.set_tooltip_text(accessible_label)
+                button.get_accessible().set_name(short_label + ' — ' + accessible_label)
+                token_buttons[token] = button
+                feature_check = token_feature_checks.get(token)
+                enabled = (feature_check.get_active() if feature_check is not None else
+                           git_status_check.get_active() or
+                           (git_diff_check.get_active() and
+                            also_git_status_check.get_active()))
+                button.set_sensitive(bool(enabled))
                 button.connect(
                     'clicked',
                     lambda _button, marker=token: insert_prompt_token(
                         body_view.get_buffer(), prompt_token_value(
                             marker, input_placeholder_entry.get_text())))
                 token_toolbar.pack_start(button, False, False, 0)
+            def refresh_token_button_sensitivity(*_args):
+                for token, feature_check in token_feature_checks.items():
+                    enabled = feature_check.get_active()
+                    token_buttons[token].set_sensitive(bool(enabled))
+                token_buttons[prompt_assembly.GIT_STATUS_PLACEHOLDER].set_sensitive(
+                    git_status_check.get_active() or
+                    (git_diff_check.get_active() and also_git_status_check.get_active()))
+
+            for feature_check in (input_required, targets_check, references_check,
+                                  git_diff_check, git_status_check,
+                                  also_git_status_check):
+                feature_check.connect('toggled', refresh_token_button_sensitivity)
             preview_side = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
             preview_side.pack_start(token_toolbar, False, False, 0)
             preview_side.pack_start(preview_column, True, True, 0)

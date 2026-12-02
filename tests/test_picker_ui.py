@@ -60,11 +60,15 @@ class PromptTokenInsertionTests(unittest.TestCase):
 
     def test_toolbar_defines_every_existing_insertable_token(self):
         self.assertEqual(
-            tuple(token for _label, token, _accessible in picker.PROMPT_TOKEN_SPECS),
-            ('{{USER_INPUT}}', '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}',
-             '{{GIT_DIFF}}', '{{GIT_STATUS}}'))
+            tuple((label, token) for label, token, _accessible
+                  in picker.PROMPT_TOKEN_SPECS),
+            (('Target', '{{TARGET_ITEMS}}'), ('Ref', '{{REFERENCE_ITEMS}}'),
+             ('Input', '{{USER_INPUT}}'), ('Δ', '{{GIT_DIFF}}'),
+             ('Status', '{{GIT_STATUS}}')))
         self.assertTrue(all(accessible for _label, _token, accessible
                             in picker.PROMPT_TOKEN_SPECS))
+        self.assertTrue(all(' at cursor' in accessible
+                            for _label, _token, accessible in picker.PROMPT_TOKEN_SPECS))
 
     def test_each_token_inserts_at_cursor_and_preserves_surrounding_text(self):
         for _label, token, _accessible in picker.PROMPT_TOKEN_SPECS:
@@ -91,6 +95,24 @@ class PromptTokenInsertionTests(unittest.TestCase):
         self.assertIn('for short_label, token, accessible_label in PROMPT_TOKEN_SPECS:',
                       source)
         self.assertNotIn('preview_guidance', source)
+
+    def test_token_toolbar_sensitivity_tracks_feature_controls(self):
+        source = Path(__file__).resolve().parents[1].joinpath('picker_ui.py').read_text()
+        self.assertIn('button.set_sensitive(bool(enabled))', source)
+        self.assertIn("feature_check.connect('toggled', refresh_token_button_sensitivity)",
+                      source)
+        self.assertIn('git_status_check.get_active() or', source)
+        self.assertIn('(git_diff_check.get_active() and also_git_status_check.get_active()))',
+                      source)
+        self.assertIn("token_buttons[prompt_assembly.GIT_STATUS_PLACEHOLDER].set_sensitive(",
+                      source)
+        self.assertIn('also_git_status_check.get_active()))', source)
+        self.assertIn('git_diff_check.get_active() and\n                            also_git_status_check.get_active()))',
+                      source)
+        for control in ('input_required', 'targets_check', 'references_check',
+                        'git_diff_check', 'git_status_check',
+                        'also_git_status_check'):
+            self.assertIn(control, source)
 
 
 class PromptDeletePayloadTests(unittest.TestCase):
