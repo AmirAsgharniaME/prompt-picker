@@ -891,6 +891,7 @@ catalog_select_entities() {
         case "$item_source" in
             markdown) report_prompt_error "The active project contains no selectable Markdown files or sections." ;;
             git_changed) report_prompt_error "No Git changed files are available. Check that this project is a Git repository with readable changed files." ;;
+            git_branches) report_prompt_error "No local Git branches are available. Check that this project is a Git repository with local branches." ;;
             *) report_prompt_error "The active project contains no selectable $role entities." ;;
         esac
         return 1
@@ -1205,7 +1206,7 @@ load_custom_prompts() {
             report_prompt_error "Invalid saved prompt record."
             return 1
         }
-        [[ "$item_source" == tree || "$item_source" == markdown || "$item_source" == git_changed ]] || {
+        [[ "$item_source" == tree || "$item_source" == markdown || "$item_source" == git_changed || "$item_source" == git_branches ]] || {
             report_prompt_error "Invalid saved prompt item source."
             return 1
         }
@@ -1590,7 +1591,7 @@ save_prompt_edit() {
         report_prompt_error "Invalid Git Status fallback placement."
         return 1
     }
-    [[ "$item_source" == tree || "$item_source" == markdown || "$item_source" == git_changed ]] || {
+    [[ "$item_source" == tree || "$item_source" == markdown || "$item_source" == git_changed || "$item_source" == git_branches ]] || {
         report_prompt_error "Invalid item source setting."
         return 1
     }

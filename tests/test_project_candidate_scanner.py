@@ -126,6 +126,35 @@ class DynamicProjectScannerTests(unittest.TestCase):
         items = self.items()
         self.assertFalse(any("git_changed" in item.available_sources for item in items))
 
+    def test_git_branches_are_selectable_candidates(self):
+        def git(*args):
+            return subprocess.run(["git", "-C", str(self.root), *args], check=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+        git("init", "-q")
+        git("config", "user.email", "picker@example.test")
+        git("config", "user.name", "Picker Test")
+        (self.root / "tracked.txt").write_text("branch seed\n", encoding="utf-8")
+        git("add", "tracked.txt")
+        git("commit", "-qm", "initial")
+        git("branch", "feature/branch-choice")
+
+        candidates = [item for item in self.items()
+                      if "git_branches" in item.available_sources]
+        branches = {item.prompt_reference["name"]: item for item in candidates}
+
+        current = subprocess.run(
+            ["git", "-C", str(self.root), "symbolic-ref", "--short", "HEAD"],
+            check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+        self.assertEqual(set(branches), {current, "feature/branch-choice"})
+        candidate = branches["feature/branch-choice"]
+        self.assertEqual(candidate.prompt_reference["kind"], "branch")
+        self.assertEqual(candidate.display_label, "🌿 feature/branch-choice")
+
+    def test_git_branches_are_empty_outside_a_git_repository(self):
+        items = self.items()
+        self.assertFalse(any("git_branches" in item.available_sources for item in items))
+
     def test_gitignore_rules_and_metadata_directories_are_respected(self):
         (self.root / ".gitignore").write_text(
             "ignored/\n*.secret\n", encoding="utf-8")

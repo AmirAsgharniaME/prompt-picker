@@ -204,6 +204,16 @@ class GitDiffUITests(unittest.TestCase):
         fields = payload.split('\x1cCREATE_PROMPT\x1c', 1)[1].split('\t')
         self.assertEqual(fields[-4:], ['Yes', 'Yes', 'top', 'tree'])
 
+    def test_prompt_creation_payload_persists_git_branches_item_source(self):
+        payload = picker.prompt_creation_action_payload([
+            'Review', 'Branch Prompt', 'Yes', '-', 'No', '-', 'Review {{TARGET_ITEMS}}',
+            'Last', 1, 'No', 'Enter your input:', '{{USER_INPUT}}',
+            'top', 'top', 'top', 'No', 'No', 'bottom', 'git_branches',
+        ])
+
+        fields = payload.split('\x1cCREATE_PROMPT\x1c', 1)[1].split('\t')
+        self.assertEqual(fields[-1], 'git_branches')
+
     def test_prompt_list_shows_name_regardless_of_git_diff_state(self):
         enabled = {'name': 'Git Review', 'git_diff': 'Yes'}
         disabled = {'name': 'Plain Review', 'git_diff': 'No'}
@@ -213,6 +223,18 @@ class GitDiffUITests(unittest.TestCase):
 
 
 class PromptAssemblyTests(unittest.TestCase):
+    def test_git_branch_candidates_render_as_context_for_both_roles(self):
+        candidate = {'item': {'prompt_reference': {
+            'kind': 'branch', 'name': 'feature/review'}}}
+
+        target = prompt_assembly.format_candidate_context([candidate], 'target')
+        reference = prompt_assembly.format_candidate_context([candidate], 'reference')
+
+        self.assertEqual(target, 'the Git branch `feature/review`')
+        self.assertEqual(reference, (
+            '(Reference only — read-only; do not modify; use this as the basis for the requested '
+            'changes: the Git branch `feature/review`.)'))
+
     def test_shared_assembly_replaces_all_tokens_then_appends_target_context(self):
         body = 'Review {{TASK}} and {{TASK}}.'
         context = 'the file `a.py`'
@@ -1138,6 +1160,40 @@ class PromptNameAndOrderUITests(unittest.TestCase):
 
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]['item_source'], 'git_changed')
+
+    def test_packed_edit_records_preserve_git_branches_source_for_edit_dialog(self):
+        fields = [
+            '4', 'custom', 'stable-id', 'Review', 'Prompt Name',
+            'Yes', '-', 'No', '-', 'Review {{TARGET_ITEMS}}', 'No',
+            'Review', 'Prompt Name', 'Yes', '-', 'No', '-',
+            'Review {{TARGET_ITEMS}}', '2',
+            'No', 'Enter your input:', '{{USER_INPUT}}', 'No',
+            'Enter your input:', '{{USER_INPUT}}', 'bottom', 'bottom', 'bottom', 'bottom',
+            'bottom', 'bottom', 'No', 'No', 'No', 'No', 'bottom', 'bottom', 'git_branches',
+        ]
+        payload = base64.b64encode(('\0'.join(fields) + '\0').encode()).decode()
+
+        records = picker.decode_prompt_edit_records('v7:' + payload)
+
+        self.assertEqual(records[0]['item_source'], 'git_branches')
+        source = Path(__file__).resolve().parents[1].joinpath('picker_ui.py').read_text()
+        self.assertIn("'Git Branches'", source)
+        self.assertIn("'git_branches'", source)
+
+    def test_empty_packed_item_source_keeps_tree_compatibility_default(self):
+        fields = [
+            '4', 'custom', 'stable-id', 'Review', 'Prompt Name',
+            'Yes', '-', 'No', '-', 'Review', 'No',
+            'Review', 'Prompt Name', 'Yes', '-', 'No', '-', 'Review', '2',
+            'No', 'Enter your input:', '{{USER_INPUT}}', 'No',
+            'Enter your input:', '{{USER_INPUT}}', 'bottom', 'bottom', 'bottom', 'bottom',
+            'bottom', 'bottom', 'No', 'No', 'No', 'No', 'bottom', 'bottom', '',
+        ]
+        payload = base64.b64encode(('\0'.join(fields) + '\0').encode()).decode()
+
+        records = picker.decode_prompt_edit_records('v7:' + payload)
+
+        self.assertEqual(records[0]['item_source'], 'tree')
 
     def test_v2_packed_prompt_edit_records_include_runtime_input_metadata(self):
         fields = [
@@ -2327,6 +2383,29 @@ class PromptDeleteFlowTests(unittest.TestCase):
             submenu['arguments'][submenu['arguments'].index('-prompt-edit-records') + 1])
         self.assertEqual(records[0]['git_status'], 'Yes')
         self.assertEqual(records[0]['git_status_placement'], 'top')
+
+    def test_custom_catalog_load_and_edit_preserve_git_branches_item_source(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        db = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
+        db.parent.mkdir()
+        db.write_text(self.custom_record(
+            'custom-branches', 'Branch Source', 'Branch Prompt',
+            'Review {{TARGET_ITEMS}}') + '\tgit_branches\n')
+        payload = self.prompt_edit_payload(
+            'custom-branches', 'Branch Source', 'Branch Prompt',
+            'Review {{TARGET_ITEMS}}', item_source='git_branches')
+
+        requests, _visible = self.run_prompt_order_flow(
+            config.name, 'Branch Source', payload)
+
+        row = db.read_text().strip().split('\t')
+        self.assertEqual(row[17], 'git_branches')
+        submenu = [item for item in requests
+                   if self.menu_title(item) == 'Branch Source:'][-1]
+        records = picker.decode_prompt_edit_records(
+            submenu['arguments'][submenu['arguments'].index('-prompt-edit-records') + 1])
+        self.assertEqual(records[0]['item_source'], 'git_branches')
 
     def test_custom_edit_can_disable_a_previously_enabled_git_diff_setting(self):
         config = self.make_no_list_config()

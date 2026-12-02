@@ -190,6 +190,10 @@ def _candidate_locator(candidate):
 def _candidate_description(locator):
     """Return the semantic noun phrase for one structured project candidate."""
     kind = locator.get('kind')
+    if kind == 'branch':
+        name = locator.get('name', '')
+        if isinstance(name, str) and name:
+            return f'the Git branch {_inline_code(name)}'
     path = locator.get('path', '')
     if not isinstance(path, str) or not path:
         return ''

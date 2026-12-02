@@ -146,6 +146,21 @@ def _git_changed_paths(root: Path) -> set[str] | None:
     return changed
 
 
+def _git_local_branches(root: Path) -> list[str]:
+    """Return local branch names, or an empty list when Git is unavailable."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "branch", "--format=%(refname:short)"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=3,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode:
+        return []
+    return [name for name in result.stdout.decode(
+        "utf-8", errors="surrogateescape").splitlines() if name]
+
+
 def _read_ignore_rules(directory: Path, relative_dir: str) -> list[tuple[str, str, bool, bool]]:
     """Read basic gitignore rules for projects that are not Git worktrees."""
     ignore_file = directory / ".gitignore"
@@ -238,6 +253,7 @@ def scan_project_candidates(selected_root: str | os.PathLike[str]) -> ProjectSca
 
     ignored = _git_ignored_paths(root)
     changed_paths = _git_changed_paths(root)
+    local_branches = _git_local_branches(root)
     candidates: list[CandidateItem] = []
     discovery_id = "project.dynamic"
 
@@ -315,6 +331,16 @@ def scan_project_candidates(selected_root: str | os.PathLike[str]) -> ProjectSca
                               "anchor": anchor, "line": line}, line)
 
     visit(root, "", [])
+    for branch in local_branches:
+        candidates.append(CandidateItem(
+            id=_stable_id("branch", branch), source_id=discovery_id,
+            display_label=_safe_display_label(f"🌿 {branch}"),
+            origin_path=branch, line=0,
+            locator={"kind": "branch", "name": branch},
+            allowed_roles=SUPPORTED_ROLES,
+            prompt_reference={"kind": "branch", "name": branch},
+            available_sources=("git_branches",),
+        ))
     discovery = ProjectDiscovery(
         id=discovery_id, display_label="Discovered project items",
         origin_kind="dynamic", origin_path=".", parser_type=PARSER_DYNAMIC_PROJECT,

@@ -161,7 +161,7 @@ def append_prompt_edit_record_fields(values):
                  record['git_status_placement'],
                  record['default_git_status_placement']) = values[33:37]
             if len(values) == 38:
-                record['item_source'] = values[37]
+                record['item_source'] = values[37] or 'tree'
         elif len(values) == 27:
             (record['requires_user_input'], record['input_prompt_label'],
              record['input_placeholder'], record['default_requires_user_input'],
@@ -520,7 +520,7 @@ def decode_prompt_edit_record(record):
                  decoded_record['git_status_placement'],
                  decoded_record['default_git_status_placement']) = fields[33:37]
             if len(fields) == 38:
-                decoded_record['item_source'] = fields[37]
+                decoded_record['item_source'] = fields[37] or 'tree'
         elif len(fields) == 31:
             (decoded_record['requires_user_input'], decoded_record['input_prompt_label'],
              decoded_record['input_placeholder'], decoded_record['default_requires_user_input'],
@@ -570,7 +570,7 @@ def decode_prompt_edit_record(record):
                 decoded_record['git_status_placement'] not in ('top', 'bottom') or
                 decoded_record['default_git_status_placement'] not in ('top', 'bottom')):
             return None
-        if decoded_record['item_source'] not in ('tree', 'markdown', 'git_changed'):
+        if decoded_record['item_source'] not in ('tree', 'markdown', 'git_changed', 'git_branches'):
             return None
         decoded_record['source_placement'] = decoded_record['reference_placement']
         decoded_record['default_source_placement'] = decoded_record['default_reference_placement']
@@ -1884,9 +1884,9 @@ def run_window(script):
                                input_placeholder_row.set_visible(check.get_active())))
 
             item_source_combo = Gtk.ComboBoxText()
-            item_source_values = ('tree', 'markdown', 'git_changed')
+            item_source_values = ('tree', 'markdown', 'git_changed', 'git_branches')
             item_source_labels = ('Entire Project Tree', 'Markdown Files and Sections',
-                                  'Git Changed Files')
+                                  'Git Changed Files', 'Git Branches')
             for label in item_source_labels:
                 item_source_combo.append_text(label)
             saved_item_source = record.get('item_source', 'tree')
