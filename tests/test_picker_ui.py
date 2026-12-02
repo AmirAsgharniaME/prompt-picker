@@ -48,6 +48,51 @@ def stable_answer(request_data, answer):
     return '\n'.join(result) if multi else (result[0] if result else answer)
 
 
+class PromptTokenInsertionTests(unittest.TestCase):
+    class TextBuffer:
+        def __init__(self, text, cursor):
+            self.text = text
+            self.cursor = cursor
+
+        def insert_at_cursor(self, value):
+            self.text = self.text[:self.cursor] + value + self.text[self.cursor:]
+            self.cursor += len(value)
+
+    def test_toolbar_defines_every_existing_insertable_token(self):
+        self.assertEqual(
+            tuple(token for _label, token, _accessible in picker.PROMPT_TOKEN_SPECS),
+            ('{{USER_INPUT}}', '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}',
+             '{{GIT_DIFF}}', '{{GIT_STATUS}}'))
+        self.assertTrue(all(accessible for _label, _token, accessible
+                            in picker.PROMPT_TOKEN_SPECS))
+
+    def test_each_token_inserts_at_cursor_and_preserves_surrounding_text(self):
+        for _label, token, _accessible in picker.PROMPT_TOKEN_SPECS:
+            with self.subTest(token=token):
+                body = self.TextBuffer('before after', len('before '))
+                preview = self.TextBuffer('preview remains separate', 0)
+                picker.insert_prompt_token(body, token)
+                self.assertEqual(body.text, 'before ' + token + 'after')
+                self.assertEqual(body.cursor, len('before ' + token))
+                self.assertEqual(preview.text, 'preview remains separate')
+
+    def test_user_input_button_uses_the_configured_placeholder(self):
+        self.assertEqual(picker.prompt_token_value('{{USER_INPUT}}', '{{DETAILS}}'),
+                         '{{DETAILS}}')
+        self.assertEqual(picker.prompt_token_value('{{USER_INPUT}}', ''),
+                         '{{USER_INPUT}}')
+        self.assertEqual(picker.prompt_token_value('{{TARGET_ITEMS}}', '{{DETAILS}}'),
+                         '{{TARGET_ITEMS}}')
+
+    def test_add_and_edit_share_the_dialog_with_token_toolbar(self):
+        source = Path(__file__).resolve().parents[1].joinpath('picker_ui.py').read_text()
+        self.assertIn('self.prompt_editor_dialog(record, create=True)', source)
+        self.assertIn('self.prompt_editor_dialog(record, create=False)', source)
+        self.assertIn('for short_label, token, accessible_label in PROMPT_TOKEN_SPECS:',
+                      source)
+        self.assertNotIn('preview_guidance', source)
+
+
 class PromptDeletePayloadTests(unittest.TestCase):
     def test_confirmation_names_prompt_and_cancel_has_no_delete_payload(self):
         record = {'kind': 'custom', 'id': 'custom-1', 'name': 'Named Custom Prompt'}

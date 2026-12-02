@@ -16,6 +16,13 @@ import prompt_assembly
 
 DEFAULT_INPUT_PROMPT_LABEL = prompt_assembly.DEFAULT_INPUT_PROMPT_LABEL
 DEFAULT_INPUT_PLACEHOLDER = prompt_assembly.DEFAULT_INPUT_PLACEHOLDER
+PROMPT_TOKEN_SPECS = (
+    ('U', DEFAULT_INPUT_PLACEHOLDER, 'Insert User Input token'),
+    ('T', prompt_assembly.TARGET_ITEMS_PLACEHOLDER, 'Insert Target Items token'),
+    ('R', prompt_assembly.REFERENCE_ITEMS_PLACEHOLDER, 'Insert Reference Items token'),
+    ('Δ', prompt_assembly.GIT_DIFF_PLACEHOLDER, 'Insert Git Diff token'),
+    ('S', prompt_assembly.GIT_STATUS_PLACEHOLDER, 'Insert Git Status token'),
+)
 
 
 def project_context_title(project_root):
@@ -29,6 +36,18 @@ def project_context_title(project_root):
 def item_source_enabled(has_targets, has_references):
     """The shared source selector is active whenever either item role is enabled."""
     return bool(has_targets or has_references)
+
+
+def insert_prompt_token(buffer, token):
+    """Insert a prompt marker at the TextBuffer insertion cursor."""
+    buffer.insert_at_cursor(token)
+
+
+def prompt_token_value(token, input_placeholder):
+    """Resolve the configurable User Input marker for toolbar insertion."""
+    if token == DEFAULT_INPUT_PLACEHOLDER:
+        return input_placeholder or DEFAULT_INPUT_PLACEHOLDER
+    return token
 
 
 def menu_client(arguments):
@@ -1864,10 +1883,6 @@ def run_window(script):
                                input_label_row.set_visible(check.get_active()),
                                input_placeholder_row.set_visible(check.get_active())))
 
-            preview_guidance = Gtk.Label(xalign=0)
-            preview_guidance.set_line_wrap(True)
-            preview_guidance.set_selectable(True)
-            preview_guidance.set_max_width_chars(150)
             item_source_combo = Gtk.ComboBoxText()
             item_source_values = ('tree', 'markdown', 'git_changed')
             item_source_labels = ('Entire Project Tree', 'Markdown Files and Sections',
@@ -1884,12 +1899,8 @@ def run_window(script):
             item_source_row.pack_start(
                 Gtk.Label(label='Available Items From:', xalign=1), False, False, 0)
             item_source_row.pack_start(item_source_combo, False, False, 0)
-            preview_status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-            preview_guidance.set_hexpand(True)
-            preview_status_row.pack_start(preview_guidance, True, True, 0)
             item_source_row.set_valign(Gtk.Align.START)
-            preview_status_row.pack_start(item_source_row, False, False, 0)
-            grid.attach(preview_status_row, 0, 5, 2, 1)
+            grid.attach(item_source_row, 0, 5, 2, 1)
             def refresh_item_source_sensitivity(*_args):
                 item_source_combo.set_sensitive(item_source_enabled(
                     targets_check.get_active(), references_check.get_active()))
@@ -1977,7 +1988,29 @@ def run_window(script):
                                       False, False, 0)
             preview_column.pack_start(preview_scroller, True, True, 0)
             body_panes.pack1(body_column, True, False)
-            body_panes.pack2(preview_column, True, False)
+            token_toolbar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            token_toolbar.set_margin_start(3)
+            token_toolbar.set_margin_end(3)
+            token_toolbar.set_valign(Gtk.Align.CENTER)
+            token_toolbar.set_tooltip_text('Insert a prompt token at the editor cursor')
+            for short_label, token, accessible_label in PROMPT_TOKEN_SPECS:
+                button = Gtk.Button(label=short_label)
+                button.set_relief(Gtk.ReliefStyle.NONE)
+                button.set_size_request(30, 28)
+                tooltip_token = (f'configured token (default {token})'
+                                 if token == DEFAULT_INPUT_PLACEHOLDER else token)
+                button.set_tooltip_text(f'{accessible_label}: {tooltip_token}')
+                button.get_accessible().set_name(accessible_label)
+                button.connect(
+                    'clicked',
+                    lambda _button, marker=token: insert_prompt_token(
+                        body_view.get_buffer(), prompt_token_value(
+                            marker, input_placeholder_entry.get_text())))
+                token_toolbar.pack_start(button, False, False, 0)
+            preview_side = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
+            preview_side.pack_start(token_toolbar, False, False, 0)
+            preview_side.pack_start(preview_column, True, True, 0)
+            body_panes.pack2(preview_side, True, False)
             grid.attach(placement_bar, 0, 6, 2, 1)
             grid.attach(body_panes, 0, 7, 2, 1)
 
@@ -2049,9 +2082,8 @@ def run_window(script):
                                 input_placeholder_entry.get_text() or DEFAULT_INPUT_PLACEHOLDER
                                 if key == 'input_placement' else token,
                                 active_components[key], selector, status)
-                guidance_text, assembled_text = prompt_assembly.sample_assembly(
+                _guidance_text, assembled_text = prompt_assembly.sample_assembly(
                     body_text, context)
-                preview_guidance.set_text(guidance_text)
                 preview_view.get_buffer().set_text(assembled_text)
 
             body_view.get_buffer().connect('changed', refresh_edit_preview)
