@@ -148,7 +148,7 @@ def menu_stream_client():
 
 def append_prompt_edit_record_fields(values):
     """Decode a packed set of raw edit records from the Bash worker."""
-    if len(values) not in (19, 25, 27, 31, 33, 37, 38, 39, 40):
+    if len(values) not in (19, 25, 27, 31, 33, 37, 38, 39, 40, 41, 42):
         return None
     try:
         row, kind, prompt_id, category, name = values[:5]
@@ -172,7 +172,7 @@ def append_prompt_edit_record_fields(values):
             'item_source': 'tree',
             'git_diff_placement': 'bottom',
         }
-        if len(values) in (33, 37, 38, 39, 40):
+        if len(values) in (33, 37, 38, 39, 40, 41, 42):
             (record['requires_user_input'], record['input_prompt_label'],
              record['input_placeholder'], record['default_requires_user_input'],
              record['default_input_prompt_label'], record['default_input_placeholder'],
@@ -239,6 +239,8 @@ def append_prompt_edit_record_fields(values):
         # legacy source_placement name; keep a decoded alias for older callers.
         record['reference_item_source'] = (
             (values[39] if len(values) > 39 else '') or record['item_source'])
+        record['target_label'] = values[40] if len(values) > 40 else ''
+        record['reference_label'] = values[41] if len(values) > 41 else ''
         if record['reference_item_source'] not in ITEM_SOURCE_OPTIONS:
             return None
         record['source_placement'] = record['reference_placement']
@@ -250,20 +252,21 @@ def append_prompt_edit_record_fields(values):
 
 def decode_prompt_edit_records(records_text):
     """Decode packed edit rows, retaining support for the original row format."""
-    version = records_text[:3]
-    if version not in ('v1:', 'v2:', 'v3:', 'v4:', 'v5:', 'v6:', 'v7:', 'v8:', 'v9:'):
+    version = records_text[:records_text.find(':') + 1]
+    if version not in ('v1:', 'v2:', 'v3:', 'v4:', 'v5:', 'v6:', 'v7:', 'v8:', 'v9:', 'v10:'):
         return [record for record in
                 (decode_prompt_edit_record(line) for line in records_text.splitlines())
                 if record]
     try:
-        fields = base64.b64decode(records_text[3:].encode('ascii'), validate=True).decode(
+        fields = base64.b64decode(records_text[len(version):].encode('ascii'), validate=True).decode(
             'utf-8').split('\0')
     except (ValueError, UnicodeDecodeError):
         return []
     if fields and fields[-1] == '':
         fields.pop()
     width = {'v1:': 19, 'v2:': 25, 'v3:': 27, 'v4:': 31,
-             'v5:': 33, 'v6:': 37, 'v7:': 38, 'v8:': 39, 'v9:': 40}[version]
+             'v5:': 33, 'v6:': 37, 'v7:': 38, 'v8:': 39, 'v9:': 40,
+             'v10:': 42}[version]
     if not fields or len(fields) % width:
         return []
     records = []
@@ -748,6 +751,9 @@ def prompt_creation_action_payload(fields):
                git_status, git_status_placement, item_source, git_diff_placement)
     if len(fields) > 20:
         encoded += (fields[20],)
+    if len(fields) > 22:
+        encoded += tuple(base64.b64encode(value.encode()).decode('ascii') or '-'
+                         for value in fields[21:23])
     return '\x1cCREATE_PROMPT\x1c' + '\t'.join(encoded)
 
 
@@ -2034,6 +2040,29 @@ def run_window(script):
                 option_groups['reference'], Gtk, 0, 'Reference Source:', references_check,
                 record.get('reference_item_source', saved_item_source), row=0)
 
+            def add_role_label(group_key, title, placeholder, value, enabled):
+                entry = Gtk.Entry()
+                entry.set_width_chars(36)
+                entry.set_placeholder_text(placeholder)
+                entry.set_text(value or '')
+                entry.set_sensitive(enabled)
+                row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                row.pack_start(Gtk.Label(label=title, xalign=0), False, False, 0)
+                row.pack_start(entry, False, False, 0)
+                option_groups[group_key].pack_start(row, False, False, 0)
+                return entry
+
+            target_label_entry = add_role_label(
+                'target', 'Target Label:', 'e.g. Target file...',
+                record.get('target_label', ''), targets_check.get_active())
+            reference_label_entry = add_role_label(
+                'reference', 'Reference Label:', 'e.g. Reference file...',
+                record.get('reference_label', ''), references_check.get_active())
+            targets_check.connect('toggled', lambda check: target_label_entry.set_sensitive(
+                check.get_active()))
+            references_check.connect('toggled', lambda check: reference_label_entry.set_sensitive(
+                check.get_active()))
+
             body_panes = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
             body_panes.set_wide_handle(True)
             body_panes.set_hexpand(True)
@@ -2324,6 +2353,7 @@ def run_window(script):
                 fields.append(placement_options[git_diff_placement.get_active()]
                               if git_diff_placement.get_active() >= 0 else 'bottom')
                 fields.append(reference_item_source_combo.get_active_id())
+                fields.extend((target_label_entry.get_text(), reference_label_entry.get_text()))
                 if create:
                     value = prompt_creation_action_payload([
                         category_value, name_value,
@@ -2350,6 +2380,7 @@ def run_window(script):
                         if placement_controls['git_diff_placement'][0].get_active() >= 0
                         else 'bottom',
                         reference_item_source_combo.get_active_id(),
+                        target_label_entry.get_text(), reference_label_entry.get_text(),
                     ])
                     self.repeat_rewind = 1
                 else:

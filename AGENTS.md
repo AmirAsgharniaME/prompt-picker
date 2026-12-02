@@ -54,20 +54,29 @@ On an X11 desktop, set `PICKER_GUI_TESTS=1` to include the GUI tests; these focu
 
 ### Test Execution Audio Feedback
 
-Whenever you execute the test suite via CLI in Linux Mint, save the test command's exit code immediately, play the matching audio notification, then return the saved code unchanged. For the focused Python suite, use:
+In Linux Mint, follow these four distinct audio feedback rules:
 
-```bash
-python3 -m unittest discover -s tests
-test_status=$?
-if [ "$test_status" -eq 0 ]; then
-    paplay /usr/share/sounds/freedesktop/stereo/complete.oga 2>/dev/null || printf '\a'
-else
-    paplay /usr/share/sounds/freedesktop/stereo/suspend-error.oga 2>/dev/null || (printf '\a'; sleep 0.2; printf '\a')
-fi
-exit "$test_status"
-```
+1. **Test Success (Exit Code 0):** Play once when the test suite passes:
+   ```bash
+   paplay /usr/share/sounds/freedesktop/stereo/complete.oga
+   ```
 
-Apply the same status capture and final `exit "$test_status"` when running another CLI test command, including `pytest` or shell checks, so the audio playback and fallback cannot swallow or alter its result.
+2. **Test Failure (Non-Zero Exit Code):** Save the test command's exit code before playback and preserve it afterward. Play once at the default volume, without a `--volume` flag, when the test suite fails:
+   ```bash
+   paplay /usr/share/sounds/freedesktop/stereo/suspend-error.oga
+   ```
+
+3. **Subtask / Step Finished (Intermediate Progress):** After completing an intermediate task or subtask, play three consecutive message chimes:
+   ```bash
+   for i in {1..3}; do paplay /usr/share/sounds/freedesktop/stereo/message.oga; sleep 0.15; done
+   ```
+
+4. **All Work Completed / Final Report (Rapid Triple Shutter):** At the very end, after completing all requested work and when delivering the final response or report to the user, play three rapid screen-capture sounds:
+   ```bash
+   for i in {1..3}; do paplay /usr/share/sounds/freedesktop/stereo/screen-capture.oga; sleep 0.08; done
+   ```
+
+Apply the matching test-success or test-failure rule to CLI test commands, including the focused Python suite, `pytest`, and shell checks. Save the command's exit code immediately before playback and return it unchanged afterward.
 
 ## Commit & Pull Request Guidelines
 
@@ -77,7 +86,7 @@ Use a short imperative commit summary (for example, `Improve clipboard fallback`
 
 `default-prompts.tsv` is the complete repository seed. On startup, if the user-local `custom-prompts.tsv` does not exist, `prompt_picker.sh` copies the seed there. Once present, the user catalog is the only prompt source: Add, Edit, Delete, and prompt reordering modify it directly. The prompt row order in this TSV is the order within categories. The **Sync to Repo** window action first compares exact bytes and skips confirmation and writing when the catalogs match; otherwise, it confirms, validates UTF-8 and catalog row widths, then overwrites the seed with the exact live TSV bytes. The CLI export performs the same validation and overwrite without GTK. Category names and the ordering of empty categories remain in user-local `category-order.tsv`.
 
-The catalog stores stable IDs, category, name, Target and Reference capability flags, User Input metadata, Git Diff and Git Status flags and placements, body, Target `item_source`, Reference `reference_item_source`, and Git Diff fallback placement. Preserve column ordering and base64 encoding for text fields; append `item_source` with values `tree`, `markdown`, `git_changed`, or `git_branches`, then append `git_diff_placement` with values `top` or `bottom`, then append optional `reference_item_source` with values `tree`, `markdown`, `git_changed`, or `git_branches` when it differs from `item_source`. The legacy `target_source`, `reference_source`, and `source_placement` column names remain for compatibility. Older rows without `item_source` default to `tree`; rows without `git_diff_placement` default to `bottom`; older rows without other optional fields retain their documented defaults. Prompt writes use a temporary file and atomic rename. An existing empty catalog is valid and must not cause the repository seed to be copied over it.
+The catalog stores stable IDs, category, name, Target and Reference capability flags and optional labels, User Input metadata, Git Diff and Git Status flags and placements, body, Target `item_source`, Reference `reference_item_source`, and Git Diff fallback placement. Preserve column ordering and base64 encoding for text fields; append `item_source` with values `tree`, `markdown`, `git_changed`, or `git_branches`, then append `git_diff_placement` with values `top` or `bottom`, then append optional `reference_item_source` with values `tree`, `markdown`, `git_changed`, or `git_branches` when it differs from `item_source`. Target and Reference labels are optional base64 text fields appended after the source fields and default to empty when absent. The legacy `target_source`, `reference_source`, and `source_placement` column names remain for compatibility. Older rows without `item_source` default to `tree`; rows without `git_diff_placement` default to `bottom`; older rows without other optional fields retain their documented defaults. Prompt writes use a temporary file and atomic rename. An existing empty catalog is valid and must not cause the repository seed to be copied over it.
 
 Prompt-row controls resolve the clicked prompt by its captured `(custom, stable ID)` identity. Do not use a filtered display position or a row index from an earlier menu as identity. Rebuild the row-to-identity mapping from each menu request, and expose controls only for records with a valid, non-empty ID whose mapping is unambiguous. The shell reloads saved records after a successful edit and rebuilds the menu. Stale IDs, duplicate records, and storage failures are reported without silently changing another record.
 

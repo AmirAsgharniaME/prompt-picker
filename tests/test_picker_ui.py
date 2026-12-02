@@ -87,6 +87,13 @@ class PromptTokenInsertionTests(unittest.TestCase):
         self.assertNotIn('Also include Git Status', source)
         self.assertIn('input_label_entry.set_width_chars(36)', source)
         self.assertIn("Gtk.Label(label='User Input Label:', xalign=0)", source)
+        self.assertIn("Gtk.Label(label=title, xalign=0)", source)
+        self.assertIn("'Target Label:'", source)
+        self.assertIn("'Reference Label:'", source)
+        self.assertIn("'e.g. Target file...'", source)
+        self.assertIn("'e.g. Reference file...'", source)
+        self.assertIn("record.get('target_label', '')", source)
+        self.assertIn("record.get('reference_label', '')", source)
         self.assertIn("option_groups['input'].pack_start(input_label_row", source)
         self.assertIn('input_label_entry.set_sensitive(input_required.get_active())', source)
         self.assertIn('input_label_entry.set_sensitive(check.get_active())', source)
@@ -1657,7 +1664,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                             source_placement='bottom', git_diff='No',
                             git_status='No', git_status_placement='bottom',
                             item_source='tree', git_diff_placement='bottom',
-                            reference_item_source=None):
+                            reference_item_source=None, target_label='', reference_label=''):
         fields = (
             'custom', prompt_id, self.encoded(category), self.encoded(name),
             'No', '-', 'No', '-', self.encoded(body), 'Save',
@@ -1820,7 +1827,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                        source_placement='top', git_diff='No',
                        git_status='No', git_status_placement='bottom',
                        item_source='tree', git_diff_placement='bottom',
-                            reference_item_source=None):
+                       reference_item_source=None, target_label='', reference_label=''):
         state = {'created_category': False, 'created_prompt': False}
         encoded_body = base64.b64encode(body.encode()).decode()
         encoded_label = base64.b64encode(input_prompt_label.encode()).decode() or '-'
@@ -1832,7 +1839,12 @@ class PromptDeleteFlowTests(unittest.TestCase):
             order_mode, str(position), requires_user_input, encoded_label,
             encoded_placeholder, input_placement, target_placement, source_placement,
             git_diff, git_status, git_status_placement, item_source,
-            git_diff_placement) + ((reference_item_source,) if reference_item_source else ()))
+            git_diff_placement) +
+            ((reference_item_source or item_source,) if
+             (reference_item_source or target_label or reference_label) else ()) +
+            ((base64.b64encode(target_label.encode()).decode() or '-',
+              base64.b64encode(reference_label.encode()).decode() or '-')
+             if target_label or reference_label else ()))
 
         def choose(request_data, _index):
             title = self.menu_title(request_data)
@@ -2310,6 +2322,35 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(loaded['git_diff_placement'], 'top')
         self.assertEqual(loaded['item_source'], 'markdown')
         self.assertEqual(loaded['reference_item_source'], 'git_changed')
+
+    def test_target_and_reference_labels_round_trip_through_catalog(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        self.make_empty_prompt_catalog(config)
+        self.run_add_prompt(
+            config.name, placement='New Category', category='Labeled',
+            name='Named Context', targets='Yes', references='Yes',
+            target_source='-', reference_source='-',
+            target_label='Changed file:', reference_label='Read-only guide:')
+        database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
+        fields = database.read_text().strip().split('\t')
+        self.assertEqual(len(fields), 22)
+        self.assertEqual(base64.b64decode(fields[20]).decode(), 'Changed file:')
+        self.assertEqual(base64.b64decode(fields[21]).decode(), 'Read-only guide:')
+
+        packed_fields = [
+            '1', 'custom', fields[0], 'Labeled', 'Named Context',
+            'Yes', '-', 'Yes', '-', 'Body', 'No', 'Labeled', 'Named Context',
+            'Yes', '-', 'Yes', '-', 'Body', '1', 'No', 'Enter your input:',
+            '{{USER_INPUT}}', 'No', 'Enter your input:', '{{USER_INPUT}}',
+            'bottom', 'bottom', 'top', 'bottom', 'top', 'bottom', 'No', 'No',
+            'No', 'No', 'bottom', 'bottom', 'tree', 'bottom', 'tree',
+            'Changed file:', 'Read-only guide:',
+        ]
+        packed = base64.b64encode(('\0'.join(packed_fields) + '\0').encode()).decode()
+        loaded = picker.decode_prompt_edit_records('v10:' + packed)[0]
+        self.assertEqual(loaded['target_label'], 'Changed file:')
+        self.assertEqual(loaded['reference_label'], 'Read-only guide:')
 
     def test_legacy_custom_prompt_without_git_status_fields_loads_disabled(self):
         config = self.make_no_list_config()
