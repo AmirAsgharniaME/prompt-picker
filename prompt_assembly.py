@@ -448,12 +448,21 @@ def needs_placeholder_warning(body, requires_user_input, placeholder):
 
 
 def sample_assembly(body, context):
-    """Build a concise preview with available runtime values or raw markers."""
+    """Build a concise preview with runtime values or readable placeholders."""
     targets = context.get('targets') == 'Yes'
     references = context.get('references') == 'Yes'
     requires_input = context.get('requires_user_input') == 'Yes'
     label = context.get('input_prompt_label') or DEFAULT_INPUT_PROMPT_LABEL
     placeholder = context.get('input_placeholder') or DEFAULT_INPUT_PLACEHOLDER
+
+    def preview_label(value, fallback):
+        value = ' '.join((value or '').split())
+        return value or fallback
+
+    target_preview = '[' + preview_label(context.get('target_label'), 'Target Items') + ']'
+    reference_preview = '[' + preview_label(
+        context.get('reference_label'), 'Reference Items') + ']'
+    input_preview = '[' + preview_label(context.get('input_prompt_label'), 'User Input') + ']'
 
     def placement(key, fallback):
         value = context.get(key, fallback)
@@ -474,9 +483,22 @@ def sample_assembly(body, context):
     input_value = context.get('user_input', '')
     diff_value = context.get('git_diff_value', '')
     status_value = context.get('git_status_value', '')
+
+    # Keep the actual prompt markers intact for assembly and storage. Sentinels
+    # only shield unresolved markers while this preview is being assembled.
+    target_marker = '\x00PROMPT_PREVIEW_TARGET\x00'
+    reference_marker = '\x00PROMPT_PREVIEW_REFERENCE\x00'
     input_marker = '\x00PROMPT_PREVIEW_INPUT\x00'
-    body_has_input = bool(placeholder and placeholder in body)
-    preview_body = body.replace(placeholder, input_marker) if body_has_input else body
+    preview_body = body
+    if not target_value:
+        preview_body = preview_body.replace(TARGET_ITEMS_PLACEHOLDER, target_marker)
+    if not reference_value:
+        preview_body = preview_body.replace(REFERENCE_ITEMS_PLACEHOLDER, reference_marker)
+    input_tokens = tuple(dict.fromkeys((placeholder, DEFAULT_INPUT_PLACEHOLDER)))
+    body_has_input = any(token and token in body for token in input_tokens)
+    for token in input_tokens:
+        if token:
+            preview_body = preview_body.replace(token, input_marker)
     assembled = assemble_prompt(
         preview_body, requires_user_input=requires_input and not body_has_input,
         input_label=label,
@@ -492,25 +514,26 @@ def sample_assembly(body, context):
         git_diff=diff_value, git_status=status_value,
         git_status_placement=git_status_placement,
         git_diff_placement=git_diff_placement)
-    assembled = assembled.replace(input_marker, input_value or placeholder)
+    assembled = assembled.replace(target_marker, target_preview)
+    assembled = assembled.replace(reference_marker, reference_preview)
+    assembled = assembled.replace(input_marker, input_value or input_preview)
 
     # Empty editor context means the runtime value is not available yet. Show
-    # the enabled marker at its fallback position, unless the body places it.
+    # an enabled label at its fallback position unless the body places a marker.
     top = []
     bottom = []
-    for enabled, value, explicit, token, side in (
+    for enabled, value, explicit, side, display in (
             (targets, target_value, TARGET_ITEMS_PLACEHOLDER in body,
-             TARGET_ITEMS_PLACEHOLDER, target_placement),
+             target_placement, target_preview),
             (references, reference_value, REFERENCE_ITEMS_PLACEHOLDER in body,
-             REFERENCE_ITEMS_PLACEHOLDER, reference_placement),
-            (requires_input, input_value, body_has_input, placeholder, input_placement),
+             reference_placement, reference_preview),
+            (requires_input, input_value, body_has_input, input_placement, input_preview),
             (git_status_enabled or git_status_companion, status_value,
-             GIT_STATUS_PLACEHOLDER in body, GIT_STATUS_PLACEHOLDER,
-             git_status_placement),
+             GIT_STATUS_PLACEHOLDER in body, git_status_placement, GIT_STATUS_PLACEHOLDER),
             (git_diff_enabled, diff_value, GIT_DIFF_PLACEHOLDER in body,
-             GIT_DIFF_PLACEHOLDER, git_diff_placement)):
+             git_diff_placement, GIT_DIFF_PLACEHOLDER)):
         if enabled and not value and not explicit:
-            (top if side == 'top' else bottom).append(token)
+            (top if side == 'top' else bottom).append(display)
     if top:
         assembled = '\n\n'.join(top + ([assembled] if assembled else []))
     if bottom:

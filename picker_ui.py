@@ -66,10 +66,8 @@ def insert_prompt_token(buffer, token):
     buffer.insert_at_cursor(token)
 
 
-def prompt_token_value(token, input_placeholder):
-    """Resolve the configurable User Input marker for toolbar insertion."""
-    if token == DEFAULT_INPUT_PLACEHOLDER:
-        return input_placeholder or DEFAULT_INPUT_PLACEHOLDER
+def prompt_token_value(token, _input_placeholder=None):
+    """Return the canonical marker used by a prompt-token toolbar button."""
     return token
 
 
@@ -2220,6 +2218,8 @@ def run_window(script):
                     'requires_user_input': 'Yes' if input_required.get_active() else 'No',
                     'input_prompt_label': input_label_entry.get_text(),
                     'input_placeholder': input_placeholder_entry.get_text(),
+                    'target_label': target_label_entry.get_text(),
+                    'reference_label': reference_label_entry.get_text(),
                     'git_diff': 'Yes' if git_diff_check.get_active() else 'No',
                     'git_status': 'Yes' if git_status_check.get_active() else 'No',
                     'git_diff_placement': placement_options[
@@ -2286,7 +2286,8 @@ def run_window(script):
             preview_view.connect('key-press-event', confirm_edit_on_ctrl_enter)
             for widget in (targets_check, references_check, git_diff_check,
                            git_status_check,
-                           input_required, input_label_entry, input_placeholder_entry):
+                           input_required, input_label_entry, input_placeholder_entry,
+                           target_label_entry, reference_label_entry):
                 widget.connect('changed' if isinstance(widget, (Gtk.ComboBox, Gtk.Entry))
                                else 'toggled', refresh_edit_preview)
             for selector, _status, _token in placement_controls.values():

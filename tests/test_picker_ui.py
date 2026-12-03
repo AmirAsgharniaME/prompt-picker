@@ -94,6 +94,9 @@ class PromptTokenInsertionTests(unittest.TestCase):
         self.assertIn("'e.g. Reference file...'", source)
         self.assertIn("record.get('target_label', '')", source)
         self.assertIn("record.get('reference_label', '')", source)
+        self.assertIn("'target_label': target_label_entry.get_text()", source)
+        self.assertIn("'reference_label': reference_label_entry.get_text()", source)
+        self.assertIn('target_label_entry, reference_label_entry)', source)
         self.assertIn("option_groups['input'].pack_start(input_label_row", source)
         self.assertIn('input_label_entry.set_sensitive(input_required.get_active())', source)
         self.assertIn('input_label_entry.set_sensitive(check.get_active())', source)
@@ -286,13 +289,10 @@ class RepositorySyncUiTests(unittest.TestCase):
             self.assertEqual(seed.read_bytes(), catalog.read_bytes())
             self.assertEqual(seed.stat().st_mtime_ns, before)
 
-    def test_user_input_button_uses_the_configured_placeholder(self):
-        self.assertEqual(picker.prompt_token_value('{{USER_INPUT}}', '{{DETAILS}}'),
-                         '{{DETAILS}}')
-        self.assertEqual(picker.prompt_token_value('{{USER_INPUT}}', ''),
-                         '{{USER_INPUT}}')
-        self.assertEqual(picker.prompt_token_value('{{TARGET_ITEMS}}', '{{DETAILS}}'),
-                         '{{TARGET_ITEMS}}')
+    def test_user_input_button_always_uses_the_canonical_marker(self):
+        for _label, token, _accessible in picker.PROMPT_TOKEN_SPECS:
+            with self.subTest(token=token):
+                self.assertEqual(picker.prompt_token_value(token, '{{DETAILS}}'), token)
 
     def test_add_and_edit_share_the_dialog_with_token_toolbar(self):
         source = Path(__file__).resolve().parents[1].joinpath('picker_ui.py').read_text()
@@ -846,20 +846,56 @@ class PromptAssemblyTests(unittest.TestCase):
                      'sample.txt', 'new-file.txt'):
             self.assertNotIn(fake, preview)
 
-    def test_preview_preserves_unresolved_tokens_without_inventing_content(self):
+    def test_preview_labels_unresolved_tokens_without_inventing_content(self):
         body = ('Target {{TARGET_ITEMS}}; reference {{REFERENCE_ITEMS}}; '
                 'input {{USER_INPUT}}; diff {{GIT_DIFF}}; status {{GIT_STATUS}}.')
         _guidance, preview = prompt_assembly.sample_assembly(body, {
             'targets': 'Yes', 'references': 'Yes', 'requires_user_input': 'Yes',
             'git_diff': 'Yes', 'git_status': 'Yes',
         })
-        self.assertEqual(preview, body)
+        self.assertEqual(preview, (
+            'Target [Target Items]; reference [Reference Items]; '
+            'input [User Input]; diff {{GIT_DIFF}}; status {{GIT_STATUS}}.'))
         for fake in ('sample', 'illustrative', 'For Markdown section',
                      'read-only; do not modify'):
             self.assertNotIn(fake, preview)
-        for token in ('{{USER_INPUT}}', '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}',
-                      '{{GIT_DIFF}}', '{{GIT_STATUS}}'):
+        for token in ('{{GIT_DIFF}}', '{{GIT_STATUS}}'):
             self.assertIn(token, preview)
+        for token in ('{{USER_INPUT}}', '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}'):
+            self.assertNotIn(token, preview)
+
+    def test_preview_updates_custom_target_reference_and_input_labels(self):
+        body = ('Move {{TARGET_ITEMS}} using {{REFERENCE_ITEMS}}. '
+                'Details: {{USER_INPUT}}')
+        context = {
+            'targets': 'Yes', 'references': 'Yes', 'requires_user_input': 'Yes',
+            'target_label': 'Files/Folders To Move',
+            'reference_label': 'Read Only Policy Docs',
+            'input_prompt_label': 'Destination',
+        }
+
+        _guidance, first = prompt_assembly.sample_assembly(body, context)
+        self.assertEqual(first, (
+            'Move [Files/Folders To Move] using [Read Only Policy Docs]. '
+            'Details: [Destination]'))
+
+        context['target_label'] = 'Files To Archive'
+        context['reference_label'] = 'Migration Notes'
+        context['input_prompt_label'] = 'Reason'
+        _guidance, updated = prompt_assembly.sample_assembly(body, context)
+        self.assertEqual(updated, (
+            'Move [Files To Archive] using [Migration Notes]. Details: [Reason]'))
+        self.assertEqual(body, (
+            'Move {{TARGET_ITEMS}} using {{REFERENCE_ITEMS}}. '
+            'Details: {{USER_INPUT}}'))
+
+    def test_preview_uses_descriptive_placeholders_when_custom_labels_are_empty(self):
+        _guidance, preview = prompt_assembly.sample_assembly(
+            '{{TARGET_ITEMS}} {{REFERENCE_ITEMS}} {{USER_INPUT}}', {
+                'targets': 'Yes', 'references': 'Yes', 'requires_user_input': 'Yes',
+                'target_label': '', 'reference_label': '', 'input_prompt_label': '',
+            })
+        self.assertEqual(preview, '[Target Items] [Reference Items] [User Input]')
 
     def test_target_fallback_placement_and_explicit_token_are_symmetric(self):
         top = prompt_assembly.sample_assembly('remove: ', {
@@ -868,9 +904,9 @@ class PromptAssemblyTests(unittest.TestCase):
             'targets': 'Yes', 'target_placement': 'bottom'})[1]
         inline = prompt_assembly.sample_assembly('remove: {{TARGET_ITEMS}}', {
             'targets': 'Yes', 'target_placement': 'top'})[1]
-        self.assertEqual(top, '{{TARGET_ITEMS}}\n\nremove: ')
-        self.assertEqual(bottom, 'remove: \n\n{{TARGET_ITEMS}}')
-        self.assertEqual(inline, 'remove: {{TARGET_ITEMS}}')
+        self.assertEqual(top, '[Target Items]\n\nremove: ')
+        self.assertEqual(bottom, 'remove: \n\n[Target Items]')
+        self.assertEqual(inline, 'remove: [Target Items]')
 
     def test_preview_never_includes_explanatory_guide_text(self):
         _metadata, preview = prompt_assembly.sample_assembly('Review.', {
@@ -880,7 +916,7 @@ class PromptAssemblyTests(unittest.TestCase):
                        'internal replacement marker', 'Top (Prepend)', 'Bottom (Append)'):
             self.assertNotIn(phrase, preview)
         self.assertEqual(preview, '\n\n'.join((
-            '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}', '{{NOTES}}', 'Review.',
+            '[Target Items]', '[Reference Items]', '[User Input]', 'Review.',
             '{{GIT_STATUS}}', '{{GIT_DIFF}}')))
 
     def test_add_and_edit_prompt_previews_share_runtime_assembly(self):
@@ -1580,7 +1616,7 @@ class PromptNameAndOrderUITests(unittest.TestCase):
         guidance, preview = prompt_assembly.sample_assembly(
             'Review {{ISSUE_TEXT}}.', context)
         self.assertEqual(guidance, '')
-        self.assertEqual(preview, 'Review {{ISSUE_TEXT}}.')
+        self.assertEqual(preview, 'Review [Issue Summary?].')
         self.assertNotIn('sample', preview)
 
         extended = arguments + ['top', 'bottom', 'top']
@@ -3143,7 +3179,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(seeded.read_bytes(), self.script.with_name('default-prompts.tsv').read_bytes())
         rows = [line.split('\t') for line in seeded.read_text().splitlines()]
         self.assertEqual(len(rows), len(self.script.with_name('default-prompts.tsv').read_text().splitlines()))
-        self.assertTrue(all(len(row) in (19, 20) for row in rows))
+        self.assertTrue(all(len(row) in (19, 20, 21, 22) for row in rows))
         self.assertTrue(all(row[18] == 'bottom' for row in rows))
         self.assertEqual(len({row[0] for row in rows}), len(rows))
         self.assertEqual(len({base64.b64decode(row[1]).decode() for row in rows}), 11)
