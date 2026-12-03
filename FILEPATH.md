@@ -7,6 +7,7 @@
 MD | Readme | README.md
 MD | Agents | AGENTS.md
 MD | Filepath | FILEPATH.md
+MD | Report | Report.md
 
 # Config
 CFG | Gitignore | .gitignore

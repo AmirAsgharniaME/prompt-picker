@@ -2555,7 +2555,11 @@ def run_window(script):
                         return True
                 self.forward(); return True
             if event.keyval == Gdk.KEY_Escape:
-                self.close_window(); return True
+                if self.current > 0:
+                    self.back()
+                else:
+                    self.close_window()
+                return True
             if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
                 if self.multi:
                     model, row = self.view.get_selection().get_selected()

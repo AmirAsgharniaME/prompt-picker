@@ -35,6 +35,7 @@ The repository is a flattened, standalone utility with its launcher and Python m
 ├── AGENTS.md              # Repository-specific development and maintenance guide
 ├── FILEPATH.md            # Project file; not used for discovery
 ├── README.md
+├── Report.md              # Menu architecture and verification report
 └── tests/                 # Headless unit and integration tests; opt-in X11 UI tests
     ├── test_git_remove.py
     ├── test_picker_gui.py
@@ -45,7 +46,7 @@ The repository is a flattened, standalone utility with its launcher and Python m
 
 `prompt_picker.sh` captures the active window context before opening the UI and starts directly at the **Prompts** categories. `project_context.py` reads process working directories from Linux `/proc`, matches child shells for shared terminal windows using the captured title, and uses `git rev-parse --show-toplevel` to resolve the project folder displayed in the GTK title. Its fallback is the launch directory. Menu requests use a Rofi `dmenu`-style argument and selection model; `picker_ui.py` handles those requests in the GTK 3 window, including native confirmations that do not add steps to navigation history. The scanner in `project_candidate_scanner.py` reads the active root only when a selected prompt asks for Target or Reference context and returns stable candidate identities plus structured locators for files, directories, and headings. `prompt_assembly.py` formats those locators by candidate type and role, replaces Target, Reference, User Input, Git Diff, and Git Status tokens, and places missing sections at their configured positions for both the GTK preview and clipboard output. It also captures bounded Git diffs and `git status --short --branch --untracked-files=all` output from the active project root.
 
-Each shortcut invocation starts a GTK window with a newly captured active-window context, so switching terminals starts the next picker with that terminal's project root. During a picker session, the Bash worker keeps one Python menu client open and the GTK window saves each request with its response. Back restores a saved menu directly. The bottom action bar includes **Sync to Repo**, which reports when the catalog is already current or confirms that the entire catalog across all categories will be exported, then reports the result in the window. Prompt and category edit data travels as packed records, preserving tabs and newlines in prompt text across the Bash/GTK boundary.
+Each shortcut invocation starts a GTK window with a newly captured active-window context, so switching terminals starts the next picker with that terminal's project root. During a picker session, the Bash worker keeps one Python menu client open and the GTK window saves each request with its response. Every category uses the same indexed prompt menu and resolves the chosen row to its saved prompt ID before execution. Back restores a saved menu directly. The bottom action bar includes **Sync to Repo**, which reports when the catalog is already current or confirms that the entire catalog across all categories will be exported, then reports the result in the window. Prompt and category edit data travels as packed records, preserving tabs and newlines in prompt text across the Bash/GTK boundary.
 
 The worker also keeps serialized custom-prompt records in memory between menu requests and checks their file signature before reuse, so external changes are picked up while repeated menu reads avoid reopening unchanged records. Prompt writes continue to use a temporary file and atomic rename.
 
@@ -90,7 +91,7 @@ When a selected prompt requests Targets or References, the picker lazily scans t
 - Use Left Arrow to return to the preceding stage; no menu row is needed for Back.
 - In multi-select views, Enter or Space toggles the highlighted row. The selected-items panel shows the current selection.
 - To finish a multi-select stage, use Ctrl+Enter while the list has focus, or move to the most recently selected row and press Right Arrow to reveal and focus **Done**, then press Enter.
-- Cancel with Escape. Returning to an earlier stage preserves the selections already made in later stages when those stages remain valid.
+- Use Escape to return to the preceding stage, or close the picker from Prompts. Returning to an earlier stage preserves the selections already made in later stages when those stages remain valid.
 
 The `XDG_CONFIG_HOME` environment variable controls where the live prompt catalog and category ordering live. If `custom-prompts.tsv` is missing, the launcher copies the repository's `default-prompts.tsv` there on first use. Prompt edits and deletions update that catalog directly. If `XDG_CONFIG_HOME` is unset, Prompt Picker uses `$HOME/.config/prompt-picker/`. Use **Sync to Repo** in the main window or run `bash prompt_picker.sh --sync-default-prompts` to validate and directly overwrite the repository seed with the entire live catalog, including all categories. For terminal applications, `PROMPT_PICKER_PASTE_KEY` can override the default `shift+Insert` paste key.
 

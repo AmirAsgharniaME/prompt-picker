@@ -2227,9 +2227,47 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertIn('Do NOT edit or format any project source files', process.stdout)
         self.assertFalse(any(self.menu_title(item) == 'Git Prompts:' for item in requests))
 
+    def test_categories_share_indexed_catalog_dispatch(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        store = Path(config.name) / 'prompt-picker'
+        store.mkdir()
+        categories = [('1. Git', '1. Git:'), ('2. AGENTS.md', 'AGENTS.md:'),
+                      ('Custom', 'Custom:')]
+        records = [self.custom_record('id-' + str(index), category, 'Same name',
+                                      'distinct body ' + str(index))
+                   for index, (category, _title) in enumerate(categories)]
+        (store / 'custom-prompts.tsv').write_text('\n'.join(records) + '\n')
+        for index, (category, page) in enumerate(categories):
+            with self.subTest(category=category):
+                def choose(request_data, _index):
+                    title = self.menu_title(request_data)
+                    if title == 'Prompts:':
+                        return category
+                    if title == page:
+                        self.assertIn('-format', request_data['arguments'])
+                        self.assertEqual(request_data['items'], ['1. Same name'])
+                        return '0'
+                    if title == 'Prompt action:':
+                        return 'Generate prompt'
+                    return None
+
+                _requests, process = self.run_picker(config.name, choose)
+                self.assertIn('distinct body ' + str(index), process.stdout)
+
     def test_seeded_git_branch_prompt_uses_its_saved_body(self):
         config = self.make_no_list_config()
         self.addCleanup(config.cleanup)
+        rows = [line.split('\t') for line in
+                self.script.with_name('default-prompts.tsv').read_text().splitlines()]
+        git_rows = [row for row in rows if base64.b64decode(row[1]).decode() == '1. Git']
+        self.assertEqual([base64.b64decode(row[2]).decode() for row in git_rows], [
+            'Commit All Changes', 'Commit Selected Files', 'Remove', 'Rename', 'Move',
+            'Create New Branch', 'Switch Branch', 'Delete Current Branch', 'Delete Branch',
+        ])
+        branch_row = next(row for row in git_rows if row[0] == 'git.create_branch')
+        expected = base64.b64decode(branch_row[7]).decode().replace(
+            '{{USER_INPUT}}', 'feature/test-branch')
 
         def choose(request_data, _index):
             title = self.menu_title(request_data)
@@ -2239,13 +2277,14 @@ class PromptDeleteFlowTests(unittest.TestCase):
                 return '1. Git'
             if title == '1. Git:':
                 return '5'
+            if title == 'Branch Name':
+                return 'feature/test-branch'
             if title == 'Prompt action:':
                 return 'Generate prompt'
             return None
 
         _requests, process = self.run_picker(config.name, choose)
-        self.assertIn('Please create a new local Git branch named', process.stdout)
-        self.assertIn('Do NOT push the new branch to the remote repository', process.stdout)
+        self.assertEqual(process.stdout.strip(), expected.strip())
 
     def test_filepath_category_follows_agents_and_keeps_its_action(self):
         config = self.make_no_list_config()

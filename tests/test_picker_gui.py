@@ -204,17 +204,35 @@ class PickerGuiTests(unittest.TestCase):
         self.type_text('1. Git')
         self.keys('Return')
         self.wait_menu('MENU 1 1. Git:', 2)
-        self.type_text('2. Commit Changes')
+        self.type_text('Commit All Changes')
         self.keys('Return')
         self.wait_menu('MENU 2 Prompt action:', 1)
         self.keys('Return')
         output, _ = self.app.communicate(timeout=8)
-        self.assertIn('Please inspect the current `git status` and `git diff`', output)
+        self.assertIn('Analyze Changes:', output)
 
     def test_escape_cancels_without_output(self):
         self.keys('Escape')
         output, _ = self.app.communicate(timeout=5)
         self.assertEqual(output, '')
+
+    def test_escape_returns_from_category_to_prompts(self):
+        self.type_text('1. Git')
+        self.keys('Return')
+        self.wait_menu('MENU 1 1. Git:', 1)
+        self.keys('Escape')
+        self.wait_menu('MENU 0 Prompts:', 2)
+
+    def test_git_catalog_selection_generates_saved_prompt(self):
+        self.type_text('1. Git')
+        self.keys('Return')
+        self.wait_menu('MENU 1 1. Git:', 1)
+        self.type_text('Commit All Changes')
+        self.keys('Return')
+        self.wait_menu('MENU 2 Prompt action:', 1)
+        self.keys('Return')
+        output, _ = self.app.communicate(timeout=8)
+        self.assertIn('Analyze Changes:', output)
 
     def test_runtime_input_escape_cancels_before_prompt_generation(self):
         store = self.root / 'config' / 'prompt-picker'
@@ -332,12 +350,15 @@ class PickerGuiTests(unittest.TestCase):
         self.type_text('1. Git')
         self.keys('Return')
         self.wait_menu('MENU 1 1. Git:', 1)
-        self.type_text('2. Commit Changes')
+        self.type_text('Commit All Changes')
         self.keys('Return')
         self.wait_menu('MENU 2 Prompt action:', 1)
         self.keys('Return')
         output, _ = self.app.communicate(timeout=8)
-        self.assertIn('Please inspect the current `git status` and `git diff`', output)
+        row = next(line.split('\t') for line in
+                   (ROOT / 'default-prompts.tsv').read_text().splitlines()
+                   if line.startswith('git.commit_changes\t'))
+        self.assertEqual(output.strip(), base64.b64decode(row[7]).decode().strip())
 
     def test_multi_file_done_is_keyboard_reachable_and_activatable(self):
         self.type_text('7. Markdown')

@@ -1,53 +1,53 @@
-import pathlib
-import re
-import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
-
-SCRIPT = pathlib.Path(__file__).parents[1] / "prompt_picker.sh"
+import test_picker_ui
 
 
 class GitRemoveActionTests(unittest.TestCase):
-    def test_remove_uses_current_grouped_picker_api_and_preserves_git_prompt(self):
-        source = SCRIPT.read_text()
-        match = re.search(
-            r"show_remove_prompt\(\) \{(?P<body>.*?)\n\}", source, re.S
-        )
-        self.assertIsNotNone(match)
-        body = match.group("body")
+    def run_remove(self, cancel=False):
+        harness = test_picker_ui.PromptDeleteFlowTests(methodName='runTest')
+        with tempfile.TemporaryDirectory(prefix='picker-remove-') as directory:
+            root = Path(directory)
+            project = root / 'project'
+            project.mkdir()
+            (project / 'chosen.txt').write_text('chosen')
+            (project / 'other.txt').write_text('other')
 
-        self.assertIn('select_prompt_target_files remove "entity to remove" || return 0', body)
-        self.assertIn('target_entities="$SELECTED_TARGET_FILES"', body)
-        self.assertIn('SELECTION_SUMMARY="remove (Group 1 of 1): $target_entities"', body)
-        self.assertIn('selected entity or entities', body)
-        self.assertIn('copy_and_paste_prompt "$REMOVE_MESSAGE"', body)
-        self.assertNotIn('rofi -dmenu', body)
-        self.assertNotIn('selected_count', body)
+            def choose(request, _index):
+                title = harness.menu_title(request)
+                if title == 'Prompts:':
+                    return '1. Git'
+                if title == '1. Git:':
+                    return '2'
+                if title == 'Select Files/Folders To Remove project items:':
+                    if cancel:
+                        return None
+                    item = next(item for item in request['items'] if 'chosen.txt' in item)
+                    return test_picker_ui.stable_answer(request, item)
+                if title == 'Prompt action:':
+                    return 'Generate prompt'
+                return None
 
-    def test_remove_passes_payload_and_stops_cleanly_on_selection_failure(self):
-        source = SCRIPT.read_text()
-        body = re.search(r"show_remove_prompt\(\) \{(?P<body>.*?)\n\}", source, re.S).group("body")
-        script = f'''\
-select_prompt_target_files() {{ SELECTED_TARGET_FILES="$SELECTION"; return "${{SELECT_STATUS:-0}}"; }}
-copy_and_paste_prompt() {{ printf 'PROMPT=%s\\nSUMMARY=%s\\n' "$1" "$SELECTION_SUMMARY"; }}
-show_remove_prompt() {{{body}
-}}
-show_remove_prompt
-'''
-        success = subprocess.run(
-            ["bash"], input=script, text=True, capture_output=True,
-            env={"SELECTION": "src/a.cpp And src/b.cpp"}, check=True,
-        )
-        self.assertIn("PROMPT=Safely remove the selected entity or entities", success.stdout)
-        self.assertIn("appropriate Git operation", success.stdout)
-        self.assertIn("SUMMARY=remove (Group 1 of 1): src/a.cpp And src/b.cpp", success.stdout)
+            requests, process = harness.run_picker(root / 'config', choose, project)
+            return [harness.menu_title(request) for request in requests], process.stdout
 
-        failure = subprocess.run(
-            ["bash"], input=script, text=True, capture_output=True,
-            env={"SELECTION": "", "SELECT_STATUS": "1"}, check=True,
-        )
-        self.assertEqual(failure.stdout, "")
+    def test_remove_uses_catalog_body_and_selected_target(self):
+        titles, output = self.run_remove()
+        self.assertIn('Select Files/Folders To Remove project items:', titles)
+        self.assertIn('the file `chosen.txt`', output)
+        self.assertIn('`git rm`', output)
+        self.assertIn('Do not remove or modify any unselected files.', output)
+        self.assertIn('`git status`', output)
+        self.assertNotIn('other.txt', output)
+
+    def test_cancel_target_selection_stops_before_confirmation(self):
+        titles, output = self.run_remove(cancel=True)
+        self.assertIn('Select Files/Folders To Remove project items:', titles)
+        self.assertNotIn('Prompt action:', titles)
+        self.assertEqual(output, '')
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     unittest.main()
