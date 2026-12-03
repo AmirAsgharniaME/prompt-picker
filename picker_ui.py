@@ -837,6 +837,8 @@ def catalog_files_are_identical(script, environment=None):
     config_home = environment.get('XDG_CONFIG_HOME') or os.path.join(
         environment.get('HOME', os.path.expanduser('~')), '.config')
     live_catalog = os.path.join(config_home, 'prompt-picker', 'custom-prompts.tsv')
+    if os.path.exists(os.path.join(config_home, 'prompt-picker', 'category-order.tsv')):
+        return False
     repository_seed = os.path.join(os.path.dirname(os.path.abspath(script)),
                                    'default-prompts.tsv')
     try:

@@ -6,11 +6,79 @@
 SCRIPT_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")" || exit 1
 SCRIPT_DIR="$(dirname -- "$SCRIPT_PATH")"
 
+migrate_category_order() {
+    local directory="$1" catalog="$1/custom-prompts.tsv" sidecar="$1/category-order.tsv" lock_fd
+    [[ -f "$sidecar" ]] || return 0
+    exec {lock_fd}>"$directory/.lock" && flock -x "$lock_fd" || return 1
+    if [[ -f "$sidecar" ]]; then
+        python3 - "$catalog" "$sidecar" <<'PY'
+import base64
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+catalog, sidecar = map(Path, sys.argv[1:])
+try:
+    rows = catalog.read_text(encoding='utf-8').splitlines()
+    backup = sidecar.with_name(sidecar.name + '.migrated.bak')
+    if backup.exists():
+        raise FileExistsError(f'migration backup already exists: {backup}')
+    ordered = []
+    names = set()
+    for encoded in sidecar.read_text(encoding='utf-8').splitlines():
+        name = base64.b64decode(encoded, validate=True).decode('utf-8')
+        if not name.strip() or any(ord(char) < 32 or ord(char) == 127 for char in name) or name in names:
+            raise ValueError('invalid category order')
+        names.add(name)
+        ordered.append(encoded)
+    for row in rows:
+        fields = row.split('\t')
+        if fields[0] == '#CATEGORY':
+            if len(fields) != 2:
+                raise ValueError('invalid category record')
+            name = base64.b64decode(fields[1], validate=True).decode('utf-8')
+            if not name.strip() or any(ord(char) < 32 or ord(char) == 127 for char in name):
+                raise ValueError('invalid category record')
+            if name not in names:
+                names.add(name)
+                ordered.append(fields[1])
+    contents = ''.join('#CATEGORY\t' + name + '\n' for name in ordered)
+    contents += ''.join(row + '\n' for row in rows if not row.startswith('#CATEGORY\t'))
+    fd, temporary = tempfile.mkstemp(prefix='.catalog-migration.', dir=catalog.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(contents)
+        os.replace(temporary, catalog)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    sidecar.rename(backup)
+except (OSError, UnicodeError, ValueError) as error:
+    print(f'Could not migrate category ordering: {error}', file=sys.stderr)
+    raise SystemExit(1)
+PY
+        local result=$?
+        exec {lock_fd}>&-
+        return "$result"
+    fi
+    exec {lock_fd}>&-
+}
+
 sync_default_prompts() {
     local source="${XDG_CONFIG_HOME:-$HOME/.config}/prompt-picker/custom-prompts.tsv"
-    local destination="$SCRIPT_DIR/default-prompts.tsv" temporary
+    local destination="$SCRIPT_DIR/default-prompts.tsv" temporary lock_fd
     [[ -f "$source" ]] || { printf 'Prompt catalog does not exist: %s\n' "$source" >&2; return 1; }
-    if ! python3 - "$source" <<'PY'
+    migrate_category_order "${source%/*}" || return 1
+    exec {lock_fd}>"${source%/*}/.lock" || { printf 'Could not lock prompt storage.\n' >&2; return 1; }
+    flock -x "$lock_fd" || { exec {lock_fd}>&-; printf 'Could not lock prompt storage.\n' >&2; return 1; }
+    temporary=$(mktemp "$SCRIPT_DIR/.default-prompts.XXXXXXXXXXXX") || { exec {lock_fd}>&-; return 1; }
+    if ! cp -- "$source" "$temporary"; then
+        rm -f -- "$temporary"
+        exec {lock_fd}>&-
+        return 1
+    fi
+    if ! python3 - "$temporary" <<'PY'
 from pathlib import Path
 import sys
 
@@ -19,24 +87,37 @@ try:
 except (OSError, UnicodeError) as error:
     print(f'Could not read prompt catalog as UTF-8: {error}', file=sys.stderr)
     raise SystemExit(1)
+categories = set()
 for number, row in enumerate(text.splitlines(), 1):
+    if row.startswith('#CATEGORY\t'):
+        import base64
+        try:
+            fields = row.split('\t')
+            assert len(fields) == 2
+            category = base64.b64decode(fields[1], validate=True).decode('utf-8')
+            assert category.strip() and not any(ord(char) < 32 or ord(char) == 127 for char in category)
+            assert category not in categories
+            categories.add(category)
+        except (ValueError, UnicodeError, AssertionError):
+            print(f'Invalid category catalog row {number}.', file=sys.stderr)
+            raise SystemExit(1)
+        continue
     if row and len(row.split('\t')) not in (17, 18, 19, 20, 22):
         print(f'Invalid prompt catalog row {number}: expected 17–22 fields.', file=sys.stderr)
         raise SystemExit(1)
 PY
     then
-        return 1
-    fi
-    temporary=$(mktemp "$SCRIPT_DIR/.default-prompts.XXXXXXXXXXXX") || return 1
-    if ! cp -- "$source" "$temporary"; then
         rm -f -- "$temporary"
+        exec {lock_fd}>&-
         return 1
     fi
     if ! chmod 644 -- "$temporary" || ! mv -f -- "$temporary" "$destination"; then
         rm -f -- "$temporary"
+        exec {lock_fd}>&-
         printf 'Could not export prompt catalog to %s\n' "$destination" >&2
         return 1
     fi
+    exec {lock_fd}>&-
     printf 'Exported prompt catalog to %s\n' "$destination"
 }
 
@@ -563,6 +644,7 @@ custom_prompt_storage() {
         fi
         rm -f -- "$temporary"
     fi
+    [[ ! -f "$CATEGORY_ORDER_DB" ]] || migrate_category_order "$CUSTOM_PROMPT_DIR" || return 1
 }
 
 CUSTOM_PROMPT_CACHE_PATH=""
@@ -575,6 +657,7 @@ load_custom_prompts() {
     local target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 extra category name
     CUSTOM_IDS=(); CUSTOM_CATEGORIES=(); CUSTOM_NAMES=(); CUSTOM_RECORDS=()
     custom_prompt_storage || return 1
+    local CUSTOM_PROMPT_DB="${CUSTOM_PROMPT_READ_OVERRIDE:-$CUSTOM_PROMPT_DB}"
     [[ -f "$CUSTOM_PROMPT_DB" ]] || return 0
     # Keep the serialized catalog in this long-lived Bash worker. Stat the
     # file on each request so edits made by another picker process are seen.
@@ -590,6 +673,7 @@ load_custom_prompts() {
     while IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
         requires_user_input input_prompt_label64 input_placeholder64 input_placement \
         target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 extra; do
+        [[ "$id" == '#CATEGORY' ]] && continue
         if [[ -z "$body64" && -z "$extra" ]]; then
             body64="$reference_source"; reference_source="$references"; references="$target_source"
             target_source="$targets"; targets="$name64"; name64="$category64"; category64="SW1wb3J0ZWQ="
@@ -655,7 +739,7 @@ decode_prompt_body() {
 }
 
 delete_prompt_record() {
-    local kind="$1" id="$2" index temporary lock_fd matches=0 deleted_category
+    local kind="$1" id="$2" index lock_fd matches=0 deleted_category
     [[ "$kind" == custom && -n "$id" && "$id" != *[$'\t\n\r']* ]] || {
         report_prompt_error "Invalid prompt identity."; return 1;
     }
@@ -673,22 +757,16 @@ delete_prompt_record() {
         report_prompt_error "The prompt is missing or has duplicate saved records."
         return 1
     }
-    temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.prompt-delete.XXXXXXXXXXXX") || {
-        exec {lock_fd}>&-; report_prompt_error "Could not create a temporary prompt catalog."; return 1;
-    }
+    list_prompt_categories || { exec {lock_fd}>&-; return 1; }
+    local -a remaining_records=()
+    local remaining_count=0
     for index in "${!CUSTOM_RECORDS[@]}"; do
         [[ "${CUSTOM_IDS[index]}" == "$id" ]] && continue
-        printf '%s\n' "${CUSTOM_RECORDS[index]}" >> "$temporary" || {
-            rm -f -- "$temporary"; exec {lock_fd}>&-
-            report_prompt_error "Could not preserve existing prompts."; return 1;
-        }
+        remaining_records+=("${CUSTOM_RECORDS[index]}")
+        [[ "${CUSTOM_CATEGORIES[index]}" == "$deleted_category" ]] && ((remaining_count += 1))
     done
-    chmod 600 -- "$temporary" && mv -f -- "$temporary" "$CUSTOM_PROMPT_DB" || {
-        rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not save prompt deletion."; return 1;
-    }
-    CUSTOM_PROMPT_CACHE_SIGNATURE=""
-    load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
-    if (( ${PROMPT_CATEGORY_PROMPT_COUNTS["$deleted_category"]:-0} == 0 )); then
+    CUSTOM_RECORDS=("${remaining_records[@]}")
+    if (( remaining_count == 0 )); then
         remove_prompt_category_from_list "$deleted_category"
     fi
     save_category_order '' '' '' || { exec {lock_fd}>&-; return 1; }
@@ -716,6 +794,7 @@ save_prompt_order() {
     local index insertion_position count current_id temporary record emitted=0 found_target=0
     local -a peers=() ordered_category=() output_records=()
     [[ "$prompt_kind" == custom ]] || { report_prompt_error "Unknown prompt record type."; return 1; }
+    local CUSTOM_PROMPT_READ_OVERRIDE="${6:-}"
     load_custom_prompts || return 1
     local target_record=""
     for index in "${!CUSTOM_IDS[@]}"; do
@@ -759,6 +838,13 @@ save_prompt_order() {
     temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.custom-prompts-order.XXXXXXXXXXXX") || {
         report_prompt_error "Could not create a temporary prompt catalog."; return 1;
     }
+    while IFS= read -r record || [[ -n "$record" ]]; do
+        if [[ "$record" == $'#CATEGORY\t'* ]]; then
+            printf '%s\n' "$record" >> "$temporary" || {
+                rm -f -- "$temporary"; report_prompt_error "Could not preserve category order."; return 1;
+            }
+        fi
+    done < "${CUSTOM_PROMPT_READ_OVERRIDE:-$CUSTOM_PROMPT_DB}"
     for record in "${output_records[@]}"; do
         printf '%s\n' "$record" >> "$temporary" || {
             rm -f -- "$temporary"; report_prompt_error "Could not write prompt order."; return 1;
@@ -771,11 +857,13 @@ save_prompt_order() {
 }
 
 load_category_order() {
-    local category64 category index
+    local category64 category index marker rest
     CATEGORY_ORDER_NAMES=()
     custom_prompt_storage || return 1
-    [[ -f "$CATEGORY_ORDER_DB" ]] || return 0
-    while IFS= read -r category64 || [[ -n "$category64" ]]; do
+    [[ -f "$CUSTOM_PROMPT_DB" ]] || return 0
+    while IFS=$'\t' read -r marker category64 rest; do
+        [[ "$marker" == '#CATEGORY' ]] || continue
+        [[ -z "$rest" ]] || { report_prompt_error "Invalid saved category ordering record."; return 1; }
         [[ -n "$category64" ]] || {
             report_prompt_error "Invalid saved category ordering record."
             return 1
@@ -794,7 +882,7 @@ load_category_order() {
             return 1
         done
         CATEGORY_ORDER_NAMES+=("$category")
-    done < "$CATEGORY_ORDER_DB"
+    done < "$CUSTOM_PROMPT_DB"
 }
 
 apply_saved_category_order() {
@@ -861,20 +949,23 @@ save_category_order() {
     else
         ordered=("${PROMPT_CATEGORIES[@]}")
     fi
-    temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.category-order.XXXXXXXXXXXX") || {
+    temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.catalog-order.XXXXXXXXXXXX") || {
         report_prompt_error "Could not create temporary category ordering file."
         return 1
     }
     for category in "${ordered[@]}"; do
-        printf '%s\n' "$(printf '%s' "$category" | base64 -w 0)" >> "$temporary" || {
+        printf '#CATEGORY\t%s\n' "$(printf '%s' "$category" | base64 -w 0)" >> "$temporary" || {
             rm -f -- "$temporary"
             report_prompt_error "Could not write category ordering."
             return 1
         }
     done
-    if [[ -s "$temporary" ]]; then
-        if mv -f -- "$temporary" "$CATEGORY_ORDER_DB"; then return 0; fi
-    elif rm -f -- "$CATEGORY_ORDER_DB" "$temporary"; then
+    local record
+    for record in "${CUSTOM_RECORDS[@]}"; do
+        printf '%s\n' "$record" >> "$temporary" || { rm -f -- "$temporary"; return 1; }
+    done
+    if chmod 600 -- "$temporary" && mv -f -- "$temporary" "$CUSTOM_PROMPT_DB"; then
+        CUSTOM_PROMPT_CACHE_SIGNATURE=""
         return 0
     fi
     rm -f -- "$temporary"
@@ -1112,14 +1203,16 @@ save_prompt_edit() {
             report_prompt_error "Could not write custom prompt."
             return 1
         }
-        if mv -f -- "$temporary" "$CUSTOM_PROMPT_DB"; then
-            if ! save_prompt_order custom "$identifier" "$category" "$order_mode" "$order_position"; then
-                exec {lock_fd}>&-
-                return 1
-            fi
-            exec {lock_fd}>&-
-            return 0
-        fi
+        for existing_id in "${PROMPT_CATEGORIES[@]}"; do
+            printf '#CATEGORY\t%s\n' "$(printf '%s' "$existing_id" | base64 -w 0)" >> "$temporary" || {
+                rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not preserve category order."; return 1;
+            }
+        done
+        save_prompt_order custom "$identifier" "$category" "$order_mode" "$order_position" "$temporary"
+        local result=$?
+        rm -f -- "$temporary"
+        exec {lock_fd}>&-
+        return "$result"
     elif [[ "$kind" == custom ]]; then
         load_custom_prompts || { rm -f -- "$temporary"; exec {lock_fd}>&-; return 1; }
         local found_custom=0
@@ -1145,14 +1238,11 @@ save_prompt_edit() {
         printf '%s\n' "$record" >> "$temporary" || {
             rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not write custom prompt."; return 1;
         }
-        if mv -f -- "$temporary" "$CUSTOM_PROMPT_DB"; then
-            if ! save_prompt_order "$kind" "$id" "$category" "$order_mode" "$order_position"; then
-                exec {lock_fd}>&-
-                return 1
-            fi
-            exec {lock_fd}>&-
-            return 0
-        fi
+        save_prompt_order "$kind" "$id" "$category" "$order_mode" "$order_position" "$temporary"
+        local result=$?
+        rm -f -- "$temporary"
+        exec {lock_fd}>&-
+        return "$result"
     else
         rm -f -- "$temporary"
         exec {lock_fd}>&-
@@ -1244,12 +1334,11 @@ rename_prompt_category() {
             rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not write renamed prompts."; return 1;
         }
     done
-    chmod 600 -- "$temporary" && mv -f -- "$temporary" "$CUSTOM_PROMPT_DB" || {
-        rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not save renamed prompts."; return 1;
-    }
-    CUSTOM_PROMPT_CACHE_SIGNATURE=""
-    load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
-    [[ "$old_category" == "$new_category" ]] || remove_prompt_category_from_list "$old_category"
+    mapfile -t CUSTOM_RECORDS < "$temporary"
+    rm -f -- "$temporary"
+    for index in "${!PROMPT_CATEGORIES[@]}"; do
+        [[ "${PROMPT_CATEGORIES[index]}" == "$old_category" ]] && PROMPT_CATEGORIES[index]="$new_category"
+    done
     save_category_order "$new_category" "$mode" "$requested_position" || { exec {lock_fd}>&-; return 1; }
     exec {lock_fd}>&-
 }
@@ -1273,11 +1362,8 @@ delete_prompt_category() {
             rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not preserve prompts."; return 1;
         }
     done
-    chmod 600 -- "$temporary" && mv -f -- "$temporary" "$CUSTOM_PROMPT_DB" || {
-        rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not save category deletion."; return 1;
-    }
-    CUSTOM_PROMPT_CACHE_SIGNATURE=""
-    load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
+    mapfile -t CUSTOM_RECORDS < "$temporary"
+    rm -f -- "$temporary"
     remove_prompt_category_from_list "$category"
     save_category_order '' '' '' || { exec {lock_fd}>&-; return 1; }
     exec {lock_fd}>&-

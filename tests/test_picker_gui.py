@@ -484,7 +484,8 @@ class PickerGuiTests(unittest.TestCase):
         self.xdo('windowactivate', '--sync', dialog)
         self.keys('Tab', 'Return')
         self.wait_menu('MENU 1 GUI Delete Category:', 2)
-        self.assertEqual(database.read_text(), second + '\n')
+        self.assertEqual([row for row in database.read_text().splitlines()
+                          if not row.startswith('#CATEGORY\t')], [second])
         self.assertIn("MENU 1 GUI Delete Category: ['1. GUI Sibling Prompt']",
                       self.log_path.read_text())
         self.keys('Escape')
@@ -563,7 +564,8 @@ class PickerGuiTests(unittest.TestCase):
         self.xdo('click', '1')
         self.wait_menu('MENU 0 Prompts:', 3)
 
-        records = [row.split('\t') for row in database.read_text().splitlines()]
+        records = [row.split('\t') for row in database.read_text().splitlines()
+                   if not row.startswith('#CATEGORY\t')]
         created = next(row for row in records
                        if base64.b64decode(row[2]).decode() == 'GUI Created Prompt')
         self.assertEqual(base64.b64decode(created[1]).decode(), 'GUI Create Category')
@@ -572,10 +574,8 @@ class PickerGuiTests(unittest.TestCase):
         self.assertEqual((created[3], created[4], created[5], created[6], created[8]),
                          ('No', '-', 'No', '-', 'No'))
         self.assertEqual(created[11:14], ['top', 'top', 'top'])
-        ordering = [row.split('\t') for row in
-                    (store / 'prompt-order.tsv').read_text().splitlines()]
-        category_order = [row[2] for row in ordering
-                          if base64.b64decode(row[0]).decode() == 'GUI Create Category']
+        category_order = [row[0] for row in records
+                          if base64.b64decode(row[1]).decode() == 'GUI Create Category']
         self.assertEqual(category_order, ['gui-create-seed', created[0]])
 
     def test_add_prompt_with_git_diff_and_status_saves_and_runs_after_reopening_category(self):
@@ -606,7 +606,9 @@ class PickerGuiTests(unittest.TestCase):
         self.wait_menu('MENU 0 Prompts:', 2)
 
         database = self.root / 'config' / 'prompt-picker' / 'custom-prompts.tsv'
-        fields = database.read_text().strip().split('\t')
+        fields = next(row.split('\t') for row in database.read_text().splitlines()
+                      if not row.startswith('#CATEGORY\t') and
+                      base64.b64decode(row.split('\t')[2]).decode() == 'GUI Created Diff')
         self.assertEqual(fields[3:7], ['No', '-', 'No', '-'])
         self.assertEqual(fields[14], 'Yes')
         self.assertEqual(fields[15:17], ['Yes', 'bottom'])
@@ -638,10 +640,11 @@ class PickerGuiTests(unittest.TestCase):
         self.keys('Tab', 'Tab', 'Return')
         self.wait_menu('MENU 0 Prompts:', 2)
 
-        saved_categories = [base64.b64decode(row).decode() for row in
-                            (store / 'category-order.tsv').read_text().splitlines()]
+        saved_categories = [base64.b64decode(row.split('\t')[1]).decode() for row in
+                            (store / 'custom-prompts.tsv').read_text().splitlines()
+                            if row.startswith('#CATEGORY\t')]
         self.assertEqual(saved_categories[0], 'GUI New Category')
-        self.assertFalse((store / 'custom-prompts.tsv').exists())
+        self.assertTrue((store / 'custom-prompts.tsv').exists())
         latest_menu = self.log_path.read_text().split('MENU 0 Prompts:')[-1]
         self.assertIn('GUI New Category', latest_menu)
 
@@ -723,7 +726,8 @@ class PickerGuiTests(unittest.TestCase):
         self.click_prompt_action('Edit')
         self.wait_dialog('Edit Prompt: Edit Dev')
         self.keys('Escape')
-        self.assertEqual(database.read_text().splitlines(), [records[1], records[3]])
+        self.assertEqual([row for row in database.read_text().splitlines()
+                          if not row.startswith('#CATEGORY\t')], [records[1], records[3]])
 
     def test_prompt_controls_work_when_dev_toolbox_is_opened_first(self):
         store = self.root / 'config' / 'prompt-picker'
@@ -750,7 +754,8 @@ class PickerGuiTests(unittest.TestCase):
         self.wait_dialog()
         self.keys('Tab', 'Return')
         self.wait_menu('MENU 1 Root Switch Test:', count + 1)
-        self.assertEqual(database.read_text(), edit_dev + '\n')
+        self.assertEqual([row for row in database.read_text().splitlines()
+                          if not row.startswith('#CATEGORY\t')], [edit_dev])
 
 
 if __name__ == '__main__':

@@ -1,4 +1,5 @@
 import base64
+import fcntl
 import importlib.util
 import json
 import os
@@ -1927,7 +1928,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.run_picker(config.name, choose)
 
         self.assertEqual(visited_categories, category_pages)
-        self.assertEqual(len(defaults), len(self.script.with_name('default-prompts.tsv').read_text().splitlines()))
+        self.assertEqual(len(defaults), sum(not row.startswith('#CATEGORY\t') for row in self.script.with_name('default-prompts.tsv').read_text().splitlines()))
 
     def run_add_prompt(self, config_home, *, placement, category, name='Added Prompt',
                        body='Added body', targets='No', target_source='-',
@@ -2130,9 +2131,9 @@ class PromptDeleteFlowTests(unittest.TestCase):
 
         _requests, _process = self.run_picker(config.name, choose)
         self.assertEqual(state['items'][0], '1. Switch Branch')
-        rows = [line.split('\t') for line in (store / 'custom-prompts.tsv').read_text().splitlines()]
+        rows = [line.split('\t') for line in (store / 'custom-prompts.tsv').read_text().splitlines() if not line.startswith('#CATEGORY\t')]
         self.assertEqual(rows[0][0], 'git.switch_branch')
-        self.assertEqual(len(rows), len(self.script.with_name('default-prompts.tsv').read_text().splitlines()))
+        self.assertEqual(len(rows), sum(not row.startswith('#CATEGORY\t') for row in self.script.with_name('default-prompts.tsv').read_text().splitlines()))
         self.assertFalse((store / 'builtin-prompts.tsv').exists())
         self.assertFalse((store / 'builtin-overrides.tsv').exists())
 
@@ -2259,7 +2260,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         config = self.make_no_list_config()
         self.addCleanup(config.cleanup)
         rows = [line.split('\t') for line in
-                self.script.with_name('default-prompts.tsv').read_text().splitlines()]
+                self.script.with_name('default-prompts.tsv').read_text().splitlines() if not line.startswith('#CATEGORY\t')]
         git_rows = [row for row in rows if base64.b64decode(row[1]).decode() == '1. Git']
         self.assertEqual([base64.b64decode(row[2]).decode() for row in git_rows], [
             'Commit All Changes', 'Commit Selected Files', 'Remove', 'Rename', 'Move',
@@ -2384,7 +2385,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             references='Yes', reference_source='-', order_mode='Last')
 
         self.assertEqual(process.stdout, '')
-        saved_records = [line.split('\t') for line in db.read_text().splitlines()]
+        saved_records = [line.split('\t') for line in db.read_text().splitlines() if not line.startswith('#CATEGORY\t')]
         self.assertEqual(len(saved_records), 2)
         preserved = next(record for record in saved_records if record[0] == 'existing-1')
         self.assertEqual(base64.b64decode(preserved[2]).decode(), 'Keep This Prompt')
@@ -2432,7 +2433,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             git_diff_placement='top', reference_item_source='git_changed')
         self.assertEqual(process.stdout, '')
         database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
-        fields = database.read_text().strip().split('\t')
+        fields = next(row for row in database.read_text().splitlines() if not row.startswith('#CATEGORY\t')).split('\t')
         self.assertEqual(len(fields), 20)
         self.assertEqual(fields[17:20], ['markdown', 'top', 'git_changed'])
         self.assertEqual(fields[8], 'Yes')
@@ -2487,7 +2488,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             requires_user_input='Yes', input_prompt_label='Custom input:',
             target_label='Changed file:', reference_label='Read-only guide:')
         database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
-        fields = database.read_text().strip().split('\t')
+        fields = next(row for row in database.read_text().splitlines() if not row.startswith('#CATEGORY\t')).split('\t')
         self.assertEqual(len(fields), 22)
         self.assertEqual(base64.b64decode(fields[9]).decode(), 'Custom input:')
         self.assertEqual(base64.b64decode(fields[20]).decode(), 'Changed file:')
@@ -2640,7 +2641,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             'Requires custom text input at runtime? (Yes / No)', 'Prompt Body:',
         } for title in titles))
         database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
-        fields = database.read_text().strip().split('\t')
+        fields = next(row for row in database.read_text().splitlines() if not row.startswith('#CATEGORY\t')).split('\t')
         self.assertEqual((fields[3], fields[4], fields[5], fields[6], fields[8]),
                          ('Yes', '-', 'Yes', '-', 'Yes'))
         self.assertEqual(base64.b64decode(fields[2]).decode(), 'Review Change')
@@ -2697,12 +2698,12 @@ class PromptDeleteFlowTests(unittest.TestCase):
                     name='Added', body='added body', order_mode=mode, position=position)
 
                 stored = [line.split('\t') for line in
-                          (store / 'custom-prompts.tsv').read_text().splitlines()]
+                          (store / 'custom-prompts.tsv').read_text().splitlines() if not line.startswith('#CATEGORY\t')]
                 added_id = next(row[0] for row in stored
                                 if base64.b64decode(row[2]).decode() == 'Added')
                 decoded = [(base64.b64decode(row.split('\t')[1]).decode(),
                             row.split('\t')[0])
-                           for row in (store / 'custom-prompts.tsv').read_text().splitlines()]
+                           for row in (store / 'custom-prompts.tsv').read_text().splitlines() if not row.startswith('#CATEGORY\t')]
                 target_order = [prompt_id for category, prompt_id in decoded
                                 if category == 'Ordering']
                 self.assertEqual(target_order, [added_id if item == 'added' else item
@@ -2732,13 +2733,13 @@ class PromptDeleteFlowTests(unittest.TestCase):
             name='New Category Prompt', body='new category body', order_mode='First')
 
         stored = [line.split('\t') for line in
-                  (Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv').read_text().splitlines()]
+                  (Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv').read_text().splitlines() if not line.startswith('#CATEGORY\t')]
         self.assertEqual(len(stored), 1)
         self.assertEqual(base64.b64decode(stored[0][1]).decode(), 'Created Category')
         self.assertEqual(base64.b64decode(stored[0][2]).decode(), 'New Category Prompt')
         self.assertFalse((Path(config.name) / 'prompt-picker' / 'prompt-order.tsv').exists())
-        category_order = (Path(config.name) / 'prompt-picker' / 'category-order.tsv').read_text()
-        self.assertIn(self.encoded('Created Category'), category_order.splitlines())
+        catalog = (Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv').read_text()
+        self.assertIn('#CATEGORY\t' + self.encoded('Created Category'), catalog.splitlines())
         category_menu = [item for item in requests if self.menu_title(item) == 'Prompts:'][-1]
         self.assertIn('Created Category', category_menu['items'])
 
@@ -2759,8 +2760,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(process.stdout, '')
         self.assertEqual(visible[:3], [
             'Category Alpha', 'Created Empty Category', 'Category Beta'])
-        saved_order = [base64.b64decode(row).decode() for row in
-                       (store / 'category-order.tsv').read_text().splitlines()]
+        saved_order = [base64.b64decode(row.split('\t')[1]).decode() for row in
+                       (store / 'custom-prompts.tsv').read_text().splitlines() if row.startswith('#CATEGORY\t')]
         self.assertEqual(saved_order[:3], [
             'Category Alpha', 'Created Empty Category', 'Category Beta'])
         prompts_request = next(
@@ -2775,7 +2776,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(empty_category['prompt_count'], 0)
         self.assertEqual(prompts_request['items'][empty_category['row']],
                          'Created Empty Category')
-        stored_prompts = (store / 'custom-prompts.tsv').read_text().splitlines()
+        stored_prompts = [row for row in (store / 'custom-prompts.tsv').read_text().splitlines() if not row.startswith('#CATEGORY\t')]
         self.assertEqual(len(stored_prompts), 2)
         self.assertNotIn(self.encoded('Created Empty Category'),
                          [row.split('\t')[1] for row in stored_prompts])
@@ -2964,7 +2965,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         refreshed = [item for item in requests if self.menu_title(item) == 'Test Category:']
         self.assertEqual(len(refreshed), 2)
         self.assertEqual(refreshed[-1]['items'], ['1. Second Prompt'])
-        self.assertEqual(db.read_text(), second + '\ttree\tbottom\n')
+        self.assertEqual(db.read_text(), '#CATEGORY\t' + self.encoded('Test Category') + '\n' + second + '\ttree\tbottom\n')
         self.assertNotIn('first body', db.read_text())
         self.assertEqual(process.stdout, '')
         self.assert_stale_prompt_cannot_run(config.name, 'run_saved_prompt "custom-1"',
@@ -3028,7 +3029,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                             if self.menu_title(item) == 'Test Category:']
         self.assertEqual(len(submenu_requests), 3)
         self.assertEqual(submenu_requests[-1]['items'], ['1. Second Prompt'])
-        self.assertEqual(db.read_text(), second + '\ttree\tbottom\n')
+        self.assertEqual(db.read_text(), '#CATEGORY\t' + self.encoded('Test Category') + '\n' + second + '\ttree\tbottom\n')
         self.assertIn('prompt is missing or has duplicate saved records', process.stderr)
 
     def test_deleting_last_prompt_removes_empty_category_but_keeps_catalog_file(self):
@@ -3088,12 +3089,12 @@ class PromptDeleteFlowTests(unittest.TestCase):
             return None
 
         _requests, process = self.run_picker(config.name, choose)
-        rows = [row.split('\t') for row in custom.read_text().splitlines()]
+        rows = [row.split('\t') for row in custom.read_text().splitlines() if not row.startswith('#CATEGORY\t')]
         self.assertEqual([base64.b64decode(row[1]).decode() for row in rows],
                          ['Renamed Work', 'Renamed Work'])
         self.assertEqual([row[0] for row in rows], ['category-a', 'category-b'])
-        ordered_categories = [base64.b64decode(row).decode()
-                              for row in category_order.read_text().splitlines()]
+        ordered_categories = [base64.b64decode(row.split('\t')[1]).decode()
+                              for row in custom.read_text().splitlines() if row.startswith('#CATEGORY\t')]
         self.assertEqual(ordered_categories, ['Renamed Work'])
         self.assertFalse((store / 'prompt-order.tsv').exists())
         self.assertEqual(process.stderr, '')
@@ -3128,8 +3129,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
             return None
 
         self.run_picker(config.name, choose)
-        ordered_categories = [base64.b64decode(row).decode()
-                              for row in category_order.read_text().splitlines()]
+        ordered_categories = [base64.b64decode(row.split('\t')[1]).decode()
+                              for row in custom.read_text().splitlines() if row.startswith('#CATEGORY\t')]
         self.assertEqual(ordered_categories[:2], ['Alpha Group', 'Gamma Group'])
         self.assertEqual(ordered_categories[-1], 'Beta Group')
         self.assertEqual(len(ordered_categories), len(set(ordered_categories)))
@@ -3162,9 +3163,9 @@ class PromptDeleteFlowTests(unittest.TestCase):
             return None
 
         _requests, process = self.run_picker(config.name, choose)
-        self.assertEqual([row.split('\t')[0] for row in custom.read_text().splitlines()], ['keep'])
-        ordered_categories = [base64.b64decode(row).decode()
-                              for row in category_order.read_text().splitlines()]
+        self.assertEqual([row.split('\t')[0] for row in custom.read_text().splitlines() if not row.startswith('#CATEGORY\t')], ['keep'])
+        ordered_categories = [base64.b64decode(row.split('\t')[1]).decode()
+                              for row in custom.read_text().splitlines() if row.startswith('#CATEGORY\t')]
         self.assertEqual(ordered_categories, ['Keep'])
         self.assertFalse((store / 'builtin-overrides.tsv').exists())
         self.assertFalse((store / 'prompt-order.tsv').exists())
@@ -3194,7 +3195,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             return None
 
         requests, _process = self.run_picker(config.name, choose)
-        rows = custom.read_text().splitlines()
+        rows = [row for row in custom.read_text().splitlines() if not row.startswith('#CATEGORY\t')]
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].split('\t')[0], 'state.create')
         self.assertFalse((store / 'builtin-overrides.tsv').exists())
@@ -3216,8 +3217,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.run_picker(config.name, cancel_at_prompts)
         seeded = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
         self.assertEqual(seeded.read_bytes(), self.script.with_name('default-prompts.tsv').read_bytes())
-        rows = [line.split('\t') for line in seeded.read_text().splitlines()]
-        self.assertEqual(len(rows), len(self.script.with_name('default-prompts.tsv').read_text().splitlines()))
+        rows = [line.split('\t') for line in seeded.read_text().splitlines() if not line.startswith('#CATEGORY\t')]
+        self.assertEqual(len(rows), sum(not row.startswith('#CATEGORY\t') for row in self.script.with_name('default-prompts.tsv').read_text().splitlines()))
         self.assertTrue(all(len(row) in (19, 20, 21, 22) for row in rows))
         self.assertTrue(all(row[18] == 'bottom' for row in rows))
         self.assertEqual(len({row[0] for row in rows}), len(rows))
@@ -3249,6 +3250,89 @@ class PromptDeleteFlowTests(unittest.TestCase):
             self.assertEqual(list(root.glob('default-prompts.tsv.bak.*')), [])
             self.assertIn('Exported', result.stdout)
 
+    def test_migration_preserves_empty_categories_and_is_idempotent(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        store = Path(config.name) / 'prompt-picker'
+        store.mkdir()
+        catalog = store / 'custom-prompts.tsv'
+        original = self.custom_record('id', 'Populated', 'Prompt', 'body') + '\n'
+        catalog.write_text(original)
+        sidecar = store / 'category-order.tsv'
+        sidecar_contents = self.encoded('Empty') + '\n' + self.encoded('Populated') + '\n'
+        sidecar.write_text(sidecar_contents)
+
+        requests, _ = self.run_picker(config.name, lambda request, index: None)
+        menu = next(item for item in requests if self.menu_title(item) == 'Prompts:')
+        self.assertLess(menu['items'].index('Empty'), menu['items'].index('Populated'))
+        self.assertFalse(sidecar.exists())
+        self.assertEqual((store / 'category-order.tsv.migrated.bak').read_text(), sidecar_contents)
+        migrated = catalog.read_bytes()
+        self.assertIn(('#CATEGORY\t' + self.encoded('Empty') + '\n').encode(), migrated)
+        self.assertTrue(migrated.endswith(original.encode()))
+        self.run_picker(config.name, lambda request, index: None)
+        self.assertEqual(catalog.read_bytes(), migrated)
+
+    def test_sync_migrates_and_round_trips_empty_categories(self):
+        with tempfile.TemporaryDirectory(prefix='picker-catalog-roundtrip-') as directory:
+            root = Path(directory) / 'tool'
+            root.mkdir()
+            script = root / 'prompt_picker.sh'
+            shutil.copyfile(self.script, script)
+            seed = root / 'default-prompts.tsv'
+            seed.write_text('old\n')
+            config = Path(directory) / 'config'
+            store = config / 'prompt-picker'
+            store.mkdir(parents=True)
+            catalog = store / 'custom-prompts.tsv'
+            catalog.write_text(self.custom_record('id', 'Populated', 'Prompt', 'body') + '\n')
+            (store / 'category-order.tsv').write_text(self.encoded('Empty') + '\n')
+            environment = dict(os.environ, XDG_CONFIG_HOME=str(config))
+            result = subprocess.run(['bash', str(script), '--sync-default-prompts'],
+                                    env=environment, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(seed.read_bytes(), catalog.read_bytes())
+            self.assertIn('#CATEGORY\t' + self.encoded('Empty'), seed.read_text().splitlines())
+            self.assertTrue((store / 'category-order.tsv.migrated.bak').exists())
+            catalog.unlink()
+            second_config = self.make_no_list_config()
+            self.addCleanup(second_config.cleanup)
+            second_store = Path(second_config.name) / 'prompt-picker'
+            second_store.mkdir()
+            shutil.copyfile(seed, second_store / 'custom-prompts.tsv')
+            requests, _ = self.run_picker(second_config.name, lambda request, index: None)
+            menu = next(item for item in requests if self.menu_title(item) == 'Prompts:')
+            self.assertIn('Empty', menu['items'])
+
+    def test_catalog_with_explicit_empty_category_loads_without_sidecar(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        store = Path(config.name) / 'prompt-picker'
+        store.mkdir()
+        (store / 'custom-prompts.tsv').write_text('#CATEGORY\t' + self.encoded('Empty') + '\n')
+        requests, _ = self.run_picker(config.name, lambda request, index: None)
+        menu = next(item for item in requests if self.menu_title(item) == 'Prompts:')
+        self.assertIn('Empty', menu['items'])
+        self.assertFalse((store / 'category-order.tsv').exists())
+
+    def test_invalid_sidecar_does_not_change_catalog_or_create_backup(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        store = Path(config.name) / 'prompt-picker'
+        store.mkdir()
+        catalog = store / 'custom-prompts.tsv'
+        original = self.custom_record('id', 'Category', 'Prompt', 'body') + '\n'
+        catalog.write_text(original)
+        sidecar = store / 'category-order.tsv'
+        sidecar.write_text('invalid base64!\n')
+        environment = dict(os.environ, XDG_CONFIG_HOME=config.name)
+        result = subprocess.run(['bash', str(self.script), '--sync-default-prompts'],
+                                env=environment, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(catalog.read_text(), original)
+        self.assertTrue(sidecar.exists())
+        self.assertFalse((store / 'category-order.tsv.migrated.bak').exists())
+
     def test_sync_cli_rejects_invalid_catalog_without_changing_seed(self):
         with tempfile.TemporaryDirectory(prefix='picker-catalog-invalid-export-') as directory:
             root = Path(directory) / 'tool'
@@ -3268,6 +3352,39 @@ class PromptDeleteFlowTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(seed.read_bytes(), b'prior repository seed\n')
             self.assertEqual(list(root.glob('default-prompts.tsv.bak.*')), [])
+
+    def test_sync_waits_for_catalog_writer_and_exports_its_completed_update(self):
+        with tempfile.TemporaryDirectory(prefix='picker-sync-lock-') as directory:
+            root = Path(directory) / 'tool'
+            root.mkdir()
+            script = root / 'prompt_picker.sh'
+            shutil.copyfile(self.script, script)
+            seed = root / 'default-prompts.tsv'
+            seed.write_text('original seed\n')
+            config_home = Path(directory) / 'config'
+            store = config_home / 'prompt-picker'
+            store.mkdir(parents=True)
+            live_path = store / 'custom-prompts.tsv'
+            live_path.write_text(self.custom_record('old', 'Category', 'Old', 'old') + '\n')
+            updated = self.custom_record('new', 'Category', 'New', 'new') + '\n'
+            environment = os.environ.copy()
+            environment['XDG_CONFIG_HOME'] = str(config_home)
+            with (store / '.lock').open('w') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                process = subprocess.Popen(['bash', str(script), '--sync-default-prompts'],
+                                           cwd=root, env=environment,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           text=True)
+                try:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        process.wait(timeout=0.2)
+                    self.assertEqual(seed.read_text(), 'original seed\n')
+                    live_path.write_text(updated)
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                _stdout, stderr = process.communicate(timeout=10)
+            self.assertEqual(process.returncode, 0, stderr)
+            self.assertEqual(seed.read_text(), updated)
 
     def test_backup_patterns_are_ignored(self):
         ignore_rules = (path.parent / '.gitignore').read_text().splitlines()

@@ -1,108 +1,508 @@
-# Menu Architecture and Dispatch Report
+# Unified Catalog Implementation
 
-## Scope and Evidence
+Category records use `#CATEGORY` followed by a base64-encoded name. Their order in the catalog defines category order, including empty categories. Legacy prompt-only catalogs remain supported. The locked migration incorporates the old sidecar, atomically replaces the catalog, and preserves the sidecar as `category-order.tsv.migrated.bak`. Category and prompt changes replace the complete catalog under the storage lock. Sync validates and exports category records with prompts. GTK avoids treating an unmigrated sidecar as already synchronized.
 
-This report compares the working tree with `HEAD`. The earlier review documented the dispatch and Escape changes, their tests, and the README and inventory updates. The subsequent implementation session removed an unused helper, refreshed the shell header, and replaced the helper-specific tests. This report is untracked, so ordinary `git diff` does not include its contents; no changes were staged when inspected. `HEAD` references identify the pre-diff version. Shell line references from the earlier review are approximate after the later cleanup; function names identify the current code.
+Validation: `bash -n prompt_picker.sh` passed; `python3 -m unittest discover -s tests` passed 236 tests (21 skipped). The targeted X11 empty-category flow passed. A broader opt-in GTK run was interrupted after a window-focus timeout in the prompt editor flow; it did not complete.
 
-The repository diff shows no change to `default-prompts.tsv`; its SHA-256 remained `f90385770d3d0131410976fd2cdea9e649d7a818810527e6351163363b93bbe1` across the implementation session and at this review. The implementation session used temporary configuration directories for its added tests and did not intentionally write live configuration. Live configuration was not inspected or independently compared, so its unchanged state cannot be established from Git or a file baseline. The diff cannot establish changes outside this repository or historical intent.
+The following is the exact zero-context working-tree diff for the code, seed, and tests relative to the checkout baseline; it includes any changes that were already present before this implementation.
 
-## 1. Precise Summary of Changes
-
-- `prompt_picker.sh:49` captures launch context and starts GTK; its worker coordinates catalog storage, categories, prompts, context, assembly, confirmation, and clipboard operations (`prompt_picker.sh:79`, `prompt_picker.sh:562`, `prompt_picker.sh:1340`, `prompt_picker.sh:1613`). The diff replaces category-specific dispatch with a shared category loop (`prompt_picker.sh:1727`) and changes the internal submenu result to an explicit `SELECT` tag plus ID (`prompt_picker.sh:1607`).
-- The earlier diff removed `run_git_prompt_operation`, `show_git_prompts_menu`, the other named category wrappers, `handle_prompt_submenu_selection`, and `run_category_menu` (for example, `HEAD:prompt_picker.sh:634`, `HEAD:prompt_picker.sh:2176`, and `HEAD:prompt_picker.sh:2426`). It also removed legacy shell prompt constructors, hardcoded action constants, rename/move helpers, and the post-menu C++ pipeline case (`HEAD:prompt_picker.sh:2684`). The diff alone does not establish equivalent behavior for every deleted path.
-- `picker_ui.py:862` owns the GTK window, worker connections, history, and presentation. The production UI change is confined to Escape: it goes back when the current history index is positive and closes at the root (`picker_ui.py:2557`). Existing mouse and keyboard selection routes still converge on `accept` and `commit_choice` (`picker_ui.py:1612`, `picker_ui.py:2438`, `picker_ui.py:2468`).
-- `tests/test_picker_ui.py:2230` adds an integration test for Git, a numbered built-in category, and a custom category using identical indexed dispatch; `tests/test_picker_ui.py:2258` updates the branch test to supply required input and compare the assembled result with the seed. `tests/test_picker_gui.py:197` updates an existing Back test; `tests/test_picker_gui.py:219` and `tests/test_picker_gui.py:226` add Escape and Git execution checks; `tests/test_picker_gui.py:349` compares GUI output with the seed.
-- `README.md:49` describes shared indexed dispatch and `README.md:94` documents Escape. `README.md:38` and `FILEPATH.md:10` now include this report. `project_context.py`, `project_candidate_scanner.py`, `prompt_assembly.py`, and `default-prompts.tsv` have no changes in the inspected diff; they remain dependencies of the paths described below.
-
-**Additional changes in the subsequent implementation session:**
-
-- `prompt_picker.sh` removes `show_remove_prompt`, which the earlier review found had no production caller after the dispatcher refactor, and replaces the outdated header with a description of the catalog-driven picker. Removing an unreachable helper reduces misleading legacy code; the header has no runtime effect. The supported catalog Remove path continues through the shared runner, with no intended user-visible change from this cleanup.
-- `tests/test_git_remove.py` replaces two tests extracting and stubbing that helper with two tests using the actual catalog/menu worker. They check a selected file and the seed's Git safety instructions, and cancellation before confirmation. This tests supported behavior instead of an unreachable implementation; it does not prove all Remove selections or UI interactions.
-
-## 2. Menu Architecture: Before vs. After
-
-**Before, according to `HEAD`:** `show_prompts_menu` compared the selected category with hardcoded names and invoked a dedicated wrapper for each known category (`HEAD:prompt_picker.sh:2549`). Git's wrapper called the catalog-backed `show_prompt_submenu` and `handle_prompt_submenu_selection`, then had an additional text-based action case and Git operation case (`HEAD:prompt_picker.sh:650`, `HEAD:prompt_picker.sh:634`). Other built-in wrappers followed the same general pattern, while custom categories had a separate generic loop (`HEAD:prompt_picker.sh:2190`, `HEAD:prompt_picker.sh:2615`). The submenu already generated indexed catalog rows (`HEAD:prompt_picker.sh:2052`), and its return value normally selected the saved-prompt handler (`HEAD:prompt_picker.sh:2176`); consequently, it would be inaccurate to claim all catalog execution was previously independent or that the legacy fallback cases were demonstrably reachable through the normal submenu. The old post-menu pipeline case was gated by `PIPELINE_SELECTED` (`HEAD:prompt_picker.sh:2684`); its removal alone does not prove the catalog provided equivalent multi-stage functionality.
-
-**Current end-to-end path:**
-
-1. The launcher captures X11 window information, resolves project context, and starts the GTK client (`prompt_picker.sh:49`). GTK starts a Bash worker (`picker_ui.py:1043`), which enters `show_prompts_menu` (`prompt_picker.sh:1746`).
-2. The worker loads the per-user catalog, derives the category list and order, and submits the Prompts request (`prompt_picker.sh:607`, `prompt_picker.sh:1216`, `prompt_picker.sh:1627`). Root category choices are returned as names; management actions use encoded control payloads (`prompt_picker.sh:1641`).
-3. A validated category name enters the same loop for Git and all other categories (`prompt_picker.sh:1727`). `show_prompt_submenu` obtains that category's ordered records, constructs numbered labels and parallel ID arrays, and requests `-format i` (`prompt_picker.sh:1505`, `prompt_picker.sh:1553`).
-4. GTK's selected row is converted to an original row index for that request (`picker_ui.py:1408`, `picker_ui.py:1586`, `picker_ui.py:502`). Mouse row activation and Enter both reach the shared acceptance code (`picker_ui.py:1612`, `picker_ui.py:2563`). The shell validates the returned index, maps it to the captured ID, and returns a `SELECT` control record (`prompt_picker.sh:1606`). The outer loop calls `run_saved_prompt` with that ID (`prompt_picker.sh:1737`). This is not a newly introduced universal typed UI protocol: categories, choices, multi-selection identities, and control payloads still have different representations.
-5. `run_saved_prompt` reloads and decodes the matching record (`prompt_picker.sh:1457`). `run_prompt_with_settings` conditionally selects Targets and References, captures Git context, requests User Input, and invokes assembly (`prompt_picker.sh:1371`, `prompt_picker.sh:1385`, `prompt_picker.sh:1431`, `prompt_picker.sh:1439`). Git capture can occur before User Input. Candidate selection uses stable item IDs (`prompt_picker.sh:346`); shared replacement and fallback rules are implemented in `prompt_assembly.py:323`.
-6. After assembly, `copy_and_paste_prompt` requires a Generate confirmation, prints and copies the prompt, and attempts desktop paste (`prompt_picker.sh:387`, `prompt_picker.sh:404`, `prompt_picker.sh:414`). Native confirmation requests do not become normal history entries (`picker_ui.py:1347`).
-
-This is a real user-visible hierarchy of category list → category prompt list → optional context/input → confirmation, represented by successive requests and GTK history, not a general declarative nested-menu tree. The shared loop also removes previously redundant category dispatch. Back restores a prior request snapshot (`picker_ui.py:2488`); Escape invokes that Back operation except at the root (`picker_ui.py:2557`). Runtime-input dialogs and confirmation dialogs have their own GTK behavior; this report does not infer their Escape behavior from the main-window handler.
-
-## 3. Single Source of Truth and Unification
-
-The live `custom-prompts.tsv` is the runtime source of prompt records, IDs, names, bodies, flags, and within-category order; `default-prompts.tsv` is copied only when that live catalog is absent (`prompt_picker.sh:554`, `prompt_picker.sh:562`, `prompt_picker.sh:577`, `prompt_picker.sh:625`, `prompt_picker.sh:733`). Category names are derived from those records, then reconciled with the separate `category-order.tsv`, which also preserves empty categories (`prompt_picker.sh:808`, `prompt_picker.sh:835`, `prompt_picker.sh:1216`). Thus the runtime catalog is unified, but the seed, live catalog, category order, UI, and execution code are separate sources with different responsibilities. Existing live catalogs do not automatically inherit later seed edits.
-
-The prompt selection/execution route is shared across category names (`prompt_picker.sh:1727`); input capability and Git behavior are parameters from each record, with conditional handling in the shared runner (`prompt_picker.sh:1340`). Preview and final assembly share Python assembly logic (`picker_ui.py:1226`, `prompt_assembly.py:323`, `prompt_picker.sh:1439`). Project-root resolution and candidate discovery remain separate modules (`project_context.py:166`, `project_candidate_scanner.py:244`).
-
-Remaining special cases and compatibility layers include:
-
-- `Add Category` is a literal root item and GTK recognizes it by title and value; category and prompt edit/delete controls use distinct tagged payloads (`prompt_picker.sh:1630`, `picker_ui.py:2454`, `prompt_picker.sh:1557`, `prompt_picker.sh:1648`). The category title strips numeric prefixes starting at 2 but preserves `1. Git`'s prefix (`prompt_picker.sh:1733`); this is presentation-specific logic, not a generic category model.
-- The shell-to-client stream uses NUL-delimited fields and status/value, while the Python client communicates with GTK using newline-delimited JSON; an alternate one-shot client remains (`prompt_picker.sh:79`, `picker_ui.py:74`, `picker_ui.py:92`). Selection values include root text, submenu row indices, candidate IDs, and control records; no single typed event schema covers them all.
-- Old record layouts and missing fields are normalized, with legacy `source` names, bottom-placement defaults, and Git-status companion modes (`prompt_picker.sh:625`, `prompt_picker.sh:628`, `prompt_picker.sh:632`, `prompt_picker.sh:1363`, `prompt_assembly.py:334`). Git-empty-diff confirmation and source-specific empty-state errors remain explicit branches (`prompt_picker.sh:1392`, `prompt_picker.sh:361`).
-- The earlier review identified `select_prompt_target_files` and `catalog_selection_summary` as an apparently unused chain; the subsequent review described below verified and removed them. The shared runner uses global state and a cancellation flag, and some cancellation paths simply return rather than setting that flag. Those paths have different roles in the GTK history and worker lifecycle; see the subsequent review below.
-- Numeric row labels and `-format i` describe display and returned indices. The reviewed code does not establish a separate numeric-key shortcut; typing can filter labels and Enter chooses the selected row (`picker_ui.py:397`, `picker_ui.py:1582`, `picker_ui.py:2563`). Do not treat this as proof of a dedicated direct-number dispatch mechanism.
-
-## 4. Extensibility and Maintainability
-
-For a normal category containing several ordinary prompts, no repository source file or dispatcher function must be edited: use the existing UI to create a category and prompts in the **user-local** catalog. `add_prompt_category` persists category order (`prompt_picker.sh:929`); the create action calls `save_prompt_edit` (`prompt_picker.sh:1659`); the existing category and submenu loops pick up those records (`prompt_picker.sh:1216`, `prompt_picker.sh:1489`). UI creation is data-driven within the capabilities already represented by the form and catalog; it intentionally changes the user's catalog when performed, so the following is a hypothetical walkthrough only:
-
-1. Open the picker and choose **Add Category**; enter `Review` and select its order.
-2. On the `Review` category row choose **Add Prompt**. Enter `Inspect`, supply a body, select any existing Target/Reference/User Input/Git options and order, then save.
-3. Repeat **Add Prompt** for additional records. Selecting `Review` opens its automatically generated prompt list; selecting one of those rows uses the shared runner.
-
-The resulting prompt data is stored in `custom-prompts.tsv`; empty category/order information is stored separately in `category-order.tsv` (`prompt_picker.sh:562`). To ship new defaults to first-time users, maintainers would additionally need a reviewed seed catalog change; a local-only UI addition is not automatically a repository default. No such changes were made for this report. A genuinely distinct nested submenu, new input widget, new candidate source, or new execution behavior is not expressible merely by adding a category: it requires changes to the relevant GTK, shell protocol/runner, scanner or assembly implementation, and tests. The current model describes category → flat prompts and a fixed set of capability flags, not arbitrary submenu definitions (`prompt_picker.sh:554`, `prompt_picker.sh:1489`).
-
-## 5. Architectural Quality and Remaining Technical Debt
-
-This is a substantive **dispatch-path refactor** with supporting test updates: it deletes the per-category wrappers and hardcoded fallback actions and makes the category loop call one saved-prompt execution path (`prompt_picker.sh:1727`, compared with `HEAD:prompt_picker.sh:2549`). The shared submenu and saved-record execution already existed before the diff (`HEAD:prompt_picker.sh:2052`, `HEAD:prompt_picker.sh:2176`), so it is not a wholesale replacement of the menu engine or evidence of a new fully declarative architecture.
-
-The concrete improvement is fewer category-name branches and fewer duplicated legacy prompt templates in the shell. Costs remain: large shell functions manage UI actions, storage and control decoding together (`prompt_picker.sh:1489`, `prompt_picker.sh:1613`); fixed positional TSV fields and packed payload versions couple Bash and Python (`prompt_picker.sh:554`, `prompt_picker.sh:1534`, `picker_ui.py:758`); request-history replay and worker restarts couple navigation to process state (`picker_ui.py:1043`, `picker_ui.py:1347`, `picker_ui.py:2468`); and root category text, control markers and positional indexes coexist. The diff alone does not demonstrate full coverage of every category, mouse route, cancellation path, race, or arbitrary nested flow.
-
-**Investigated and left unchanged:** The category submenu title preserves `1. Git` while stripping numeric prefixes beginning at 2. The existing seeded-category and shared-dispatch tests explicitly expect those titles, so the implementation session preserved the behavior and order rather than infer that it was accidental. The different shell/GTK message formats were also retained: the review found no demonstrated correctness problem warranting a protocol migration. No broad dispatch or cancellation rewrite was made.
-
-## 6. Test Suite Integrity and Verification
-
-The updated branch test no longer assumes the legacy hardcoded body: it supplies `feature/test-branch`, checks the nine Git catalog names, and compares the output with the seed body after substitution (`tests/test_picker_ui.py:2258`). The old expected branch wording appears in the removed `HEAD` constructor (`HEAD:prompt_picker.sh:583`); the test's former lack of an input answer canceled the current seed's required input. The GUI test previously filtered for `2. Commit Changes` and expected the removed hardcoded commit wording; it now selects `Commit All Changes` and compares the resulting output against the seed (`tests/test_picker_gui.py:349`, `HEAD:prompt_picker.sh:551`). These are catalog-alignment changes, not proof that all legacy workflows have exact replacements.
-
-The added category-dispatch test checks three categories with equal prompt names and different IDs/bodies; it covers index-based selection and resulting body, not every possible category or click path (`tests/test_picker_ui.py:2230`). New GUI checks exercise Escape to the category list and a Git selection (`tests/test_picker_gui.py:219`, `tests/test_picker_gui.py:226`). The existing Back GUI test was adjusted to the catalog (`tests/test_picker_gui.py:197`).
-
-**Earlier report review**, before the subsequent helper cleanup:
-
-- `python3 -m unittest discover -s tests`: **210 passed, 0 failed, 21 skipped**; 231 tests total. This includes headless unit/integration tests; X11 tests are opt-in (`tests/test_picker_gui.py:13`).
-- Targeted automated X11 run with `PICKER_GUI_TESTS=1`: **5 passed, 0 failed, 0 skipped**, covering Git selection, Back, Escape to Prompts, and Escape at root. It emitted a Python unclosed-file `ResourceWarning`. This was automated keyboard-driven GUI testing, not a manual desktop walkthrough or a full opt-in GUI suite.
-- `bash -n prompt_picker.sh`: passed. `git diff --check` passed after the documentation and inventory updates; because the report is untracked, ordinary `git diff --check` does not inspect its contents.
-
-**Subsequent implementation session**, after the helper and test changes:
-
-- `python3 -m unittest discover -s tests`: **210 passed, 0 failed, 21 skipped** (231 total).
-- `python3 -m unittest discover -s tests -p test_git_remove.py -v`: **2 passed, 0 failed, 0 skipped** on the final run. An initial run failed both tests because they expected the wrong seed selection label; the tests were corrected before the passing run.
-- `PYTHONPATH=tests python3 -m unittest -v test_picker_ui.PromptDeleteFlowTests.test_categories_share_indexed_catalog_dispatch test_picker_ui.PromptDeleteFlowTests.test_seeded_prompt_bodies_use_only_canonical_markers`: **2 passed, 0 failed, 0 skipped**.
-- `bash -n prompt_picker.sh`, Python AST parsing of root and test Python files, and `git diff --check` passed. The last check excludes this untracked report. No opt-in X11 or manual GTK check was run in that session; the earlier X11 result above is historical, not a rerun.
-
-**Report update:** `python3 -m unittest discover -s tests` ran again with **210 passed, 0 failed, 21 skipped** (231 total). No opt-in X11 or manual GTK check was run for the report update.
-
-**Subsequent candidate review (December 3, 2026):** Repository-wide searches found no calls to `select_prompt_target_files` in production or tests; `catalog_selection_summary` was called only by that unused function. Both were removed from `prompt_picker.sh`. The live saved-prompt runner uses `select_custom_entities` and `make_sync_entities_block`, and the existing Remove integration tests exercise the catalog path. This removes obsolete code without a measured performance claim. The risk is an undiscovered external caller of these internal shell functions; no repository caller or test depends on them.
-
-The review traced cancellation through `run_prompt_with_settings`, `show_prompts_menu`, and GTK history. Target, Reference, and input request cancellation returns without generation; Git capture errors and the native empty-diff confirmation set `PROMPT_RUN_CANCELLED` so the category loop continues. GTK Back displays a saved request and can restart the worker when a prior choice changes. The flag is reset before each saved-prompt run, while selection data used for assembly is local to the run. These differences alone do not demonstrate a state leak or justify changing navigation or cancellation semantics. The remaining clipboard-related globals and helper have a production reference and were left unchanged. A protocol or state redesign has no demonstrated low-risk benefit in this review. Existing cancellation tests verify no confirmation or clipboard output on the tested paths; they do not prove every GTK navigation sequence.
-
-Verification for this candidate review:
-
-- `python3 -m unittest discover -s tests`: **210 passed, 0 failed, 21 skipped** (231 total).
-- `python3 -m unittest discover -s tests -p test_git_remove.py -v`: **2 passed, 0 failed, 0 skipped**.
-- Targeted runtime-input and empty-diff cancellation tests: **2 passed, 0 failed, 0 skipped**.
-- `bash -n prompt_picker.sh`, Python AST parsing of 9 root and test files, and `git diff --check` passed. The untracked report was also checked for whitespace with `git diff --no-index --check`; it produced no whitespace diagnostics and returned 1 because the files differ.
-- No opt-in X11 or manual GTK test was run in this review. The seed has no working-tree diff; the live user configuration was not inspected or modified.
-
-Line references elsewhere in this report describe the earlier review and may have shifted after the helper removal. Earlier working-tree changes and historical verification entries are retained.
-
-## Verdict
-
-1. **Hierarchical and clearer:** Yes, for the existing category → prompt → context/confirmation workflow. The hierarchy is implemented by sequential requests and history; it is not an arbitrary declarative menu tree.
-2. **Adding a category:** For existing capabilities, create the category and each prompt through the existing UI; no source changes are required. This writes user-local catalog and ordering files. Shipping defaults requires a separate seed change; specialized nested flows require code.
-3. **Remaining work:** No additional change is justified by this candidate review. A protocol redesign or general nested-menu model would require a separately demonstrated need and compatibility review.
+```diff
+diff --git a/default-prompts.tsv b/default-prompts.tsv
+index 34261d1..17aaefa 100644
+--- a/default-prompts.tsv
++++ b/default-prompts.tsv
+@@ -0,0 +1,11 @@
++#CATEGORY	MS4gR2l0
++#CATEGORY	Mi4gQUdFTlRTLm1k
++#CATEGORY	My4gRklMRVBBVEgubWQ=
++#CATEGORY	NC4gU1RBVEUubWQ=
++#CATEGORY	NS4gQUdFTlRfUkVQT1JULm1k
++#CATEGORY	Ni4gVEFTS19QTEFOLm1k
++#CATEGORY	Ny4gTWFya2Rvd24=
++#CATEGORY	OC4gQysr
++#CATEGORY	OS4gQ0ZE
++#CATEGORY	MTAuIEZpbGUgT3BlcmF0aW9ucw==
++#CATEGORY	MTEuIFRoZW9yeSBHdWlkZSBTZWN0aW9ucw==
+diff --git a/picker_ui.py b/picker_ui.py
+index b6b969d..c90c2a3 100644
+--- a/picker_ui.py
++++ b/picker_ui.py
+@@ -839,0 +840,2 @@ def catalog_files_are_identical(script, environment=None):
++    if os.path.exists(os.path.join(config_home, 'prompt-picker', 'category-order.tsv')):
++        return False
+diff --git a/prompt_picker.sh b/prompt_picker.sh
+index 365f748..1dac092 100755
+--- a/prompt_picker.sh
++++ b/prompt_picker.sh
+@@ -8,0 +9,59 @@ SCRIPT_DIR="$(dirname -- "$SCRIPT_PATH")"
++migrate_category_order() {
++    local directory="$1" catalog="$1/custom-prompts.tsv" sidecar="$1/category-order.tsv" lock_fd
++    [[ -f "$sidecar" ]] || return 0
++    exec {lock_fd}>"$directory/.lock" && flock -x "$lock_fd" || return 1
++    if [[ -f "$sidecar" ]]; then
++        python3 - "$catalog" "$sidecar" <<'PY'
++import base64
++import os
++from pathlib import Path
++import sys
++import tempfile
++
++catalog, sidecar = map(Path, sys.argv[1:])
++try:
++    rows = catalog.read_text(encoding='utf-8').splitlines()
++    backup = sidecar.with_name(sidecar.name + '.migrated.bak')
++    if backup.exists():
++        raise FileExistsError(f'migration backup already exists: {backup}')
++    ordered = []
++    names = set()
++    for encoded in sidecar.read_text(encoding='utf-8').splitlines():
++        name = base64.b64decode(encoded, validate=True).decode('utf-8')
++        if not name.strip() or any(ord(char) < 32 or ord(char) == 127 for char in name) or name in names:
++            raise ValueError('invalid category order')
++        names.add(name)
++        ordered.append(encoded)
++    for row in rows:
++        fields = row.split('\t')
++        if fields[0] == '#CATEGORY':
++            if len(fields) != 2:
++                raise ValueError('invalid category record')
++            name = base64.b64decode(fields[1], validate=True).decode('utf-8')
++            if not name.strip() or any(ord(char) < 32 or ord(char) == 127 for char in name):
++                raise ValueError('invalid category record')
++            if name not in names:
++                names.add(name)
++                ordered.append(fields[1])
++    contents = ''.join('#CATEGORY\t' + name + '\n' for name in ordered)
++    contents += ''.join(row + '\n' for row in rows if not row.startswith('#CATEGORY\t'))
++    fd, temporary = tempfile.mkstemp(prefix='.catalog-migration.', dir=catalog.parent)
++    try:
++        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
++            stream.write(contents)
++        os.replace(temporary, catalog)
++    finally:
++        if os.path.exists(temporary):
++            os.unlink(temporary)
++    sidecar.rename(backup)
++except (OSError, UnicodeError, ValueError) as error:
++    print(f'Could not migrate category ordering: {error}', file=sys.stderr)
++    raise SystemExit(1)
++PY
++        local result=$?
++        exec {lock_fd}>&-
++        return "$result"
++    fi
++    exec {lock_fd}>&-
++}
++
+@@ -11 +70 @@ sync_default_prompts() {
+-    local destination="$SCRIPT_DIR/default-prompts.tsv" temporary
++    local destination="$SCRIPT_DIR/default-prompts.tsv" temporary lock_fd
+@@ -13 +72,10 @@ sync_default_prompts() {
+-    if ! python3 - "$source" <<'PY'
++    migrate_category_order "${source%/*}" || return 1
++    exec {lock_fd}>"${source%/*}/.lock" || { printf 'Could not lock prompt storage.\n' >&2; return 1; }
++    flock -x "$lock_fd" || { exec {lock_fd}>&-; printf 'Could not lock prompt storage.\n' >&2; return 1; }
++    temporary=$(mktemp "$SCRIPT_DIR/.default-prompts.XXXXXXXXXXXX") || { exec {lock_fd}>&-; return 1; }
++    if ! cp -- "$source" "$temporary"; then
++        rm -f -- "$temporary"
++        exec {lock_fd}>&-
++        return 1
++    fi
++    if ! python3 - "$temporary" <<'PY'
+@@ -21,0 +90 @@ except (OSError, UnicodeError) as error:
++categories = set()
+@@ -22,0 +92,13 @@ for number, row in enumerate(text.splitlines(), 1):
++    if row.startswith('#CATEGORY\t'):
++        import base64
++        try:
++            fields = row.split('\t')
++            assert len(fields) == 2
++            category = base64.b64decode(fields[1], validate=True).decode('utf-8')
++            assert category.strip() and not any(ord(char) < 32 or ord(char) == 127 for char in category)
++            assert category not in categories
++            categories.add(category)
++        except (ValueError, UnicodeError, AssertionError):
++            print(f'Invalid category catalog row {number}.', file=sys.stderr)
++            raise SystemExit(1)
++        continue
+@@ -28,4 +109,0 @@ PY
+-        return 1
+-    fi
+-    temporary=$(mktemp "$SCRIPT_DIR/.default-prompts.XXXXXXXXXXXX") || return 1
+-    if ! cp -- "$source" "$temporary"; then
+@@ -32,0 +111 @@ PY
++        exec {lock_fd}>&-
+@@ -36,0 +116 @@ PY
++        exec {lock_fd}>&-
+@@ -39,0 +120 @@ PY
++    exec {lock_fd}>&-
+@@ -565,0 +647 @@ custom_prompt_storage() {
++    [[ ! -f "$CATEGORY_ORDER_DB" ]] || migrate_category_order "$CUSTOM_PROMPT_DIR" || return 1
+@@ -577,0 +660 @@ load_custom_prompts() {
++    local CUSTOM_PROMPT_DB="${CUSTOM_PROMPT_READ_OVERRIDE:-$CUSTOM_PROMPT_DB}"
+@@ -592,0 +676 @@ load_custom_prompts() {
++        [[ "$id" == '#CATEGORY' ]] && continue
+@@ -658 +742 @@ delete_prompt_record() {
+-    local kind="$1" id="$2" index temporary lock_fd matches=0 deleted_category
++    local kind="$1" id="$2" index lock_fd matches=0 deleted_category
+@@ -676,3 +760,3 @@ delete_prompt_record() {
+-    temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.prompt-delete.XXXXXXXXXXXX") || {
+-        exec {lock_fd}>&-; report_prompt_error "Could not create a temporary prompt catalog."; return 1;
+-    }
++    list_prompt_categories || { exec {lock_fd}>&-; return 1; }
++    local -a remaining_records=()
++    local remaining_count=0
+@@ -681,4 +765,2 @@ delete_prompt_record() {
+-        printf '%s\n' "${CUSTOM_RECORDS[index]}" >> "$temporary" || {
+-            rm -f -- "$temporary"; exec {lock_fd}>&-
+-            report_prompt_error "Could not preserve existing prompts."; return 1;
+-        }
++        remaining_records+=("${CUSTOM_RECORDS[index]}")
++        [[ "${CUSTOM_CATEGORIES[index]}" == "$deleted_category" ]] && ((remaining_count += 1))
+@@ -686,6 +768,2 @@ delete_prompt_record() {
+-    chmod 600 -- "$temporary" && mv -f -- "$temporary" "$CUSTOM_PROMPT_DB" || {
+-        rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not save prompt deletion."; return 1;
+-    }
+-    CUSTOM_PROMPT_CACHE_SIGNATURE=""
+-    load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
+-    if (( ${PROMPT_CATEGORY_PROMPT_COUNTS["$deleted_category"]:-0} == 0 )); then
++    CUSTOM_RECORDS=("${remaining_records[@]}")
++    if (( remaining_count == 0 )); then
+@@ -718,0 +797 @@ save_prompt_order() {
++    local CUSTOM_PROMPT_READ_OVERRIDE="${6:-}"
+@@ -761,0 +841,7 @@ save_prompt_order() {
++    while IFS= read -r record || [[ -n "$record" ]]; do
++        if [[ "$record" == $'#CATEGORY\t'* ]]; then
++            printf '%s\n' "$record" >> "$temporary" || {
++                rm -f -- "$temporary"; report_prompt_error "Could not preserve category order."; return 1;
++            }
++        fi
++    done < "${CUSTOM_PROMPT_READ_OVERRIDE:-$CUSTOM_PROMPT_DB}"
+@@ -774 +860 @@ load_category_order() {
+-    local category64 category index
++    local category64 category index marker rest
+@@ -777,2 +863,4 @@ load_category_order() {
+-    [[ -f "$CATEGORY_ORDER_DB" ]] || return 0
+-    while IFS= read -r category64 || [[ -n "$category64" ]]; do
++    [[ -f "$CUSTOM_PROMPT_DB" ]] || return 0
++    while IFS=$'\t' read -r marker category64 rest; do
++        [[ "$marker" == '#CATEGORY' ]] || continue
++        [[ -z "$rest" ]] || { report_prompt_error "Invalid saved category ordering record."; return 1; }
+@@ -797 +885 @@ load_category_order() {
+-    done < "$CATEGORY_ORDER_DB"
++    done < "$CUSTOM_PROMPT_DB"
+@@ -864 +952 @@ save_category_order() {
+-    temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.category-order.XXXXXXXXXXXX") || {
++    temporary=$(mktemp "$CUSTOM_PROMPT_DIR/.catalog-order.XXXXXXXXXXXX") || {
+@@ -869 +957 @@ save_category_order() {
+-        printf '%s\n' "$(printf '%s' "$category" | base64 -w 0)" >> "$temporary" || {
++        printf '#CATEGORY\t%s\n' "$(printf '%s' "$category" | base64 -w 0)" >> "$temporary" || {
+@@ -875,3 +963,6 @@ save_category_order() {
+-    if [[ -s "$temporary" ]]; then
+-        if mv -f -- "$temporary" "$CATEGORY_ORDER_DB"; then return 0; fi
+-    elif rm -f -- "$CATEGORY_ORDER_DB" "$temporary"; then
++    local record
++    for record in "${CUSTOM_RECORDS[@]}"; do
++        printf '%s\n' "$record" >> "$temporary" || { rm -f -- "$temporary"; return 1; }
++    done
++    if chmod 600 -- "$temporary" && mv -f -- "$temporary" "$CUSTOM_PROMPT_DB"; then
++        CUSTOM_PROMPT_CACHE_SIGNATURE=""
+@@ -1115,8 +1206,10 @@ save_prompt_edit() {
+-        if mv -f -- "$temporary" "$CUSTOM_PROMPT_DB"; then
+-            if ! save_prompt_order custom "$identifier" "$category" "$order_mode" "$order_position"; then
+-                exec {lock_fd}>&-
+-                return 1
+-            fi
+-            exec {lock_fd}>&-
+-            return 0
+-        fi
++        for existing_id in "${PROMPT_CATEGORIES[@]}"; do
++            printf '#CATEGORY\t%s\n' "$(printf '%s' "$existing_id" | base64 -w 0)" >> "$temporary" || {
++                rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not preserve category order."; return 1;
++            }
++        done
++        save_prompt_order custom "$identifier" "$category" "$order_mode" "$order_position" "$temporary"
++        local result=$?
++        rm -f -- "$temporary"
++        exec {lock_fd}>&-
++        return "$result"
+@@ -1148,8 +1241,5 @@ save_prompt_edit() {
+-        if mv -f -- "$temporary" "$CUSTOM_PROMPT_DB"; then
+-            if ! save_prompt_order "$kind" "$id" "$category" "$order_mode" "$order_position"; then
+-                exec {lock_fd}>&-
+-                return 1
+-            fi
+-            exec {lock_fd}>&-
+-            return 0
+-        fi
++        save_prompt_order "$kind" "$id" "$category" "$order_mode" "$order_position" "$temporary"
++        local result=$?
++        rm -f -- "$temporary"
++        exec {lock_fd}>&-
++        return "$result"
+@@ -1247,6 +1337,5 @@ rename_prompt_category() {
+-    chmod 600 -- "$temporary" && mv -f -- "$temporary" "$CUSTOM_PROMPT_DB" || {
+-        rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not save renamed prompts."; return 1;
+-    }
+-    CUSTOM_PROMPT_CACHE_SIGNATURE=""
+-    load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
+-    [[ "$old_category" == "$new_category" ]] || remove_prompt_category_from_list "$old_category"
++    mapfile -t CUSTOM_RECORDS < "$temporary"
++    rm -f -- "$temporary"
++    for index in "${!PROMPT_CATEGORIES[@]}"; do
++        [[ "${PROMPT_CATEGORIES[index]}" == "$old_category" ]] && PROMPT_CATEGORIES[index]="$new_category"
++    done
+@@ -1276,5 +1365,2 @@ delete_prompt_category() {
+-    chmod 600 -- "$temporary" && mv -f -- "$temporary" "$CUSTOM_PROMPT_DB" || {
+-        rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not save category deletion."; return 1;
+-    }
+-    CUSTOM_PROMPT_CACHE_SIGNATURE=""
+-    load_custom_prompts && list_prompt_categories || { exec {lock_fd}>&-; return 1; }
++    mapfile -t CUSTOM_RECORDS < "$temporary"
++    rm -f -- "$temporary"
+diff --git a/tests/test_picker_gui.py b/tests/test_picker_gui.py
+index ef664bf..55af2f7 100644
+--- a/tests/test_picker_gui.py
++++ b/tests/test_picker_gui.py
+@@ -487 +487,2 @@ class PickerGuiTests(unittest.TestCase):
+-        self.assertEqual(database.read_text(), second + '\n')
++        self.assertEqual([row for row in database.read_text().splitlines()
++                          if not row.startswith('#CATEGORY\t')], [second])
+@@ -566 +567,2 @@ class PickerGuiTests(unittest.TestCase):
+-        records = [row.split('\t') for row in database.read_text().splitlines()]
++        records = [row.split('\t') for row in database.read_text().splitlines()
++                   if not row.startswith('#CATEGORY\t')]
+@@ -575,4 +577,2 @@ class PickerGuiTests(unittest.TestCase):
+-        ordering = [row.split('\t') for row in
+-                    (store / 'prompt-order.tsv').read_text().splitlines()]
+-        category_order = [row[2] for row in ordering
+-                          if base64.b64decode(row[0]).decode() == 'GUI Create Category']
++        category_order = [row[0] for row in records
++                          if base64.b64decode(row[1]).decode() == 'GUI Create Category']
+@@ -609 +609,3 @@ class PickerGuiTests(unittest.TestCase):
+-        fields = database.read_text().strip().split('\t')
++        fields = next(row.split('\t') for row in database.read_text().splitlines()
++                      if not row.startswith('#CATEGORY\t') and
++                      base64.b64decode(row.split('\t')[2]).decode() == 'GUI Created Diff')
+@@ -641,2 +643,3 @@ class PickerGuiTests(unittest.TestCase):
+-        saved_categories = [base64.b64decode(row).decode() for row in
+-                            (store / 'category-order.tsv').read_text().splitlines()]
++        saved_categories = [base64.b64decode(row.split('\t')[1]).decode() for row in
++                            (store / 'custom-prompts.tsv').read_text().splitlines()
++                            if row.startswith('#CATEGORY\t')]
+@@ -644 +647 @@ class PickerGuiTests(unittest.TestCase):
+-        self.assertFalse((store / 'custom-prompts.tsv').exists())
++        self.assertTrue((store / 'custom-prompts.tsv').exists())
+@@ -726 +729,2 @@ class PickerGuiTests(unittest.TestCase):
+-        self.assertEqual(database.read_text().splitlines(), [records[1], records[3]])
++        self.assertEqual([row for row in database.read_text().splitlines()
++                          if not row.startswith('#CATEGORY\t')], [records[1], records[3]])
+@@ -753 +757,2 @@ class PickerGuiTests(unittest.TestCase):
+-        self.assertEqual(database.read_text(), edit_dev + '\n')
++        self.assertEqual([row for row in database.read_text().splitlines()
++                          if not row.startswith('#CATEGORY\t')], [edit_dev])
+diff --git a/tests/test_picker_ui.py b/tests/test_picker_ui.py
+index d397f43..c1c9eca 100644
+--- a/tests/test_picker_ui.py
++++ b/tests/test_picker_ui.py
+@@ -1,0 +2 @@ import base64
++import fcntl
+@@ -1930 +1931 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        self.assertEqual(len(defaults), len(self.script.with_name('default-prompts.tsv').read_text().splitlines()))
++        self.assertEqual(len(defaults), sum(not row.startswith('#CATEGORY\t') for row in self.script.with_name('default-prompts.tsv').read_text().splitlines()))
+@@ -2133 +2134 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        rows = [line.split('\t') for line in (store / 'custom-prompts.tsv').read_text().splitlines()]
++        rows = [line.split('\t') for line in (store / 'custom-prompts.tsv').read_text().splitlines() if not line.startswith('#CATEGORY\t')]
+@@ -2135 +2136 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        self.assertEqual(len(rows), len(self.script.with_name('default-prompts.tsv').read_text().splitlines()))
++        self.assertEqual(len(rows), sum(not row.startswith('#CATEGORY\t') for row in self.script.with_name('default-prompts.tsv').read_text().splitlines()))
+@@ -2262 +2263 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-                self.script.with_name('default-prompts.tsv').read_text().splitlines()]
++                self.script.with_name('default-prompts.tsv').read_text().splitlines() if not line.startswith('#CATEGORY\t')]
+@@ -2387 +2388 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        saved_records = [line.split('\t') for line in db.read_text().splitlines()]
++        saved_records = [line.split('\t') for line in db.read_text().splitlines() if not line.startswith('#CATEGORY\t')]
+@@ -2435 +2436 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        fields = database.read_text().strip().split('\t')
++        fields = next(row for row in database.read_text().splitlines() if not row.startswith('#CATEGORY\t')).split('\t')
+@@ -2490 +2491 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        fields = database.read_text().strip().split('\t')
++        fields = next(row for row in database.read_text().splitlines() if not row.startswith('#CATEGORY\t')).split('\t')
+@@ -2643 +2644 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        fields = database.read_text().strip().split('\t')
++        fields = next(row for row in database.read_text().splitlines() if not row.startswith('#CATEGORY\t')).split('\t')
+@@ -2700 +2701 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-                          (store / 'custom-prompts.tsv').read_text().splitlines()]
++                          (store / 'custom-prompts.tsv').read_text().splitlines() if not line.startswith('#CATEGORY\t')]
+@@ -2705 +2706 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-                           for row in (store / 'custom-prompts.tsv').read_text().splitlines()]
++                           for row in (store / 'custom-prompts.tsv').read_text().splitlines() if not row.startswith('#CATEGORY\t')]
+@@ -2735 +2736 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-                  (Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv').read_text().splitlines()]
++                  (Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv').read_text().splitlines() if not line.startswith('#CATEGORY\t')]
+@@ -2740,2 +2741,2 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        category_order = (Path(config.name) / 'prompt-picker' / 'category-order.tsv').read_text()
+-        self.assertIn(self.encoded('Created Category'), category_order.splitlines())
++        catalog = (Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv').read_text()
++        self.assertIn('#CATEGORY\t' + self.encoded('Created Category'), catalog.splitlines())
+@@ -2762,2 +2763,2 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        saved_order = [base64.b64decode(row).decode() for row in
+-                       (store / 'category-order.tsv').read_text().splitlines()]
++        saved_order = [base64.b64decode(row.split('\t')[1]).decode() for row in
++                       (store / 'custom-prompts.tsv').read_text().splitlines() if row.startswith('#CATEGORY\t')]
+@@ -2778 +2779 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        stored_prompts = (store / 'custom-prompts.tsv').read_text().splitlines()
++        stored_prompts = [row for row in (store / 'custom-prompts.tsv').read_text().splitlines() if not row.startswith('#CATEGORY\t')]
+@@ -2967 +2968 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        self.assertEqual(db.read_text(), second + '\ttree\tbottom\n')
++        self.assertEqual(db.read_text(), '#CATEGORY\t' + self.encoded('Test Category') + '\n' + second + '\ttree\tbottom\n')
+@@ -3031 +3032 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        self.assertEqual(db.read_text(), second + '\ttree\tbottom\n')
++        self.assertEqual(db.read_text(), '#CATEGORY\t' + self.encoded('Test Category') + '\n' + second + '\ttree\tbottom\n')
+@@ -3091 +3092 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        rows = [row.split('\t') for row in custom.read_text().splitlines()]
++        rows = [row.split('\t') for row in custom.read_text().splitlines() if not row.startswith('#CATEGORY\t')]
+@@ -3095,2 +3096,2 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        ordered_categories = [base64.b64decode(row).decode()
+-                              for row in category_order.read_text().splitlines()]
++        ordered_categories = [base64.b64decode(row.split('\t')[1]).decode()
++                              for row in custom.read_text().splitlines() if row.startswith('#CATEGORY\t')]
+@@ -3131,2 +3132,2 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        ordered_categories = [base64.b64decode(row).decode()
+-                              for row in category_order.read_text().splitlines()]
++        ordered_categories = [base64.b64decode(row.split('\t')[1]).decode()
++                              for row in custom.read_text().splitlines() if row.startswith('#CATEGORY\t')]
+@@ -3165,3 +3166,3 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        self.assertEqual([row.split('\t')[0] for row in custom.read_text().splitlines()], ['keep'])
+-        ordered_categories = [base64.b64decode(row).decode()
+-                              for row in category_order.read_text().splitlines()]
++        self.assertEqual([row.split('\t')[0] for row in custom.read_text().splitlines() if not row.startswith('#CATEGORY\t')], ['keep'])
++        ordered_categories = [base64.b64decode(row.split('\t')[1]).decode()
++                              for row in custom.read_text().splitlines() if row.startswith('#CATEGORY\t')]
+@@ -3197 +3198 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        rows = custom.read_text().splitlines()
++        rows = [row for row in custom.read_text().splitlines() if not row.startswith('#CATEGORY\t')]
+@@ -3219,2 +3220,2 @@ class PromptDeleteFlowTests(unittest.TestCase):
+-        rows = [line.split('\t') for line in seeded.read_text().splitlines()]
+-        self.assertEqual(len(rows), len(self.script.with_name('default-prompts.tsv').read_text().splitlines()))
++        rows = [line.split('\t') for line in seeded.read_text().splitlines() if not line.startswith('#CATEGORY\t')]
++        self.assertEqual(len(rows), sum(not row.startswith('#CATEGORY\t') for row in self.script.with_name('default-prompts.tsv').read_text().splitlines()))
+@@ -3251,0 +3253,83 @@ class PromptDeleteFlowTests(unittest.TestCase):
++    def test_migration_preserves_empty_categories_and_is_idempotent(self):
++        config = self.make_no_list_config()
++        self.addCleanup(config.cleanup)
++        store = Path(config.name) / 'prompt-picker'
++        store.mkdir()
++        catalog = store / 'custom-prompts.tsv'
++        original = self.custom_record('id', 'Populated', 'Prompt', 'body') + '\n'
++        catalog.write_text(original)
++        sidecar = store / 'category-order.tsv'
++        sidecar_contents = self.encoded('Empty') + '\n' + self.encoded('Populated') + '\n'
++        sidecar.write_text(sidecar_contents)
++
++        requests, _ = self.run_picker(config.name, lambda request, index: None)
++        menu = next(item for item in requests if self.menu_title(item) == 'Prompts:')
++        self.assertLess(menu['items'].index('Empty'), menu['items'].index('Populated'))
++        self.assertFalse(sidecar.exists())
++        self.assertEqual((store / 'category-order.tsv.migrated.bak').read_text(), sidecar_contents)
++        migrated = catalog.read_bytes()
++        self.assertIn(('#CATEGORY\t' + self.encoded('Empty') + '\n').encode(), migrated)
++        self.assertTrue(migrated.endswith(original.encode()))
++        self.run_picker(config.name, lambda request, index: None)
++        self.assertEqual(catalog.read_bytes(), migrated)
++
++    def test_sync_migrates_and_round_trips_empty_categories(self):
++        with tempfile.TemporaryDirectory(prefix='picker-catalog-roundtrip-') as directory:
++            root = Path(directory) / 'tool'
++            root.mkdir()
++            script = root / 'prompt_picker.sh'
++            shutil.copyfile(self.script, script)
++            seed = root / 'default-prompts.tsv'
++            seed.write_text('old\n')
++            config = Path(directory) / 'config'
++            store = config / 'prompt-picker'
++            store.mkdir(parents=True)
++            catalog = store / 'custom-prompts.tsv'
++            catalog.write_text(self.custom_record('id', 'Populated', 'Prompt', 'body') + '\n')
++            (store / 'category-order.tsv').write_text(self.encoded('Empty') + '\n')
++            environment = dict(os.environ, XDG_CONFIG_HOME=str(config))
++            result = subprocess.run(['bash', str(script), '--sync-default-prompts'],
++                                    env=environment, capture_output=True, text=True)
++            self.assertEqual(result.returncode, 0, result.stderr)
++            self.assertEqual(seed.read_bytes(), catalog.read_bytes())
++            self.assertIn('#CATEGORY\t' + self.encoded('Empty'), seed.read_text().splitlines())
++            self.assertTrue((store / 'category-order.tsv.migrated.bak').exists())
++            catalog.unlink()
++            second_config = self.make_no_list_config()
++            self.addCleanup(second_config.cleanup)
++            second_store = Path(second_config.name) / 'prompt-picker'
++            second_store.mkdir()
++            shutil.copyfile(seed, second_store / 'custom-prompts.tsv')
++            requests, _ = self.run_picker(second_config.name, lambda request, index: None)
++            menu = next(item for item in requests if self.menu_title(item) == 'Prompts:')
++            self.assertIn('Empty', menu['items'])
++
++    def test_catalog_with_explicit_empty_category_loads_without_sidecar(self):
++        config = self.make_no_list_config()
++        self.addCleanup(config.cleanup)
++        store = Path(config.name) / 'prompt-picker'
++        store.mkdir()
++        (store / 'custom-prompts.tsv').write_text('#CATEGORY\t' + self.encoded('Empty') + '\n')
++        requests, _ = self.run_picker(config.name, lambda request, index: None)
++        menu = next(item for item in requests if self.menu_title(item) == 'Prompts:')
++        self.assertIn('Empty', menu['items'])
++        self.assertFalse((store / 'category-order.tsv').exists())
++
++    def test_invalid_sidecar_does_not_change_catalog_or_create_backup(self):
++        config = self.make_no_list_config()
++        self.addCleanup(config.cleanup)
++        store = Path(config.name) / 'prompt-picker'
++        store.mkdir()
++        catalog = store / 'custom-prompts.tsv'
++        original = self.custom_record('id', 'Category', 'Prompt', 'body') + '\n'
++        catalog.write_text(original)
++        sidecar = store / 'category-order.tsv'
++        sidecar.write_text('invalid base64!\n')
++        environment = dict(os.environ, XDG_CONFIG_HOME=config.name)
++        result = subprocess.run(['bash', str(self.script), '--sync-default-prompts'],
++                                env=environment, capture_output=True, text=True)
++        self.assertNotEqual(result.returncode, 0)
++        self.assertEqual(catalog.read_text(), original)
++        self.assertTrue(sidecar.exists())
++        self.assertFalse((store / 'category-order.tsv.migrated.bak').exists())
++
+@@ -3271,0 +3356,33 @@ class PromptDeleteFlowTests(unittest.TestCase):
++    def test_sync_waits_for_catalog_writer_and_exports_its_completed_update(self):
++        with tempfile.TemporaryDirectory(prefix='picker-sync-lock-') as directory:
++            root = Path(directory) / 'tool'
++            root.mkdir()
++            script = root / 'prompt_picker.sh'
++            shutil.copyfile(self.script, script)
++            seed = root / 'default-prompts.tsv'
++            seed.write_text('original seed\n')
++            config_home = Path(directory) / 'config'
++            store = config_home / 'prompt-picker'
++            store.mkdir(parents=True)
++            live_path = store / 'custom-prompts.tsv'
++            live_path.write_text(self.custom_record('old', 'Category', 'Old', 'old') + '\n')
++            updated = self.custom_record('new', 'Category', 'New', 'new') + '\n'
++            environment = os.environ.copy()
++            environment['XDG_CONFIG_HOME'] = str(config_home)
++            with (store / '.lock').open('w') as lock:
++                fcntl.flock(lock, fcntl.LOCK_EX)
++                process = subprocess.Popen(['bash', str(script), '--sync-default-prompts'],
++                                           cwd=root, env=environment,
++                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
++                                           text=True)
++                try:
++                    with self.assertRaises(subprocess.TimeoutExpired):
++                        process.wait(timeout=0.2)
++                    self.assertEqual(seed.read_text(), 'original seed\n')
++                    live_path.write_text(updated)
++                finally:
++                    fcntl.flock(lock, fcntl.LOCK_UN)
++                _stdout, stderr = process.communicate(timeout=10)
++            self.assertEqual(process.returncode, 0, stderr)
++            self.assertEqual(seed.read_text(), updated)
++
+```
