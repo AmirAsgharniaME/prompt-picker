@@ -2058,6 +2058,7 @@ show_prompt_submenu() {
     local custom_references custom_reference_source custom_body64 custom_body custom_requires
     local custom_label64 custom_placeholder64 custom_placement custom_target_placement custom_reference_placement
     local custom_git_diff custom_git_status custom_git_status_placement custom_label custom_placeholder
+    local target_label64 reference_label64 target_label reference_label
     local delete_payload delete_kind delete_id delete_extra
     shift
     local -a menu_entries=() menu_ids=()
@@ -2122,6 +2123,22 @@ show_prompt_submenu() {
                 body64 disposition order_mode order_position requires_user_input input_prompt_label64 \
                 input_placeholder64 input_placement target_placement reference_placement git_diff git_status \
                 git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 <<< "$edit_payload"
+            if [[ "${target_label64:--}" == - ]]; then
+                target_label=""
+            else
+                target_label=$(printf '%s' "$target_label64" | base64 -d 2>/dev/null) || {
+                    report_prompt_error "Invalid Target label encoding."
+                    continue
+                }
+            fi
+            if [[ "${reference_label64:--}" == - ]]; then
+                reference_label=""
+            else
+                reference_label=$(printf '%s' "$reference_label64" | base64 -d 2>/dev/null) || {
+                    report_prompt_error "Invalid Reference label encoding."
+                    continue
+                }
+            fi
             [[ -n "$item_source" ]] || item_source=tree
             [[ -n "$git_diff_placement" ]] || git_diff_placement=bottom
             [[ "$edit_kind" == custom ]] || { report_prompt_error "Invalid prompt identity."; continue; }
@@ -2133,7 +2150,7 @@ show_prompt_submenu() {
                 "$references" "$reference_source" "$body64" "$disposition" "$order_mode" "$order_position" \
                 "$requires_user_input" "$input_prompt_label64" "$input_placeholder64" "$input_placement" \
                 "$target_placement" "$reference_placement" "$git_diff" "$git_status" "$git_status_placement" "$item_source" "$git_diff_placement" "$reference_item_source" \
-                "$target_label64" "$reference_label64"; then
+                "$target_label" "$reference_label"; then
                 new_category=$(printf '%s' "$category64" | base64 -d)
                 [[ "$new_category" == "$old_category" ]] || { printf '\034CATEGORY_CHANGED\n'; return 0; }
             fi

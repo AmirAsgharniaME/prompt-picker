@@ -1664,16 +1664,92 @@ class PromptDeleteFlowTests(unittest.TestCase):
                             source_placement='bottom', git_diff='No',
                             git_status='No', git_status_placement='bottom',
                             item_source='tree', git_diff_placement='bottom',
-                            reference_item_source=None, target_label='', reference_label=''):
+                            reference_item_source=None, target_label='', reference_label='',
+                            targets='No', references='No'):
         fields = (
             'custom', prompt_id, self.encoded(category), self.encoded(name),
-            'No', '-', 'No', '-', self.encoded(body), 'Save',
+            targets, '-', references, '-', self.encoded(body), 'Save',
             order_mode, str(order_position), requires_user_input,
             self.encoded(input_prompt_label), self.encoded(input_placeholder),
             input_placement, target_placement, source_placement, git_diff,
             git_status, git_status_placement, item_source, git_diff_placement,
-        ) + ((reference_item_source,) if reference_item_source else ())
-        return '\x1cEDIT\x1c' + '\t'.join(fields)
+        ) + (reference_item_source or item_source, target_label, reference_label)
+        return picker.prompt_edit_action_payload(fields)
+
+    def test_edit_reference_label_survives_when_target_label_is_empty(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        store = Path(config.name) / 'prompt-picker'
+        store.mkdir()
+        (store / 'custom-prompts.tsv').write_text(
+            self.custom_record('label-edit', 'Labels', 'Labeled Prompt', 'Review.') + '\n')
+        payload = self.prompt_edit_payload(
+            'label-edit', 'Labels', 'Labeled Prompt', 'Review.',
+            requires_user_input='Yes', input_prompt_label='Custom input:',
+            target_label='', reference_label='Custom reference:', references='Yes')
+        state = {'opened': False, 'edited': False, 'reopened': None, 'titles': []}
+
+        def choose(request_data, _index):
+            title = self.menu_title(request_data)
+            state['titles'].append(title)
+            if title == 'No file list found:':
+                return '1. Prompts'
+            if title == 'Prompts:':
+                if not state['opened']:
+                    state['opened'] = True
+                    return 'Labels'
+                return None
+            if title == 'Labels:':
+                if not state['edited']:
+                    state['edited'] = True
+                    return payload
+                args = request_data['arguments']
+                state['reopened'] = picker.decode_prompt_edit_records(
+                    args[args.index('-prompt-edit-records') + 1])[0]
+            return None
+
+        self.run_picker(config.name, choose)
+        self.assertIsNotNone(state['reopened'], state['titles'])
+        self.assertEqual(state['reopened']['target_label'], '')
+        self.assertEqual(state['reopened']['reference_label'], 'Custom reference:')
+        self.assertEqual(state['reopened']['input_prompt_label'], 'Custom input:')
+
+    def test_edit_custom_target_reference_and_input_labels_survive_reopening(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        store = Path(config.name) / 'prompt-picker'
+        store.mkdir()
+        (store / 'custom-prompts.tsv').write_text(
+            self.custom_record('all-labels-edit', 'Labels', 'Labeled Prompt', 'Review.') + '\n')
+        payload = self.prompt_edit_payload(
+            'all-labels-edit', 'Labels', 'Labeled Prompt', 'Review.',
+            requires_user_input='Yes', input_prompt_label='Edited input:',
+            target_label='Edited target:', reference_label='Edited reference:',
+            targets='Yes', references='Yes')
+        state = {'opened': False, 'edited': False, 'reopened': None}
+
+        def choose(request_data, _index):
+            title = self.menu_title(request_data)
+            if title == 'Prompts:':
+                if not state['opened']:
+                    state['opened'] = True
+                    return 'Labels'
+                return None
+            if title == 'Labels:':
+                if not state['edited']:
+                    state['edited'] = True
+                    return payload
+                args = request_data['arguments']
+                state['reopened'] = picker.decode_prompt_edit_records(
+                    args[args.index('-prompt-edit-records') + 1])[0]
+            return None
+
+        self.run_picker(config.name, choose)
+        record = state['reopened']
+        self.assertIsNotNone(record)
+        self.assertEqual(record['target_label'], 'Edited target:')
+        self.assertEqual(record['reference_label'], 'Edited reference:')
+        self.assertEqual(record['input_prompt_label'], 'Edited input:')
 
     def run_prompt_order_flow(self, config_home, edit_category, payload,
                               inspect_categories=()):
@@ -2322,6 +2398,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(loaded['git_diff_placement'], 'top')
         self.assertEqual(loaded['item_source'], 'markdown')
         self.assertEqual(loaded['reference_item_source'], 'git_changed')
+        self.assertEqual(loaded['target_label'], '')
+        self.assertEqual(loaded['reference_label'], '')
 
     def test_target_and_reference_labels_round_trip_through_catalog(self):
         config = self.make_no_list_config()
@@ -2331,12 +2409,32 @@ class PromptDeleteFlowTests(unittest.TestCase):
             config.name, placement='New Category', category='Labeled',
             name='Named Context', targets='Yes', references='Yes',
             target_source='-', reference_source='-',
+            requires_user_input='Yes', input_prompt_label='Custom input:',
             target_label='Changed file:', reference_label='Read-only guide:')
         database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
         fields = database.read_text().strip().split('\t')
         self.assertEqual(len(fields), 22)
+        self.assertEqual(base64.b64decode(fields[9]).decode(), 'Custom input:')
         self.assertEqual(base64.b64decode(fields[20]).decode(), 'Changed file:')
         self.assertEqual(base64.b64decode(fields[21]).decode(), 'Read-only guide:')
+
+        state = {'opened': False, 'record': None}
+
+        def inspect_reopened(request_data, _index):
+            title = self.menu_title(request_data)
+            if title == 'Prompts:' and not state['opened']:
+                state['opened'] = True
+                return 'Labeled'
+            if title == 'Labeled:':
+                args = request_data['arguments']
+                state['record'] = picker.decode_prompt_edit_records(
+                    args[args.index('-prompt-edit-records') + 1])[0]
+            return None
+
+        self.run_picker(config.name, inspect_reopened)
+        self.assertEqual(state['record']['target_label'], 'Changed file:')
+        self.assertEqual(state['record']['reference_label'], 'Read-only guide:')
+        self.assertEqual(state['record']['input_prompt_label'], 'Custom input:')
 
         packed_fields = [
             '1', 'custom', fields[0], 'Labeled', 'Named Context',
@@ -2383,6 +2481,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.run_picker(config.name, inspect)
         self.assertEqual(state['record']['git_status'], 'No')
         self.assertEqual(state['record']['git_status_placement'], 'bottom')
+        self.assertEqual(state['record']['target_label'], '')
+        self.assertEqual(state['record']['reference_label'], '')
         self.assertEqual(database.read_text(), legacy + '\n')
 
     def test_add_prompt_then_run_git_diff_from_category(self):
@@ -3500,7 +3600,8 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
     def run_saved_prompt(self, body, user_input=None, placeholder='{{TASK}}',
                          targets=False, references=False, input_placement='bottom',
                          target_placement=None, source_placement=None,
-                         input_label='Describe the task:', item_sources=None):
+                         input_label='Describe the task:', item_sources=None,
+                         target_label='', reference_label=''):
         with tempfile.TemporaryDirectory(prefix='picker-runtime-input-') as directory:
             root = Path(directory)
             (root / 'notes.md').write_text('# Project notes\n## Details\n', encoding='utf-8')
@@ -3524,9 +3625,16 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                 record_fields.append(input_placement or 'bottom')
             if target_placement is not None or source_placement is not None:
                 record_fields.extend((target_placement or 'bottom', source_placement or 'bottom'))
-            if item_sources:
-                record_fields.extend(('No', 'No', 'bottom', item_sources[0],
-                                      'bottom', *item_sources[1:]))
+            if item_sources or target_label or reference_label:
+                sources = item_sources or ('tree',)
+                record_fields.extend(('No', 'No', 'bottom', sources[0],
+                                      'bottom', *sources[1:]))
+                if target_label or reference_label:
+                    if len(sources) == 1:
+                        record_fields.append(sources[0])
+                    record_fields.extend((
+                        self.encoded(target_label) or '-',
+                        self.encoded(reference_label) or '-'))
             record = '\t'.join(record_fields)
             database = config / 'custom-prompts.tsv'
             database.write_text(record + '\n', encoding='utf-8')
@@ -3557,7 +3665,8 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                         requests.append(request_data)
                         args = request_data['arguments']
                         title = args[args.index('-p') + 1]
-                        if title in ('Select target project items:', 'Select reference project items:'):
+                        if (title.startswith('Select ') and
+                                title.endswith(' project items:')):
                             answer = request_data['items'][0]
                         elif title == (input_label.strip() or 'Enter your input:'):
                             answer = user_input
@@ -3615,6 +3724,17 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                     self.assertTrue(any('Details' in item for item in items))
                     self.assertEqual(any('src.py' in item for item in items),
                                      source == 'tree')
+
+    def test_saved_prompt_uses_custom_target_and_reference_selection_labels(self):
+        _output, requests, _clipboard, _database, _record = self.run_saved_prompt(
+            '{{TARGET_ITEMS}} {{REFERENCE_ITEMS}} {{TASK}}', 'Review',
+            targets=True, references=True, target_placement='top',
+            source_placement='top', target_label='Changed file:',
+            reference_label='Read-only guide:')
+        titles = [request['arguments'][request['arguments'].index('-p') + 1]
+                  for request in requests]
+        self.assertIn('Select Changed file: project items:', titles)
+        self.assertIn('Select Read-only guide: project items:', titles)
 
     def test_runtime_text_replaces_all_placeholder_occurrences_after_target_selection(self):
         user_input = 'First line\nSecond line'

@@ -757,6 +757,14 @@ def prompt_creation_action_payload(fields):
     return '\x1cCREATE_PROMPT\x1c' + '\t'.join(encoded)
 
 
+def prompt_edit_action_payload(fields):
+    """Encode edit values, including optional labels, for the Bash worker."""
+    encoded = list(fields)
+    encoded[-2:] = [base64.b64encode(value.encode()).decode('ascii') or '-'
+                    for value in encoded[-2:]]
+    return '\x1cEDIT\x1c' + '\t'.join(encoded)
+
+
 def confirmation_request(arguments):
     """Return the GTK confirmation title and message for a worker request."""
     if '-confirm-message' not in arguments:
@@ -2384,7 +2392,7 @@ def run_window(script):
                     ])
                     self.repeat_rewind = 1
                 else:
-                    value = '\x1cEDIT\x1c' + '\t'.join(fields)
+                    value = prompt_edit_action_payload(fields)
                     self.repeat_rewind = 2 if category_value != record['category'] else 1
                 dialog.destroy()
                 if self.pending:
