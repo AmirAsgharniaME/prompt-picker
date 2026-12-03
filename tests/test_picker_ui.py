@@ -1832,6 +1832,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                 self.catalog_script.read_text())
             (tool_dir / 'prompt_assembly.py').write_text(
                 self.script.with_name('prompt_assembly.py').read_text())
+            shutil.copyfile(self.script.with_name('prompt_groups.py'), tool_dir / 'prompt_groups.py')
             server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             socket_path = str(root / 'menu.sock')
             server.bind(socket_path)

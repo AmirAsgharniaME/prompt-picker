@@ -11,6 +11,11 @@ migrate_category_order() {
     [[ -f "$sidecar" ]] || return 0
     exec {lock_fd}>"$directory/.lock" && flock -x "$lock_fd" || return 1
     if [[ -f "$sidecar" ]]; then
+        if LC_ALL=C grep -qE '^#(GROUP|MEMBER)' "$catalog" &&
+            ! python3 "$SCRIPT_DIR/prompt_groups.py" "$catalog"; then
+            exec {lock_fd}>&-
+            return 1
+        fi
         python3 - "$catalog" "$sidecar" <<'PY'
 import base64
 import os
@@ -102,11 +107,19 @@ for number, row in enumerate(text.splitlines(), 1):
             print(f'Invalid category catalog row {number}.', file=sys.stderr)
             raise SystemExit(1)
         continue
+    if row.startswith(('#GROUP\t', '#MEMBER\t')):
+        continue
     if row and len(row.split('\t')) not in (17, 18, 19, 20, 22):
         print(f'Invalid prompt catalog row {number}: expected 17–22 fields.', file=sys.stderr)
         raise SystemExit(1)
 PY
     then
+        rm -f -- "$temporary"
+        exec {lock_fd}>&-
+        return 1
+    fi
+    if LC_ALL=C grep -qE '^#(GROUP|MEMBER)' "$temporary" &&
+        ! python3 "$SCRIPT_DIR/prompt_groups.py" "$temporary"; then
         rm -f -- "$temporary"
         exec {lock_fd}>&-
         return 1
@@ -634,6 +647,12 @@ custom_prompt_storage() {
             report_prompt_error "Could not copy the prompt catalog seed."
             return 1
         fi
+        if LC_ALL=C grep -qE '^#(GROUP|MEMBER)' "$temporary" &&
+            ! python3 "$SCRIPT_DIR/prompt_groups.py" "$temporary"; then
+            rm -f -- "$temporary"
+            report_prompt_error "Invalid group metadata in prompt catalog seed."
+            return 1
+        fi
         chmod 600 -- "$temporary" || { rm -f -- "$temporary"; return 1; }
         if [[ ! -e "$CUSTOM_PROMPT_DB" ]]; then
             mv -n -- "$temporary" "$CUSTOM_PROMPT_DB" || {
@@ -655,7 +674,7 @@ load_custom_prompts() {
     local id category64 name64 targets target_source references reference_source body64 reference_source_suffix
     local requires_user_input input_prompt_label64 input_placeholder64 input_placement
     local target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 extra category name
-    CUSTOM_IDS=(); CUSTOM_CATEGORIES=(); CUSTOM_NAMES=(); CUSTOM_RECORDS=()
+    CUSTOM_IDS=(); CUSTOM_CATEGORIES=(); CUSTOM_NAMES=(); CUSTOM_RECORDS=(); GROUP_RECORDS=(); MEMBER_RECORDS=()
     custom_prompt_storage || return 1
     local CUSTOM_PROMPT_DB="${CUSTOM_PROMPT_READ_OVERRIDE:-$CUSTOM_PROMPT_DB}"
     [[ -f "$CUSTOM_PROMPT_DB" ]] || return 0
@@ -665,6 +684,11 @@ load_custom_prompts() {
     signature=$(stat -c '%d:%i:%s:%Y:%y' -- "$CUSTOM_PROMPT_DB") || return 1
     if [[ "$CUSTOM_PROMPT_CACHE_PATH" != "$CUSTOM_PROMPT_DB" ||
           "$CUSTOM_PROMPT_CACHE_SIGNATURE" != "$signature" ]]; then
+        if LC_ALL=C grep -qE '^#(GROUP|MEMBER)' "$CUSTOM_PROMPT_DB" &&
+            ! python3 "$SCRIPT_DIR/prompt_groups.py" "$CUSTOM_PROMPT_DB"; then
+            report_prompt_error "Invalid saved group metadata."
+            return 1
+        fi
         CUSTOM_PROMPT_CACHE_CONTENTS=$(<"$CUSTOM_PROMPT_DB")
         CUSTOM_PROMPT_CACHE_PATH="$CUSTOM_PROMPT_DB"
         CUSTOM_PROMPT_CACHE_SIGNATURE="$signature"
@@ -674,6 +698,14 @@ load_custom_prompts() {
         requires_user_input input_prompt_label64 input_placeholder64 input_placement \
         target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 extra; do
         [[ "$id" == '#CATEGORY' ]] && continue
+        if [[ "$id" == '#GROUP' ]]; then
+            GROUP_RECORDS+=("$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets")
+            continue
+        fi
+        if [[ "$id" == '#MEMBER' ]]; then
+            MEMBER_RECORDS+=("$id"$'\t'"$category64"$'\t'"$name64")
+            continue
+        fi
         if [[ -z "$body64" && -z "$extra" ]]; then
             body64="$reference_source"; reference_source="$references"; references="$target_source"
             target_source="$targets"; targets="$name64"; name64="$category64"; category64="SW1wb3J0ZWQ="
@@ -766,6 +798,20 @@ delete_prompt_record() {
         [[ "${CUSTOM_CATEGORIES[index]}" == "$deleted_category" ]] && ((remaining_count += 1))
     done
     CUSTOM_RECORDS=("${remaining_records[@]}")
+    local member
+    local -a remaining_members=()
+    for member in "${MEMBER_RECORDS[@]}"; do
+        [[ "$member" == $'#MEMBER\t'"$id"$'\t'* ]] || remaining_members+=("$member")
+    done
+    MEMBER_RECORDS=("${remaining_members[@]}")
+    local group group_marker group_id group_category group_name
+    for group in "${GROUP_RECORDS[@]}"; do
+        IFS=$'\t' read -r group_marker group_id group_category group_name <<< "$group"
+        if [[ "$(printf '%s' "$group_category" | base64 -d)" == "$deleted_category" ]]; then
+            ((remaining_count += 1))
+            break
+        fi
+    done
     if (( remaining_count == 0 )); then
         remove_prompt_category_from_list "$deleted_category"
     fi
@@ -839,7 +885,7 @@ save_prompt_order() {
         report_prompt_error "Could not create a temporary prompt catalog."; return 1;
     }
     while IFS= read -r record || [[ -n "$record" ]]; do
-        if [[ "$record" == $'#CATEGORY\t'* ]]; then
+        if [[ "$record" == $'#CATEGORY\t'* || "$record" == $'#GROUP\t'* || "$record" == $'#MEMBER\t'* ]]; then
             printf '%s\n' "$record" >> "$temporary" || {
                 rm -f -- "$temporary"; report_prompt_error "Could not preserve category order."; return 1;
             }
@@ -961,6 +1007,9 @@ save_category_order() {
         }
     done
     local record
+    for record in "${GROUP_RECORDS[@]}" "${MEMBER_RECORDS[@]}"; do
+        printf '%s\n' "$record" >> "$temporary" || { rm -f -- "$temporary"; return 1; }
+    done
     for record in "${CUSTOM_RECORDS[@]}"; do
         printf '%s\n' "$record" >> "$temporary" || { rm -f -- "$temporary"; return 1; }
     done
@@ -1039,6 +1088,34 @@ append_prompt_edit_record_fields() {
     PROMPT_EDIT_RECORD_FIELDS+=("$@")
 }
 
+group_metadata() {
+    if ((${#GROUP_RECORDS[@]} || ${#MEMBER_RECORDS[@]})); then
+        printf '%s\n' "${GROUP_RECORDS[@]}" "${MEMBER_RECORDS[@]}" | base64 -w 0
+    fi
+}
+
+validate_group_choice() {
+    local choice="$1" category="$2" row marker group_id category64 name64
+    [[ -z "$choice" || "$choice" == '-' ]] && return 0
+    for row in "${GROUP_RECORDS[@]}"; do
+        IFS=$'\t' read -r marker group_id category64 name64 <<< "$row"
+        if [[ "$group_id" == "$choice" && "$(printf '%s' "$category64" | base64 -d)" == "$category" ]]; then
+            return 0
+        fi
+    done
+    report_prompt_error "The selected group no longer exists in this category."
+    return 1
+}
+
+run_group_action() {
+    local error
+    if ! error=$(python3 "$SCRIPT_DIR/prompt_groups.py" "$CUSTOM_PROMPT_DB" "$@" 2>&1); then
+        rofi -error-message "${error:-Group operation failed.}" -p "Group Not Saved:" </dev/null >/dev/null || true
+        return 1
+    fi
+    CUSTOM_PROMPT_CACHE_SIGNATURE=""
+}
+
 save_prompt_edit() {
     local kind="$1" id="$2" category64="$3" name64="$4" targets="$5" target_source="$6"
     local references="$7" reference_source="$8" body64="$9" disposition="${10}"
@@ -1054,6 +1131,7 @@ save_prompt_edit() {
     local git_diff_placement="${23:-bottom}"
     local reference_item_source="${24:-$item_source}"
     local target_label="${25:-}" reference_label="${26:-}"
+    local group_choice="${27:-}"
     local category name body input_prompt_label input_placeholder target_label64 reference_label64 record existing_id temporary lock_fd index
     local identifier id_temp found_id found_category reference_source_suffix=""
     category=$(printf '%s' "$category64" | base64 -d 2>/dev/null) || { report_prompt_error "Invalid prompt category encoding."; return 1; }
@@ -1167,9 +1245,13 @@ save_prompt_edit() {
             rm -f -- "$temporary"; exec {lock_fd}>&-
             return 1
         }
+        validate_group_choice "$group_choice" "$category" || { rm -f -- "$temporary"; exec {lock_fd}>&-; return 1; }
         found_category=0
         for existing_id in "${PROMPT_CATEGORIES[@]}"; do
             [[ "$existing_id" == "$category" ]] && found_category=1 && break
+        done
+        for existing_record in "${GROUP_RECORDS[@]}" "${MEMBER_RECORDS[@]}"; do
+            printf '%s\n' "$existing_record" >> "$temporary" || { rm -f -- "$temporary"; exec {lock_fd}>&-; return 1; }
         done
         ((found_category)) || {
             rm -f -- "$temporary"; exec {lock_fd}>&-
@@ -1191,6 +1273,9 @@ save_prompt_edit() {
             ((found_id)) || break
         done
         record="$identifier"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets"$'\t'"$target_source"$'\t'"$references"$'\t'"$reference_source"$'\t'"$body64"$'\t'"$requires_user_input"$'\t'"$input_prompt_label64"$'\t'"$input_placeholder64"$'\t'"$input_placement"$'\t'"$target_placement"$'\t'"$reference_placement"$'\t'"$git_diff"$'\t'"$git_status"$'\t'"$git_status_placement"$'\t'"$item_source"$'\t'"$git_diff_placement""$reference_source_suffix"
+        if [[ -n "$group_choice" && "$group_choice" != '-' ]]; then
+            printf '#MEMBER\t%s\t%s\n' "$identifier" "$group_choice" >> "$temporary" || { rm -f -- "$temporary"; exec {lock_fd}>&-; return 1; }
+        fi
         for existing_record in "${CUSTOM_RECORDS[@]}"; do
             printf '%s\n' "$existing_record" >> "$temporary" || {
                 rm -f -- "$temporary"; exec {lock_fd}>&-
@@ -1215,6 +1300,7 @@ save_prompt_edit() {
         return "$result"
     elif [[ "$kind" == custom ]]; then
         load_custom_prompts || { rm -f -- "$temporary"; exec {lock_fd}>&-; return 1; }
+        validate_group_choice "$group_choice" "$category" || { rm -f -- "$temporary"; exec {lock_fd}>&-; return 1; }
         local found_custom=0
         for index in "${!CUSTOM_IDS[@]}"; do
             [[ "${CUSTOM_IDS[index]}" == "$id" ]] && found_custom=1 && break
@@ -1229,12 +1315,19 @@ save_prompt_edit() {
             [[ -n "$existing_record" ]] || continue
             IFS=$'\t' read -r existing_id _ <<< "$existing_record"
             [[ "$existing_id" == "$id" ]] && continue
+            if [[ ( "${CUSTOM_CATEGORIES[index]}" != "$category" || -n "$group_choice" ) &&
+                  "$existing_record" == $'#MEMBER\t'"$id"$'\t'* ]]; then
+                continue
+            fi
             printf '%s\n' "$existing_record" >> "$temporary" || {
                 rm -f -- "$temporary"; exec {lock_fd}>&-
                 report_prompt_error "Could not preserve existing custom prompts."
                 return 1
             }
         done <<< "$CUSTOM_PROMPT_CACHE_CONTENTS"
+        if [[ -n "$group_choice" && "$group_choice" != '-' ]]; then
+            printf '#MEMBER\t%s\t%s\n' "$id" "$group_choice" >> "$temporary" || { rm -f -- "$temporary"; exec {lock_fd}>&-; return 1; }
+        fi
         printf '%s\n' "$record" >> "$temporary" || {
             rm -f -- "$temporary"; exec {lock_fd}>&-; report_prompt_error "Could not write custom prompt."; return 1;
         }
@@ -1339,6 +1432,13 @@ rename_prompt_category() {
     for index in "${!PROMPT_CATEGORIES[@]}"; do
         [[ "${PROMPT_CATEGORIES[index]}" == "$old_category" ]] && PROMPT_CATEGORIES[index]="$new_category"
     done
+    local group_marker group_id group_category group_name
+    for index in "${!GROUP_RECORDS[@]}"; do
+        IFS=$'\t' read -r group_marker group_id group_category group_name <<< "${GROUP_RECORDS[index]}"
+        if [[ "$(printf '%s' "$group_category" | base64 -d)" == "$old_category" ]]; then
+            GROUP_RECORDS[index]="$group_marker"$'\t'"$group_id"$'\t'"$new_category64"$'\t'"$group_name"
+        fi
+    done
     save_category_order "$new_category" "$mode" "$requested_position" || { exec {lock_fd}>&-; return 1; }
     exec {lock_fd}>&-
 }
@@ -1364,6 +1464,23 @@ delete_prompt_category() {
     done
     mapfile -t CUSTOM_RECORDS < "$temporary"
     rm -f -- "$temporary"
+    local group_marker group_id group_category group_name member prompt_id member_group
+    local -a remaining_groups=() remaining_members=()
+    local -A removed_groups=()
+    for record in "${GROUP_RECORDS[@]}"; do
+        IFS=$'\t' read -r group_marker group_id group_category group_name <<< "$record"
+        if [[ "$(printf '%s' "$group_category" | base64 -d)" == "$category" ]]; then
+            removed_groups["$group_id"]=1
+        else
+            remaining_groups+=("$record")
+        fi
+    done
+    for member in "${MEMBER_RECORDS[@]}"; do
+        IFS=$'\t' read -r group_marker prompt_id member_group <<< "$member"
+        [[ -n "${removed_groups[$member_group]:-}" ]] || remaining_members+=("$member")
+    done
+    GROUP_RECORDS=("${remaining_groups[@]}")
+    MEMBER_RECORDS=("${remaining_members[@]}")
     remove_prompt_category_from_list "$category"
     save_category_order '' '' '' || { exec {lock_fd}>&-; return 1; }
     exec {lock_fd}>&-
@@ -1547,22 +1664,28 @@ show_prompt_submenu() {
     local custom_label64 custom_placeholder64 custom_placement custom_target_placement custom_reference_placement
     local custom_git_diff custom_git_status custom_git_status_placement custom_label custom_placeholder
     local target_label64 reference_label64 target_label reference_label
-    local delete_payload delete_kind delete_id delete_extra
+    local delete_payload delete_kind delete_id delete_extra group_choice group_payload
+    local group_marker group_id group_category group_name category_has_groups group_row
     shift
     local -a menu_entries=() menu_ids=()
+    local -A custom_indices=()
     while true; do
         menu_entries=(); menu_ids=(); action_rows=""; edit_records=""
         PROMPT_EDIT_RECORD_FIELDS=()
         list_prompt_categories || return 1
         collect_prompt_order_candidates "$PROMPT_CATEGORY" || return 1
+        custom_indices=()
+        for custom_index in "${!CUSTOM_IDS[@]}"; do
+            custom_id="${CUSTOM_IDS[custom_index]}"
+            if [[ -z "${custom_indices[$custom_id]+present}" ]]; then
+                custom_indices["$custom_id"]="$custom_index"
+            fi
+        done
         for index in "${!PROMPT_ORDER_CANDIDATE_IDS[@]}"; do
             menu_entries+=("$((index + 1)). ${PROMPT_ORDER_CANDIDATE_NAMES[index]}")
             menu_ids+=("${PROMPT_ORDER_CANDIDATE_IDS[index]}")
             action_rows+="${action_rows:+,}$index"
-            custom_id="${menu_ids[index]}"; custom_index=-1
-            for custom_index in "${!CUSTOM_IDS[@]}"; do
-                [[ "${CUSTOM_IDS[custom_index]}" == "$custom_id" ]] && break
-            done
+            custom_id="${menu_ids[index]}"; custom_index="${custom_indices[$custom_id]:--1}"
             ((custom_index >= 0 && custom_index < ${#CUSTOM_RECORDS[@]})) || {
                 report_prompt_error "The selected prompt record is missing."
                 return 1
@@ -1598,11 +1721,22 @@ show_prompt_submenu() {
                 "${item_source:-tree}" "${git_diff_placement:-bottom}" "${reference_item_source:-${item_source:-tree}}" \
                 "$custom_target_label" "$custom_reference_label"
         done
-        ((${#menu_entries[@]})) || { printf '\034CATEGORY_CHANGED\n'; return 0; }
+        category_has_groups=0
+        for group_row in "${GROUP_RECORDS[@]}"; do
+            IFS=$'\t' read -r group_marker group_id group_category group_name <<< "$group_row"
+            [[ "$(printf '%s' "$group_category" | base64 -d)" == "$PROMPT_CATEGORY" ]] && category_has_groups=1
+        done
+        if ((${#menu_entries[@]} == 0)); then
+            ((category_has_groups)) || { printf '\034CATEGORY_CHANGED\n'; return 0; }
+            menu_entries+=("")
+            menu_ids+=("")
+        fi
         ((${#PROMPT_EDIT_RECORD_FIELDS[@]})) &&
             edit_records="v10:$(printf '%s\0' "${PROMPT_EDIT_RECORD_FIELDS[@]}" | base64 -w 0)"
         selected=$(printf '%s\n' "${menu_entries[@]}" | rofi -dmenu -i -no-custom -format i \
             -prompt-actions "$action_rows" -prompt-edit-records "$edit_records" \
+            -group-metadata "$(group_metadata)" \
+            -group-category "$(printf '%s' "$PROMPT_CATEGORY" | base64 -w 0)" \
             -prompt-edit-categories "$(printf '%s\n' "${PROMPT_CATEGORIES[@]}" | base64 -w 0)" \
             -p "$prompt" -matching fuzzy) || return 1
         if [[ "$selected" == $'\034EDIT\034'* ]]; then
@@ -1610,7 +1744,7 @@ show_prompt_submenu() {
             IFS=$'\t' read -r edit_kind edit_id category64 name64 targets target_source references reference_source \
                 body64 disposition order_mode order_position requires_user_input input_prompt_label64 \
                 input_placeholder64 input_placement target_placement reference_placement git_diff git_status \
-                git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 <<< "$edit_payload"
+                git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 group_choice <<< "$edit_payload"
             if [[ "${target_label64:--}" == - ]]; then
                 target_label=""
             else
@@ -1638,10 +1772,16 @@ show_prompt_submenu() {
                 "$references" "$reference_source" "$body64" "$disposition" "$order_mode" "$order_position" \
                 "$requires_user_input" "$input_prompt_label64" "$input_placeholder64" "$input_placement" \
                 "$target_placement" "$reference_placement" "$git_diff" "$git_status" "$git_status_placement" "$item_source" "$git_diff_placement" "$reference_item_source" \
-                "$target_label" "$reference_label"; then
+                "$target_label" "$reference_label" "$group_choice"; then
                 new_category=$(printf '%s' "$category64" | base64 -d)
                 [[ "$new_category" == "$old_category" ]] || { printf '\034CATEGORY_CHANGED\n'; return 0; }
             fi
+            continue
+        fi
+        if [[ "$selected" == $'\034GROUP_MOVE\034'* ]]; then
+            group_payload="${selected#$'\034GROUP_MOVE\034'}"
+            IFS=$'\t' read -r edit_id group_choice <<< "$group_payload"
+            run_group_action move "$edit_id" "$group_choice" || true
             continue
         fi
         if [[ "$selected" == $'\034DELETE\034'* ]]; then
@@ -1692,6 +1832,7 @@ show_prompts_menu() {
         chosen_action=$(
             printf '%s\n' "${menu_options[@]}" |
                 rofi -dmenu -i -no-custom -category-edit-records "$category_records" \
+                    -group-metadata "$(group_metadata)" \
                     -category-edit-categories "$(printf '%s\n' "${PROMPT_CATEGORIES[@]}" | base64 -w 0)" \
                     -p "Prompts:" -matching fuzzy
         ) || return 0
@@ -1720,7 +1861,7 @@ show_prompts_menu() {
             [[ -n "$create_git_status_placement" ]] || create_git_status_placement=bottom
             [[ -n "$create_item_source" ]] || create_item_source=tree
             [[ -n "$create_git_diff_placement" ]] || create_git_diff_placement=bottom
-            if [[ -n "$create_extra" || -z "$create_category64" || -z "$create_name64" ||
+            if [[ -z "$create_category64" || -z "$create_name64" ||
                   -z "$create_targets" || -z "$create_target_source" ||
                   -z "$create_references" || -z "$create_reference_source" ||
                   -z "$create_body64" || -z "$create_order_mode" ||
@@ -1740,10 +1881,21 @@ show_prompts_menu() {
                 "$create_target_placement" "$create_reference_placement" \
                 "$create_git_diff" "$create_git_status" \
                 "$create_git_status_placement" "$create_item_source" "$create_git_diff_placement" "$create_reference_item_source" \
-                "$(printf '%s' "${create_target_label64:--}" | base64 -d)" "$(printf '%s' "${create_reference_label64:--}" | base64 -d)"; then
+                "$(printf '%s' "${create_target_label64:--}" | base64 -d)" "$(printf '%s' "${create_reference_label64:--}" | base64 -d)" "$create_extra"; then
                 rofi -error-message "${PROMPT_LAST_ERROR:-Prompt creation failed.}" \
                     -p "Prompt Not Saved:" </dev/null >/dev/null || true
             fi
+            continue
+        fi
+        if [[ "$chosen_action" == $'\034GROUP_ACTION\034'* ]]; then
+            local group_payload group_action group_arg1 group_arg2 group_arg3
+            group_payload="${chosen_action#$'\034GROUP_ACTION\034'}"
+            IFS=$'\t' read -r group_action group_arg1 group_arg2 group_arg3 <<< "$group_payload"
+            case "$group_action" in
+                add) run_group_action add "$group_arg1" "$group_arg2" || true ;;
+                rename|delete) run_group_action "$group_action" "$group_arg1" "$group_arg2" "$group_arg3" || true ;;
+                *) report_prompt_error "Invalid group action." ;;
+            esac
             continue
         fi
         if [[ "$chosen_action" == $'\034CATEGORY_EDIT\034'* ]]; then

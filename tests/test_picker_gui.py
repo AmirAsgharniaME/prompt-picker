@@ -151,16 +151,16 @@ class PickerGuiTests(unittest.TestCase):
     def menu_count(self, text):
         return self.log_path.read_text().count(text)
 
-    def click_prompt_action(self, action):
+    def click_prompt_action(self, action, row_y=110):
         self.xdo('windowsize', self.win, '760', '500')
         self.xdo('windowmove', self.win, '100', '100')
         self.xdo('windowactivate', '--sync', self.win)
         time.sleep(.3)
         geometry = self.xdo('getwindowgeometry', '--shell', self.win).stdout
         values = dict(line.split('=', 1) for line in geometry.splitlines() if '=' in line)
-        x_offset = {'Add Prompt': 206, 'Edit': 128, 'Delete': 42}[action]
+        x_offset = {'Groups': 308, 'Move': 196, 'Add Prompt': 206, 'Edit': 128, 'Delete': 42}[action]
         self.xdo('mousemove', '--window', self.win,
-                 str(int(values['WIDTH']) - x_offset), '110')
+                 str(int(values['WIDTH']) - x_offset), str(row_y))
         self.xdo('click', '1')
 
     def wait_dialog(self, title=None):
@@ -647,6 +647,73 @@ class PickerGuiTests(unittest.TestCase):
         self.assertTrue((store / 'custom-prompts.tsv').exists())
         latest_menu = self.log_path.read_text().split('MENU 0 Prompts:')[-1]
         self.assertIn('GUI New Category', latest_menu)
+
+    def test_group_manager_creates_empty_group(self):
+        store = self.root / 'config' / 'prompt-picker'
+        self.type_text('1. Git')
+        self.click_prompt_action('Groups')
+        dialog = self.wait_dialog('Groups: Git')
+        geometry = self.xdo('getwindowgeometry', '--shell', dialog).stdout
+        values = dict(line.split('=', 1) for line in geometry.splitlines() if '=' in line)
+        self.xdo('mousemove', '--window', dialog, str(int(values['WIDTH']) - 300),
+                 str(int(values['HEIGHT']) - 28))
+        self.xdo('click', '1')
+        self.wait_dialog('Add Group')
+        self.type_text('GUI Empty Group')
+        self.keys('Return')
+        self.wait_menu('MENU 0 Prompts:', 2)
+        self.assertIn(base64.b64encode(b'GUI Empty Group').decode(),
+                      (store / 'custom-prompts.tsv').read_text())
+
+    def test_quick_move_prompt_into_group(self):
+        store = self.root / 'config' / 'prompt-picker'
+        database = store / 'custom-prompts.tsv'
+        record = self.custom_prompt_record('move-id', 'Move Category', 'Move Prompt', 'body')
+        encode = lambda value: base64.b64encode(value.encode()).decode()
+        database.write_text(record + '\n#GROUP\tgroup-id\t' + encode('Move Category') +
+                            '\t' + encode('Destination') + '\n')
+        self.restart_picker()
+        self.type_text('Move Category')
+        self.keys('Return')
+        self.wait_menu('MENU 1 Move Category:', 1)
+        self.type_text('Move Prompt')
+        self.click_prompt_action('Move')
+        dialog = self.wait_dialog('Move to Group: Move Prompt')
+        self.xdo('windowactivate', '--sync', dialog)
+        self.keys('space', 'Down', 'Return')
+        geometry = self.xdo('getwindowgeometry', '--shell', dialog).stdout
+        values = dict(line.split('=', 1) for line in geometry.splitlines() if '=' in line)
+        self.xdo('mousemove', '--window', dialog, str(int(values['WIDTH']) - 35),
+                 str(int(values['HEIGHT']) - 20))
+        self.xdo('click', '1')
+        self.wait_menu('MENU 1 Move Category:', 2)
+        self.assertIn('#MEMBER\tmove-id\tgroup-id', database.read_text())
+
+    def test_editor_assigns_prompt_to_group(self):
+        store = self.root / 'config' / 'prompt-picker'
+        database = store / 'custom-prompts.tsv'
+        record = self.custom_prompt_record('edit-id', 'Edit Category', 'Edit Prompt', 'body')
+        encode = lambda value: base64.b64encode(value.encode()).decode()
+        database.write_text(record + '\n#GROUP\tgroup-id\t' + encode('Edit Category') +
+                            '\t' + encode('Destination') + '\n')
+        self.restart_picker()
+        self.type_text('Edit Category')
+        self.keys('Return')
+        self.wait_menu('MENU 1 Edit Category:', 1)
+        self.type_text('Edit Prompt')
+        self.click_prompt_action('Edit')
+        dialog = self.wait_dialog('Edit Prompt: Edit Prompt')
+        self.xdo('windowactivate', '--sync', dialog)
+        geometry = self.xdo('getwindowgeometry', '--shell', dialog).stdout
+        values = dict(line.split('=', 1) for line in geometry.splitlines() if '=' in line)
+        self.xdo('mousemove', '--window', dialog, str(int(values['WIDTH']) - 70), '38')
+        self.xdo('click', '1')
+        self.keys('Down', 'Return')
+        self.xdo('mousemove', '--window', dialog, str(int(values['WIDTH']) * 62 // 100),
+                 str(int(values['HEIGHT']) - 30))
+        self.xdo('click', '1')
+        self.wait_menu('MENU 1 Edit Category:', 2)
+        self.assertIn('#MEMBER\tedit-id\tgroup-id', database.read_text())
 
     def test_prompt_controls_survive_root_switches_and_use_current_prompt_ids(self):
         store = self.root / 'config' / 'prompt-picker'
