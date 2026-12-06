@@ -171,6 +171,31 @@ def sanitize_input_label(label):
     return label or DEFAULT_INPUT_PROMPT_LABEL.rstrip(':?').rstrip()
 
 
+CONTENT_FORMATS = ('default', 'raw', 'backticks', 'double_quotes',
+                   'single_quotes', 'fenced_code_block')
+
+
+def _wrap_content(value, content_format):
+    """Wrap section text using a prompt's saved content format."""
+    value = str(value)
+    if not value:
+        return ''
+    if content_format in ('default', 'raw'):
+        return value
+    if content_format == 'backticks':
+        value = value.replace('\\', '\\\\').replace('`', '\\`')
+        return '`' + value + '`'
+    if content_format == 'double_quotes':
+        return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
+    if content_format == 'single_quotes':
+        return "'" + value.replace('\\', '\\\\').replace("'", "\\'") + "'"
+    if content_format == 'fenced_code_block':
+        longest = max((len(run) for run in re.findall(r'`+', value)), default=0)
+        fence = '`' * max(3, longest + 1)
+        return f'{fence}\n{value}\n{fence}'
+    return value
+
+
 def _inline_code(value):
     """Format one candidate value as safe, single-line Markdown inline code."""
     value = str(value).replace("\\", "\\\\").replace("`", "\\`")
@@ -187,17 +212,17 @@ def _candidate_locator(candidate):
     return locator if isinstance(locator, dict) else {}
 
 
-def _candidate_description(locator):
+def _candidate_description(locator, content_format='default'):
     """Return the semantic noun phrase for one structured project candidate."""
     kind = locator.get('kind')
     if kind == 'branch':
         name = locator.get('name', '')
         if isinstance(name, str) and name:
-            return f'the Git branch {_inline_code(name)}'
+            return f'the Git branch {_format_candidate_value(name, content_format)}'
     path = locator.get('path', '')
     if not isinstance(path, str) or not path:
         return ''
-    quoted_path = _inline_code(path)
+    quoted_path = _format_candidate_value(path, content_format)
     if kind == 'directory':
         return f'the directory {quoted_path}'
     if kind == 'file':
@@ -216,8 +241,8 @@ def _candidate_description(locator):
         parent_file = locator.get('parent_file', path)
         if not isinstance(parent_file, str) or not parent_file:
             parent_file = path
-        return (f'the section {_inline_code(heading)} in the Markdown file '
-                f'{_inline_code(parent_file)}')
+        return (f'the section {_format_candidate_value(heading, content_format)} '
+                f'in the Markdown file {_format_candidate_value(parent_file, content_format)}')
     return ''
 
 
@@ -229,7 +254,17 @@ def _join_descriptions(descriptions):
     return ', '.join(descriptions[:-1]) + ', and ' + descriptions[-1]
 
 
-def format_candidate_context(candidates, role, include_section_guidance=False):
+def _format_candidate_value(value, content_format):
+    if content_format == 'default':
+        return _inline_code(value)
+    if content_format in ('double_quotes', 'single_quotes'):
+        value = str(value).replace('\\', '\\\\').replace('\r', '\\r')
+        value = value.replace('\n', '\\n').replace('\t', '\\t')
+    return _wrap_content(value, content_format)
+
+
+def format_candidate_context(candidates, role, include_section_guidance=False,
+                             content_format='default'):
     """Render selected candidates as concise target or reference context."""
     if role not in ('target', 'reference'):
         raise ValueError("role must be 'target' or 'reference'")
@@ -240,7 +275,7 @@ def format_candidate_context(candidates, role, include_section_guidance=False):
         if not isinstance(candidate, dict):
             continue
         locator = _candidate_locator(candidate)
-        description = _candidate_description(locator)
+        description = _candidate_description(locator, content_format)
         if description:
             selected.append((candidate, locator, description))
     descriptions = [description for _candidate, _locator, description in selected]
@@ -265,7 +300,17 @@ def format_candidate_context(candidates, role, include_section_guidance=False):
         note = (TARGET_SECTION_RANGE_NOTE if role == 'target'
                 else REFERENCE_SECTION_RANGE_NOTE)
         output += ('\n\n' if output else '') + note
+    if content_format == 'fenced_code_block' and output:
+        output = _wrap_content(output, content_format)
     return output
+
+
+def _format_git_section(title, content, content_format):
+    if not content:
+        return ''
+    if content_format == 'default':
+        return format_git_diff(content) if title == 'Git Diff' else format_git_status(content)
+    return f'## {title}\n{_wrap_content(content.rstrip(), content_format)}'
 
 
 def _replace_context_tokens(body, replacements):
@@ -294,10 +339,11 @@ def _replace_context_tokens(body, replacements):
     return pattern.sub(replace, body)
 
 
-def _git_context_replacements(body, git_diff, git_status):
+def _git_context_replacements(body, git_diff, git_status,
+                              git_diff_format='default', git_status_format='default'):
     """Return explicit Git token replacements and which contexts they place."""
-    diff_block = format_git_diff(git_diff)
-    status_block = format_git_status(git_status)
+    diff_block = _format_git_section('Git Diff', git_diff, git_diff_format)
+    status_block = _format_git_section('Git Status', git_status, git_status_format)
     has_diff = bool(git_diff)
     has_status = bool(git_status)
     diff_token = has_diff and GIT_DIFF_PLACEHOLDER in body
@@ -330,7 +376,9 @@ def assemble_prompt(body, context_block='', has_sections=False,
                     source_placement='top', reference_items=None,
                     reference_has_sections=None, reference_placement=None,
                     git_diff='', git_status='', git_status_placement='bottom',
-                    git_diff_placement='bottom'):
+                    git_diff_placement='bottom', target_format='default',
+                    reference_format='default', input_format='default',
+                    git_diff_format='default', git_status_format='default'):
     """Assemble prompt text using shared placeholder and fallback rules.
 
     When target and reference blocks are supplied separately, top
@@ -365,10 +413,10 @@ def assemble_prompt(body, context_block='', has_sections=False,
         if explicit_reference:
             replacements[REFERENCE_ITEMS_PLACEHOLDER] = reference
         if explicit_input:
-            replacements[input_token] = user_input
+            replacements[input_token] = _wrap_content(user_input, input_format)
         (git_replacements, explicit_git_diff, explicit_git_status,
          git_diff_block, git_status_block) = _git_context_replacements(
-            body, git_diff, git_status)
+            body, git_diff, git_status, git_diff_format, git_status_format)
         replacements.update(git_replacements)
         if replacements:
             result = _replace_context_tokens(body, replacements)
@@ -385,7 +433,7 @@ def assemble_prompt(body, context_block='', has_sections=False,
 
         if requires_user_input and user_input and not explicit_input:
             label = sanitize_input_label(input_label)
-            input_section = f'## User Input — {label}\n{user_input}'
+            input_section = f'## User Input — {label}\n{_wrap_content(user_input, input_format)}'
             if input_placement == 'top':
                 top_sections.append(input_section)
             else:
@@ -409,9 +457,9 @@ def assemble_prompt(body, context_block='', has_sections=False,
         token = placeholder or DEFAULT_INPUT_PLACEHOLDER
         label = sanitize_input_label(input_label)
         if token in result:
-            result = result.replace(token, user_input)
+            result = result.replace(token, _wrap_content(user_input, input_format))
         elif user_input:
-            input_section = f'## User Input — {label}\n{user_input}'
+            input_section = f'## User Input — {label}\n{_wrap_content(user_input, input_format)}'
             if input_placement == 'top':
                 result = f'{input_section}\n\n{result}' if result else input_section
             else:
@@ -419,7 +467,7 @@ def assemble_prompt(body, context_block='', has_sections=False,
 
     (git_replacements, explicit_git_diff, explicit_git_status,
      git_diff_block, git_status_block) = _git_context_replacements(
-        result, git_diff, git_status)
+        result, git_diff, git_status, git_diff_format, git_status_format)
     for token, replacement in git_replacements.items():
         result = result.replace(token, replacement)
 
@@ -459,10 +507,27 @@ def sample_assembly(body, context):
         value = ' '.join((value or '').split())
         return value or fallback
 
-    target_preview = '[' + preview_label(context.get('target_label'), 'Target Items') + ']'
-    reference_preview = '[' + preview_label(
-        context.get('reference_label'), 'Reference Items') + ']'
-    input_preview = '[' + preview_label(context.get('input_prompt_label'), 'User Input') + ']'
+    formats = {key: context.get(key, 'default')
+               if context.get(key, 'default') in CONTENT_FORMATS else 'default'
+               for key in ('target_format', 'reference_format', 'input_format',
+                           'git_diff_format', 'git_status_format')}
+
+    def preview_content(label, fallback, content_format, default_placeholder):
+        """Keep legacy placeholders for Default and demonstrate other wrappers."""
+        value = preview_label(label, fallback)
+        if content_format == 'default':
+            return default_placeholder(value)
+        return _wrap_content(value, content_format)
+
+    target_preview = preview_content(
+        context.get('target_label'), 'Target', formats['target_format'],
+        lambda value: '[' + (value if context.get('target_label') else 'Target Items') + ']')
+    reference_preview = preview_content(
+        context.get('reference_label'), 'Reference', formats['reference_format'],
+        lambda value: '[' + (value if context.get('reference_label') else 'Reference Items') + ']')
+    input_preview = preview_content(
+        context.get('input_prompt_label'), 'User Input', formats['input_format'],
+        lambda value: '[' + value + ']')
 
     def placement(key, fallback):
         value = context.get(key, fallback)
@@ -474,15 +539,20 @@ def sample_assembly(body, context):
         'reference_placement', context.get('source_placement', 'top'))
     git_diff_placement = placement('git_diff_placement', 'bottom')
     git_status_placement = placement('git_status_placement', 'bottom')
-    git_diff_enabled = context.get('git_diff') == 'Yes'
-    git_status_enabled = context.get('git_status') == 'Yes'
+    # Supplying an actual captured Git value implies an active preview section,
+    # matching the editor's existing behavior for callers with runtime context.
+    git_diff_enabled = (context.get('git_diff') == 'Yes' or
+                        bool(context.get('git_diff_value')))
+    git_status_enabled = (context.get('git_status') == 'Yes' or
+                          bool(context.get('git_status_value')))
     git_status_companion = bool(context.get('git_status_companion') and git_diff_enabled)
 
-    target_value = context.get('target_references', '')
-    reference_value = context.get('reference_items', '')
-    input_value = context.get('user_input', '')
-    diff_value = context.get('git_diff_value', '')
-    status_value = context.get('git_status_value', '')
+    target_value = context.get('target_references', '') if targets else ''
+    reference_value = context.get('reference_items', '') if references else ''
+    input_value = context.get('user_input', '') if requires_input else ''
+    diff_value = context.get('git_diff_value', '') if git_diff_enabled else ''
+    status_value = (context.get('git_status_value', '')
+                    if git_status_enabled or git_status_companion else '')
 
     # Keep the actual prompt markers intact for assembly and storage. Sentinels
     # only shield unresolved markers while this preview is being assembled.
@@ -490,15 +560,23 @@ def sample_assembly(body, context):
     reference_marker = '\x00PROMPT_PREVIEW_REFERENCE\x00'
     input_marker = '\x00PROMPT_PREVIEW_INPUT\x00'
     preview_body = body
-    if not target_value:
+    target_enabled = targets
+    reference_enabled = references
+    if target_enabled and not target_value:
         preview_body = preview_body.replace(TARGET_ITEMS_PLACEHOLDER, target_marker)
-    if not reference_value:
+    if reference_enabled and not reference_value:
         preview_body = preview_body.replace(REFERENCE_ITEMS_PLACEHOLDER, reference_marker)
     input_tokens = tuple(dict.fromkeys((placeholder, DEFAULT_INPUT_PLACEHOLDER)))
-    body_has_input = any(token and token in body for token in input_tokens)
+    body_has_input = requires_input and any(token and token in body for token in input_tokens)
     for token in input_tokens:
-        if token:
+        if requires_input and token:
             preview_body = preview_body.replace(token, input_marker)
+    diff_marker = '\x00PROMPT_PREVIEW_DIFF\x00'
+    status_marker = '\x00PROMPT_PREVIEW_STATUS\x00'
+    if git_diff_enabled and formats['git_diff_format'] != 'default' and not diff_value:
+        preview_body = preview_body.replace(GIT_DIFF_PLACEHOLDER, diff_marker)
+    if git_status_enabled and formats['git_status_format'] != 'default' and not status_value:
+        preview_body = preview_body.replace(GIT_STATUS_PLACEHOLDER, status_marker)
     assembled = assemble_prompt(
         preview_body, requires_user_input=requires_input and not body_has_input,
         input_label=label,
@@ -513,10 +591,23 @@ def sample_assembly(body, context):
         reference_placement=reference_placement,
         git_diff=diff_value, git_status=status_value,
         git_status_placement=git_status_placement,
-        git_diff_placement=git_diff_placement)
+        git_diff_placement=git_diff_placement,
+        target_format=formats['target_format'],
+        reference_format=formats['reference_format'],
+        input_format=formats['input_format'],
+        git_diff_format=formats['git_diff_format'],
+        git_status_format=formats['git_status_format'])
     assembled = assembled.replace(target_marker, target_preview)
     assembled = assembled.replace(reference_marker, reference_preview)
-    assembled = assembled.replace(input_marker, input_value or input_preview)
+    assembled = assembled.replace(
+        input_marker, (input_preview if not input_value else
+                       _wrap_content(input_value, formats['input_format'])))
+    assembled = assembled.replace(
+        diff_marker, _format_git_section('Git Diff', 'Git Diff',
+                                         formats['git_diff_format']))
+    assembled = assembled.replace(
+        status_marker, _format_git_section('Git Status', 'Git Status',
+                                           formats['git_status_format']))
 
     # Empty editor context means the runtime value is not available yet. Show
     # an enabled label at its fallback position unless the body places a marker.
@@ -529,9 +620,15 @@ def sample_assembly(body, context):
              reference_placement, reference_preview),
             (requires_input, input_value, body_has_input, input_placement, input_preview),
             (git_status_enabled or git_status_companion, status_value,
-             GIT_STATUS_PLACEHOLDER in body, git_status_placement, GIT_STATUS_PLACEHOLDER),
+             GIT_STATUS_PLACEHOLDER in body, git_status_placement,
+             _format_git_section('Git Status', 'Git Status',
+                                 formats['git_status_format'])
+             if formats['git_status_format'] != 'default' else GIT_STATUS_PLACEHOLDER),
             (git_diff_enabled, diff_value, GIT_DIFF_PLACEHOLDER in body,
-             git_diff_placement, GIT_DIFF_PLACEHOLDER)):
+             git_diff_placement,
+             _format_git_section('Git Diff', 'Git Diff',
+                                 formats['git_diff_format'])
+             if formats['git_diff_format'] != 'default' else GIT_DIFF_PLACEHOLDER)):
         if enabled and not value and not explicit:
             (top if side == 'top' else bottom).append(display)
     if top:
@@ -556,12 +653,16 @@ def _cli():
             return 1
         sys.stdout.write(base64.b64encode(output.encode('utf-8')).decode('ascii'))
         return 0
-    if (len(sys.argv) in (3, 4) and sys.argv[1] == '--format-context' and
-            (len(sys.argv) == 3 or sys.argv[3] == '--include-section-guidance')):
+    if (len(sys.argv) in (3, 4, 5) and sys.argv[1] == '--format-context' and
+            all(value in ('--include-section-guidance', *CONTENT_FORMATS)
+                for value in sys.argv[3:])):
         try:
             candidates = json.load(sys.stdin)
             output = format_candidate_context(
-                candidates, sys.argv[2], include_section_guidance=len(sys.argv) == 4)
+                candidates, sys.argv[2],
+                include_section_guidance='--include-section-guidance' in sys.argv[3:],
+                content_format=next((value for value in sys.argv[3:]
+                                     if value in CONTENT_FORMATS), 'default'))
         except (ValueError, TypeError, KeyError):
             return 2
         sys.stdout.write(output)
@@ -570,16 +671,20 @@ def _cli():
         fields = sys.stdin.buffer.read().split(b'\0')
         if fields and fields[-1] == b'':
             fields.pop()
-        if len(fields) not in (7, 8, 12, 13, 14, 15, 16):
+        if len(fields) not in (7, 8, 12, 13, 14, 15, 16, 21):
             return 2
-        if len(fields) in (12, 13, 14, 15, 16):
+        if len(fields) in (12, 13, 14, 15, 16, 21):
             (body, target, reference, target_sections, reference_sections, requires,
              label, token, user_input, input_placement, target_placement,
              reference_placement) = [field.decode('utf-8') for field in fields[:12]]
             git_diff = fields[12].decode('utf-8') if len(fields) >= 13 else ''
             git_status = fields[13].decode('utf-8') if len(fields) >= 14 else ''
             git_status_placement = fields[14].decode('utf-8') if len(fields) >= 15 else 'bottom'
-            git_diff_placement = fields[15].decode('utf-8') if len(fields) == 16 else 'bottom'
+            git_diff_placement = fields[15].decode('utf-8') if len(fields) >= 16 else 'bottom'
+            formats = ([field.decode('utf-8') for field in fields[16:21]]
+                       if len(fields) == 21 else ['default'] * 5)
+            if any(value not in CONTENT_FORMATS for value in formats):
+                return 2
             output = assemble_prompt(
                 body, requires_user_input=requires == 'Yes', input_label=label,
                 placeholder=token, user_input=user_input,
@@ -591,7 +696,10 @@ def _cli():
                 reference_placement=reference_placement, git_diff=git_diff,
                 git_status=git_status,
                 git_status_placement=git_status_placement,
-                git_diff_placement=git_diff_placement)
+                git_diff_placement=git_diff_placement,
+                target_format=formats[0], reference_format=formats[1],
+                input_format=formats[2], git_diff_format=formats[3],
+                git_status_format=formats[4])
             sys.stdout.write(base64.b64encode(output.encode('utf-8')).decode('ascii'))
             return 0
         body, block, has_sections, requires, label, token, user_input = [

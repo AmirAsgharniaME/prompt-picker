@@ -23,6 +23,11 @@ PROMPT_TOKEN_SPECS = (
     ('Δ', prompt_assembly.GIT_DIFF_PLACEHOLDER, 'Insert {{GIT_DIFF}} at cursor'),
     ('Status', prompt_assembly.GIT_STATUS_PLACEHOLDER, 'Insert {{GIT_STATUS}} at cursor'),
 )
+CONTENT_FORMAT_OPTIONS = (
+    ('default', 'Default'), ('raw', 'Raw'), ('backticks', 'Backticks'),
+    ('double_quotes', 'Double quotes'), ('single_quotes', 'Single quotes'),
+    ('fenced_code_block', 'Fenced code block'),
+)
 
 
 def project_context_title(project_root):
@@ -146,7 +151,7 @@ def menu_stream_client():
 
 def append_prompt_edit_record_fields(values):
     """Decode a packed set of raw edit records from the Bash worker."""
-    if len(values) not in (19, 25, 27, 31, 33, 37, 38, 39, 40, 41, 42):
+    if len(values) not in (19, 25, 27, 31, 33, 37, 38, 39, 40, 41, 42, 47):
         return None
     try:
         row, kind, prompt_id, category, name = values[:5]
@@ -169,8 +174,11 @@ def append_prompt_edit_record_fields(values):
             'default_git_status_placement': 'bottom',
             'item_source': 'tree',
             'git_diff_placement': 'bottom',
+            'target_format': 'default', 'reference_format': 'default',
+            'input_format': 'default', 'git_diff_format': 'default',
+            'git_status_format': 'default',
         }
-        if len(values) in (33, 37, 38, 39, 40, 41, 42):
+        if len(values) in (33, 37, 38, 39, 40, 41, 42, 47):
             (record['requires_user_input'], record['input_prompt_label'],
              record['input_placeholder'], record['default_requires_user_input'],
              record['default_input_prompt_label'], record['default_input_placeholder'],
@@ -233,6 +241,13 @@ def append_prompt_edit_record_fields(values):
                 record.get('default_git_status_placement', 'bottom') not in ('top', 'bottom') or
                 record.get('git_diff_placement', 'bottom') not in ('top', 'bottom')):
             return None
+        if len(values) == 47:
+            (record['target_format'], record['reference_format'], record['input_format'],
+             record['git_diff_format'], record['git_status_format']) = values[42:47]
+        if any(record[key] not in dict(CONTENT_FORMAT_OPTIONS) for key in
+               ('target_format', 'reference_format', 'input_format',
+                'git_diff_format', 'git_status_format')):
+            return None
         # The shell's packed prompt rows still store this field under the
         # legacy source_placement name; keep a decoded alias for older callers.
         record['reference_item_source'] = (
@@ -251,7 +266,7 @@ def append_prompt_edit_record_fields(values):
 def decode_prompt_edit_records(records_text):
     """Decode packed edit rows, retaining support for the original row format."""
     version = records_text[:records_text.find(':') + 1]
-    if version not in ('v1:', 'v2:', 'v3:', 'v4:', 'v5:', 'v6:', 'v7:', 'v8:', 'v9:', 'v10:'):
+    if version not in ('v1:', 'v2:', 'v3:', 'v4:', 'v5:', 'v6:', 'v7:', 'v8:', 'v9:', 'v10:', 'v11:'):
         return [record for record in
                 (decode_prompt_edit_record(line) for line in records_text.splitlines())
                 if record]
@@ -264,7 +279,7 @@ def decode_prompt_edit_records(records_text):
         fields.pop()
     width = {'v1:': 19, 'v2:': 25, 'v3:': 27, 'v4:': 31,
              'v5:': 33, 'v6:': 37, 'v7:': 38, 'v8:': 39, 'v9:': 40,
-             'v10:': 42}[version]
+             'v10:': 42, 'v11:': 47}[version]
     if not fields or len(fields) % width:
         return []
     records = []
@@ -511,7 +526,7 @@ def menu_row_value(items, row_index, by_index=False, multi=False):
 def decode_prompt_edit_record(record):
     """Decode one shell-provided prompt descriptor for the Edit dialog."""
     fields = record.split('\t')
-    if len(fields) not in (18, 19, 25, 27, 31, 33, 37, 38, 39, 40):
+    if len(fields) not in (18, 19, 25, 27, 31, 33, 37, 38, 39, 40, 47):
         return None
 
     def decoded(value):
@@ -539,7 +554,7 @@ def decode_prompt_edit_record(record):
             'item_source': 'tree',
             'git_diff_placement': 'bottom',
         }
-        if len(fields) in (33, 37, 38, 39, 40):
+        if len(fields) in (33, 37, 38, 39, 40, 47):
             (decoded_record['requires_user_input'], decoded_record['input_prompt_label'],
              decoded_record['input_placeholder'], decoded_record['default_requires_user_input'],
              decoded_record['default_input_prompt_label'],
@@ -610,6 +625,14 @@ def decode_prompt_edit_record(record):
             return None
         decoded_record['reference_item_source'] = (
             (fields[39] if len(fields) > 39 else '') or decoded_record['item_source'])
+        if len(fields) == 47:
+            (decoded_record['target_format'], decoded_record['reference_format'],
+             decoded_record['input_format'], decoded_record['git_diff_format'],
+             decoded_record['git_status_format']) = fields[42:47]
+        else:
+            decoded_record.update(target_format='default', reference_format='default',
+                                  input_format='default', git_diff_format='default',
+                                  git_status_format='default')
         if decoded_record['reference_item_source'] not in ITEM_SOURCE_OPTIONS:
             return None
         decoded_record['source_placement'] = decoded_record['reference_placement']
@@ -832,14 +855,16 @@ def prompt_creation_action_payload(fields):
     if len(fields) > 22:
         encoded += tuple(base64.b64encode(value.encode()).decode('ascii') or '-'
                          for value in fields[21:23])
+    if len(fields) > 27:
+        encoded += tuple(fields[23:28])
     return '\x1cCREATE_PROMPT\x1c' + '\t'.join(encoded)
 
 
 def prompt_edit_action_payload(fields):
     """Encode edit values, including optional labels, for the Bash worker."""
     encoded = list(fields)
-    encoded[-2:] = [base64.b64encode(value.encode()).decode('ascii') or '-'
-                    for value in encoded[-2:]]
+    encoded[24:26] = [base64.b64encode(value.encode()).decode('ascii') or '-'
+                      for value in encoded[24:26]]
     return '\x1cEDIT\x1c' + '\t'.join(encoded)
 
 
@@ -2145,6 +2170,9 @@ def run_window(script):
                 'reference_placement': 'top', 'git_diff': 'No',
                 'git_status': 'No', 'git_status_placement': 'bottom',
                 'git_diff_placement': 'bottom',
+                'target_format': 'default', 'reference_format': 'default',
+                'input_format': 'default', 'git_diff_format': 'default',
+                'git_status_format': 'default',
                 'item_source': 'tree',
                 'default_category': category, 'default_name': '',
                 'default_targets': 'No', 'default_target_source': '-',
@@ -2158,6 +2186,11 @@ def run_window(script):
                 'default_git_status_placement': 'bottom',
                 'default_git_diff_placement': 'bottom',
                 'default_item_source': 'tree',
+                'default_target_format': 'default',
+                'default_reference_format': 'default',
+                'default_input_format': 'default',
+                'default_git_diff_format': 'default',
+                'default_git_status_format': 'default',
             }
             self.prompt_editor_dialog(record, create=True)
 
@@ -2285,6 +2318,32 @@ def run_window(script):
                 settings_grid.attach(option_frames[key], column, 0, 1, 1)
             settings_grid.attach(option_frames['git_diff'], 0, 1, 1, 1)
             settings_grid.attach(option_frames['git_status'], 1, 1, 1, 1)
+
+            format_controls = {}
+
+            def add_content_format_control(section, record_key, enabled):
+                row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+                row.pack_start(Gtk.Label(label='Content format:', xalign=0), False, False, 0)
+                selector = Gtk.ComboBoxText()
+                for value, title in CONTENT_FORMAT_OPTIONS:
+                    selector.append(value, title)
+                saved = record.get(record_key, 'default')
+                selector.set_active_id(saved if saved in dict(CONTENT_FORMAT_OPTIONS)
+                                       else 'default')
+                selector.set_sensitive(enabled.get_active())
+                row.pack_start(selector, False, False, 0)
+                option_groups[section].pack_start(row, False, False, 0)
+                format_controls[record_key] = selector
+                enabled.connect('toggled', lambda check, control=selector:
+                                control.set_sensitive(check.get_active()))
+
+            for section, key, enabled in (
+                    ('target', 'target_format', targets_check),
+                    ('reference', 'reference_format', references_check),
+                    ('input', 'input_format', input_required),
+                    ('git_diff', 'git_diff_format', git_diff_check),
+                    ('git_status', 'git_status_format', git_status_check)):
+                add_content_format_control(section, key, enabled)
 
             input_label_entry = Gtk.Entry()
             saved_input_label = record.get('input_prompt_label', '')
@@ -2504,6 +2563,8 @@ def run_window(script):
                     'reference_label': reference_label_entry.get_text(),
                     'git_diff': 'Yes' if git_diff_check.get_active() else 'No',
                     'git_status': 'Yes' if git_status_check.get_active() else 'No',
+                    **{key: selector.get_active_id() or 'default'
+                       for key, selector in format_controls.items()},
                     'git_diff_placement': placement_options[
                         placement_controls['git_diff_placement'][0].get_active()]
                         if placement_controls['git_diff_placement'][0].get_active() >= 0
@@ -2573,6 +2634,8 @@ def run_window(script):
                 widget.connect('changed' if isinstance(widget, (Gtk.ComboBox, Gtk.Entry))
                                else 'toggled', refresh_edit_preview)
             for selector, _status, _token in placement_controls.values():
+                selector.connect('changed', refresh_edit_preview)
+            for selector in format_controls.values():
                 selector.connect('changed', refresh_edit_preview)
 
             error_label = Gtk.Label(xalign=0)
@@ -2645,6 +2708,9 @@ def run_window(script):
                               if git_diff_placement.get_active() >= 0 else 'bottom')
                 fields.append(reference_item_source_combo.get_active_id())
                 fields.extend((target_label_entry.get_text(), reference_label_entry.get_text()))
+                fields.extend(format_controls[key].get_active_id() or 'default'
+                              for key in ('target_format', 'reference_format', 'input_format',
+                                          'git_diff_format', 'git_status_format'))
                 if create:
                     value = prompt_creation_action_payload([
                         category_value, name_value,
@@ -2672,6 +2738,9 @@ def run_window(script):
                         else 'bottom',
                         reference_item_source_combo.get_active_id(),
                         target_label_entry.get_text(), reference_label_entry.get_text(),
+                        *(format_controls[key].get_active_id() or 'default'
+                          for key in ('target_format', 'reference_format', 'input_format',
+                                      'git_diff_format', 'git_status_format')),
                     ])
                     self.repeat_rewind = 1
                 else:

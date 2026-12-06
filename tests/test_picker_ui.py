@@ -85,6 +85,9 @@ class PromptTokenInsertionTests(unittest.TestCase):
         source = path.read_text()
         for caption in ('Target', 'Reference', 'Git Diff', 'Git Status', 'User Input'):
             self.assertIn(f"Gtk.CheckButton(label='{caption}')", source)
+        self.assertIn("label='Content format:'", source)
+        self.assertIn('selector.set_sensitive(enabled.get_active())', source)
+        self.assertIn("('fenced_code_block', 'Fenced code block')", source)
         self.assertNotIn('Also include Git Status', source)
         self.assertIn('input_label_entry.set_width_chars(36)', source)
         self.assertIn("Gtk.Label(label='User Input Label:', xalign=0)", source)
@@ -457,6 +460,136 @@ class GitDiffUITests(unittest.TestCase):
 
 
 class PromptAssemblyTests(unittest.TestCase):
+    def test_candidate_content_formats_wrap_each_path_without_wrapping_descriptions(self):
+        candidates = [{'item': {'prompt_reference': {
+            'kind': 'file', 'path': 'src/my `file`.py'}}}]
+        self.assertEqual(prompt_assembly.format_candidate_context(
+            candidates, 'target', content_format='raw'), 'the file src/my `file`.py')
+        self.assertEqual(prompt_assembly.format_candidate_context(
+            candidates, 'target', content_format='double_quotes'),
+            'the file "src/my `file`.py"')
+        self.assertEqual(prompt_assembly.format_candidate_context(
+            candidates, 'target', content_format='single_quotes'),
+            "the file 'src/my `file`.py'")
+        self.assertEqual(prompt_assembly.format_candidate_context(
+            candidates, 'target', content_format='backticks'),
+            'the file `src/my \\`file\\`.py`')
+
+    def test_all_five_section_formats_are_independent_in_assembly(self):
+        target = prompt_assembly.format_candidate_context(
+            [{'item': {'prompt_reference': {'kind': 'file', 'path': 'src/a.py'}}}],
+            'target', content_format='double_quotes')
+        reference = prompt_assembly.format_candidate_context(
+            [{'item': {'prompt_reference': {'kind': 'file', 'path': 'docs/guide.md'}}}],
+            'reference', content_format='single_quotes')
+        result = prompt_assembly.assemble_prompt(
+            '{{TARGET_ITEMS}}\n{{REFERENCE_ITEMS}}\n{{USER_INPUT}}\n{{GIT_DIFF}}\n{{GIT_STATUS}}',
+            target_references=target, reference_items=reference,
+            requires_user_input=True, user_input='one\ntwo',
+            git_diff='diff --git a/a b/a\n+change',
+            git_status='## main\n M a', input_format='backticks',
+            git_diff_format='raw', git_status_format='fenced_code_block')
+        self.assertIn('the file "src/a.py"', result)
+        self.assertIn("the Markdown file 'docs/guide.md'", result)
+        self.assertIn('`one\ntwo`', result)
+        self.assertIn('## Git Diff\ndiff --git a/a b/a\n+change', result)
+        self.assertIn('## Git Status\n```\n## main\n M a\n```', result)
+
+    def test_fenced_content_chooses_a_longer_safe_fence(self):
+        payload = 'before\n```\ninside\n````\nafter'
+        wrapped = prompt_assembly._wrap_content(payload, 'fenced_code_block')
+        self.assertTrue(wrapped.startswith('`````\nbefore\n'))
+        self.assertTrue(wrapped.endswith('\nafter\n`````'))
+
+    def test_nondefault_content_format_preview_matches_runtime_cli(self):
+        body = 'Input {{USER_INPUT}}; diff {{GIT_DIFF}}; status {{GIT_STATUS}}.'
+        context = {
+            'requires_user_input': 'Yes', 'user_input': 'line one\nline two',
+            'input_format': 'fenced_code_block', 'git_diff': 'Yes',
+            'git_diff_value': 'diff --git a/a b/a\n+```quoted```',
+            'git_diff_format': 'backticks', 'git_status': 'Yes',
+            'git_status_value': '## main\n M a', 'git_status_format': 'single_quotes',
+        }
+        _guidance, preview = prompt_assembly.sample_assembly(body, context)
+        fields = (body, '', '', 'No', 'No', 'Yes', 'Enter your input:',
+                  '{{USER_INPUT}}', context['user_input'], 'top', 'top', 'top',
+                  context['git_diff_value'], context['git_status_value'], 'bottom',
+                  'bottom', 'default', 'default', 'fenced_code_block', 'backticks',
+                  'single_quotes')
+        helper = Path(__file__).resolve().parents[1] / 'prompt_assembly.py'
+        process = subprocess.run(
+            ['python3', str(helper), '--assemble'],
+            input='\0'.join(fields).encode() + b'\0', capture_output=True, check=True)
+        runtime = base64.b64decode(process.stdout).decode()
+        self.assertEqual(preview, runtime)
+
+    def test_preview_placeholders_demonstrate_independent_section_formats(self):
+        body = ('{{TARGET_ITEMS}}|{{REFERENCE_ITEMS}}|{{USER_INPUT}}|'
+                '{{GIT_DIFF}}|{{GIT_STATUS}}')
+        context = {
+            'targets': 'Yes', 'references': 'Yes', 'requires_user_input': 'Yes',
+            'git_diff': 'Yes', 'git_status': 'Yes',
+            'target_label': '', 'reference_label': '',
+            'input_prompt_label': 'Describe the task:',
+            'target_format': 'double_quotes',
+            'reference_format': 'single_quotes',
+            'input_format': 'backticks',
+            'git_diff_format': 'fenced_code_block',
+            'git_status_format': 'raw',
+        }
+        _guidance, preview = prompt_assembly.sample_assembly(body, context)
+        self.assertEqual(preview, (
+            '"Target"|\'Reference\'|`Describe the task:`|'
+            '## Git Diff\n```\nGit Diff\n```|## Git Status\nGit Status'))
+
+    def test_preview_placeholder_wrappers_update_immediately_for_each_format(self):
+        sections = (
+            ('{{TARGET_ITEMS}}', 'targets', 'target_format', 'Target', '[Target Items]'),
+            ('{{REFERENCE_ITEMS}}', 'references', 'reference_format',
+             'Reference', '[Reference Items]'),
+            ('{{USER_INPUT}}', 'requires_user_input', 'input_format',
+             'User Input', '[User Input]'),
+            ('{{GIT_DIFF}}', 'git_diff', 'git_diff_format', 'Git Diff', '{{GIT_DIFF}}'),
+            ('{{GIT_STATUS}}', 'git_status', 'git_status_format',
+             'Git Status', '{{GIT_STATUS}}'),
+        )
+        for token, enabled_key, format_key, mock, default in sections:
+            context = {enabled_key: 'Yes'}
+            previous = None
+            for content_format in prompt_assembly.CONTENT_FORMATS:
+                with self.subTest(section=enabled_key, content_format=content_format):
+                    context[format_key] = content_format
+                    _guidance, preview = prompt_assembly.sample_assembly(token, context)
+                    if content_format == 'default':
+                        expected_text = default
+                    elif enabled_key in ('git_diff', 'git_status'):
+                        expected_text = (f'## {mock}\n' +
+                                         prompt_assembly._wrap_content(mock, content_format))
+                    else:
+                        expected_text = prompt_assembly._wrap_content(mock, content_format)
+                    self.assertEqual(preview, expected_text)
+                    if previous is not None and content_format != 'raw':
+                        self.assertNotEqual(preview, previous)
+                    previous = preview
+
+    def test_preview_fenced_mock_uses_safe_fence_for_embedded_triple_backticks(self):
+        context = {
+            'requires_user_input': 'Yes', 'input_prompt_label': 'Task ``` sample',
+            'input_format': 'fenced_code_block',
+        }
+        _guidance, preview = prompt_assembly.sample_assembly('{{USER_INPUT}}', context)
+        self.assertEqual(preview, '````\nTask ``` sample\n````')
+
+    def test_disabled_sections_keep_tokens_without_showing_wrapped_placeholders(self):
+        body = ('{{TARGET_ITEMS}} {{REFERENCE_ITEMS}} {{USER_INPUT}} '
+                '{{GIT_DIFF}} {{GIT_STATUS}}')
+        _guidance, preview = prompt_assembly.sample_assembly(body, {
+            'target_format': 'double_quotes', 'reference_format': 'single_quotes',
+            'input_format': 'backticks', 'git_diff_format': 'fenced_code_block',
+            'git_status_format': 'raw',
+        })
+        self.assertEqual(preview, body)
+
     def test_git_branch_candidates_render_as_context_for_both_roles(self):
         candidate = {'item': {'prompt_reference': {
             'kind': 'branch', 'name': 'feature/review'}}}
@@ -925,6 +1058,9 @@ class PromptAssemblyTests(unittest.TestCase):
         ui_source = root.joinpath('picker_ui.py').read_text()
         assembly_source = root.joinpath('prompt_assembly.py').read_text()
         self.assertEqual(ui_source.count('prompt_assembly.sample_assembly('), 2)
+        self.assertIn('for selector in format_controls.values():', ui_source)
+        self.assertIn("selector.connect('changed', refresh_edit_preview)", ui_source)
+        self.assertIn('preview_view.get_buffer().set_text(assembled_text)', ui_source)
         self.assertNotIn('guidance.set_text', ui_source)
         self.assertNotIn('developer-facing metadata', assembly_source)
         self.assertIn('Markdown section', root.joinpath('README.md').read_text())
@@ -1689,6 +1825,13 @@ class PromptDeleteFlowTests(unittest.TestCase):
             'bottom', 'bottom', 'bottom', 'No', 'No', 'bottom',
         ))
 
+    def canonical_custom_row(self, record):
+        fields = record.split('\t')
+        if len(fields) == 17:
+            fields.extend(('tree', 'bottom', 'tree', '-', '-',
+                           'default', 'default', 'default', 'default', 'default'))
+        return '\t'.join(fields)
+
     def builtin_override(self, prompt_id, category, name, body):
         return self.custom_record(prompt_id, category, name, body)
 
@@ -1702,7 +1845,9 @@ class PromptDeleteFlowTests(unittest.TestCase):
                             git_status='No', git_status_placement='bottom',
                             item_source='tree', git_diff_placement='bottom',
                             reference_item_source=None, target_label='', reference_label='',
-                            targets='No', references='No'):
+                            targets='No', references='No', target_format='default',
+                            reference_format='default', input_format='default',
+                            git_diff_format='default', git_status_format='default'):
         fields = (
             'custom', prompt_id, self.encoded(category), self.encoded(name),
             targets, '-', references, '-', self.encoded(body), 'Save',
@@ -1710,7 +1855,9 @@ class PromptDeleteFlowTests(unittest.TestCase):
             self.encoded(input_prompt_label), self.encoded(input_placeholder),
             input_placement, target_placement, source_placement, git_diff,
             git_status, git_status_placement, item_source, git_diff_placement,
-        ) + (reference_item_source or item_source, target_label, reference_label)
+        ) + (reference_item_source or item_source, target_label, reference_label,
+             target_format, reference_format, input_format, git_diff_format,
+             git_status_format)
         return picker.prompt_edit_action_payload(fields)
 
     def test_edit_reference_label_survives_when_target_label_is_empty(self):
@@ -1941,7 +2088,10 @@ class PromptDeleteFlowTests(unittest.TestCase):
                        source_placement='top', git_diff='No',
                        git_status='No', git_status_placement='bottom',
                        item_source='tree', git_diff_placement='bottom',
-                       reference_item_source=None, target_label='', reference_label=''):
+                       reference_item_source=None, target_label='', reference_label='',
+                       target_format='default', reference_format='default',
+                       input_format='default', git_diff_format='default',
+                       git_status_format='default'):
         state = {'created_category': False, 'created_prompt': False}
         encoded_body = base64.b64encode(body.encode()).decode()
         encoded_label = base64.b64encode(input_prompt_label.encode()).decode() or '-'
@@ -1954,11 +2104,11 @@ class PromptDeleteFlowTests(unittest.TestCase):
             encoded_placeholder, input_placement, target_placement, source_placement,
             git_diff, git_status, git_status_placement, item_source,
             git_diff_placement) +
-            ((reference_item_source or item_source,) if
-             (reference_item_source or target_label or reference_label) else ()) +
-            ((base64.b64encode(target_label.encode()).decode() or '-',
-              base64.b64encode(reference_label.encode()).decode() or '-')
-             if target_label or reference_label else ()))
+            (reference_item_source or item_source,
+             base64.b64encode(target_label.encode()).decode() or '-',
+             base64.b64encode(reference_label.encode()).decode() or '-') +
+            (target_format, reference_format, input_format,
+             git_diff_format, git_status_format))
 
         def choose(request_data, _index):
             title = self.menu_title(request_data)
@@ -2435,7 +2585,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(process.stdout, '')
         database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
         fields = next(row for row in database.read_text().splitlines() if not row.startswith('#CATEGORY\t')).split('\t')
-        self.assertEqual(len(fields), 20)
+        self.assertEqual(len(fields), 27)
         self.assertEqual(fields[17:20], ['markdown', 'top', 'git_changed'])
         self.assertEqual(fields[8], 'Yes')
         self.assertEqual(fields[9], '-')
@@ -2446,6 +2596,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(fields[15:17], ['Yes', 'top'])
         self.assertEqual(fields[17], 'markdown')
         self.assertEqual(fields[18], 'top')
+        self.assertEqual(fields[22:27], ['default'] * 5)
         self.assertFalse(any(self.menu_title(item) == 'Requires custom text input at runtime? (Yes / No)'
                              for item in requests))
 
@@ -2477,6 +2628,81 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(loaded['reference_item_source'], 'git_changed')
         self.assertEqual(loaded['target_label'], '')
         self.assertEqual(loaded['reference_label'], '')
+        self.assertEqual([loaded[key] for key in (
+            'target_format', 'reference_format', 'input_format',
+            'git_diff_format', 'git_status_format')], ['default'] * 5)
+
+    def test_content_formats_round_trip_through_add_edit_and_category_rename(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
+        self.make_empty_prompt_catalog(config)
+        formats = ('backticks', 'double_quotes', 'single_quotes', 'raw',
+                   'fenced_code_block')
+        self.run_add_prompt(
+            config.name, placement='New Category', category='Format Test',
+            name='Wrapped Prompt', body='Review.', target_format=formats[0],
+            reference_format=formats[1], input_format=formats[2],
+            git_diff_format=formats[3], git_status_format=formats[4])
+        row = next(line.split('\t') for line in database.read_text().splitlines()
+                   if not line.startswith('#CATEGORY\t'))
+        self.assertEqual(row[22:27], list(formats))
+
+        edit_payload = self.prompt_edit_payload(
+            row[0], 'Format Test', 'Wrapped Prompt', 'Review.',
+            target_format='raw', reference_format='backticks',
+            input_format='double_quotes', git_diff_format='single_quotes',
+            git_status_format='fenced_code_block')
+        self.run_prompt_order_flow(config.name, 'Format Test', edit_payload)
+        edited = database.read_text().splitlines()
+        updated = next(line.split('\t') for line in edited
+                       if not line.startswith('#CATEGORY\t'))
+        self.assertEqual(updated[22:27], [
+            'raw', 'backticks', 'double_quotes', 'single_quotes', 'fenced_code_block'])
+
+        # Category rename rewrites prompt rows and must retain every format field.
+        rename = '\x1cCATEGORY_EDIT\x1c' + '\t'.join((
+            self.encoded('Format Test'), self.encoded('Renamed Formats'), 'First', '1'))
+        def rename_category(request_data, _index):
+            title = self.menu_title(request_data)
+            if title == 'No file list found:':
+                return '1. Prompts'
+            if title == 'Prompts:' and 'Format Test' in request_data['items']:
+                return rename
+            return None
+        self.run_picker(config.name, rename_category)
+        renamed = next(line.split('\t') for line in database.read_text().splitlines()
+                       if not line.startswith('#CATEGORY\t'))
+        self.assertEqual(renamed[22:27], updated[22:27])
+
+    def test_legacy_catalog_row_defaults_all_content_formats_without_rewrite(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
+        database.parent.mkdir()
+        legacy = self.custom_record('legacy-format', 'Legacy', 'Plain Prompt', 'Review.')
+        database.write_text(legacy + '\n')
+        state = {'record': None, 'opened': False}
+
+        def inspect(request_data, _index):
+            title = self.menu_title(request_data)
+            if title == 'No file list found:':
+                return '1. Prompts'
+            if title == 'Prompts:' and not state['opened']:
+                state['opened'] = True
+                return 'Legacy'
+            if title == 'Legacy:':
+                args = request_data['arguments']
+                records = picker.decode_prompt_edit_records(
+                    args[args.index('-prompt-edit-records') + 1])
+                state['record'] = records[0]
+            return None
+
+        self.run_picker(config.name, inspect)
+        self.assertEqual([state['record'][key] for key in (
+            'target_format', 'reference_format', 'input_format',
+            'git_diff_format', 'git_status_format')], ['default'] * 5)
+        self.assertEqual(database.read_text(), legacy + '\n')
 
     def test_target_and_reference_labels_round_trip_through_catalog(self):
         config = self.make_no_list_config()
@@ -2490,7 +2716,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             target_label='Changed file:', reference_label='Read-only guide:')
         database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
         fields = next(row for row in database.read_text().splitlines() if not row.startswith('#CATEGORY\t')).split('\t')
-        self.assertEqual(len(fields), 22)
+        self.assertEqual(len(fields), 27)
         self.assertEqual(base64.b64decode(fields[9]).decode(), 'Custom input:')
         self.assertEqual(base64.b64decode(fields[20]).decode(), 'Changed file:')
         self.assertEqual(base64.b64decode(fields[21]).decode(), 'Read-only guide:')
@@ -2850,7 +3076,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         updated_fields[9] = '-'
         updated = '\t'.join(updated_fields)
         self.assertCountEqual(db.read_text().splitlines(), [
-            updated + '\ttree\tbottom', sibling + '\ttree\tbottom'])
+            self.canonical_custom_row(updated), self.canonical_custom_row(sibling)])
 
     def test_custom_edit_persists_runtime_input_metadata(self):
         config = self.make_no_list_config()
@@ -2966,7 +3192,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         refreshed = [item for item in requests if self.menu_title(item) == 'Test Category:']
         self.assertEqual(len(refreshed), 2)
         self.assertEqual(refreshed[-1]['items'], ['1. Second Prompt'])
-        self.assertEqual(db.read_text(), '#CATEGORY\t' + self.encoded('Test Category') + '\n' + second + '\ttree\tbottom\n')
+        self.assertEqual(db.read_text(), '#CATEGORY\t' + self.encoded('Test Category') + '\n' + self.canonical_custom_row(second) + '\n')
         self.assertNotIn('first body', db.read_text())
         self.assertEqual(process.stdout, '')
         self.assert_stale_prompt_cannot_run(config.name, 'run_saved_prompt "custom-1"',
@@ -3030,7 +3256,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                             if self.menu_title(item) == 'Test Category:']
         self.assertEqual(len(submenu_requests), 3)
         self.assertEqual(submenu_requests[-1]['items'], ['1. Second Prompt'])
-        self.assertEqual(db.read_text(), '#CATEGORY\t' + self.encoded('Test Category') + '\n' + second + '\ttree\tbottom\n')
+        self.assertEqual(db.read_text(), '#CATEGORY\t' + self.encoded('Test Category') + '\n' + self.canonical_custom_row(second) + '\n')
         self.assertIn('prompt is missing or has duplicate saved records', process.stderr)
 
     def test_deleting_last_prompt_removes_empty_category_but_keeps_catalog_file(self):
@@ -3286,13 +3512,21 @@ class PromptDeleteFlowTests(unittest.TestCase):
             store = config / 'prompt-picker'
             store.mkdir(parents=True)
             catalog = store / 'custom-prompts.tsv'
-            catalog.write_text(self.custom_record('id', 'Populated', 'Prompt', 'body') + '\n')
+            configured = (self.custom_record('id', 'Populated', 'Prompt', 'body') +
+                          '\ttree\tbottom\ttree\t-\t-\tbackticks\tdouble_quotes\t'
+                          'single_quotes\traw\tfenced_code_block')
+            catalog.write_text(configured + '\n')
             (store / 'category-order.tsv').write_text(self.encoded('Empty') + '\n')
             environment = dict(os.environ, XDG_CONFIG_HOME=str(config))
             result = subprocess.run(['bash', str(script), '--sync-default-prompts'],
                                     env=environment, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(seed.read_bytes(), catalog.read_bytes())
+            exported = next(row.split('\t') for row in seed.read_text().splitlines()
+                            if not row.startswith('#'))
+            self.assertEqual(exported[22:27], [
+                'backticks', 'double_quotes', 'single_quotes', 'raw',
+                'fenced_code_block'])
             self.assertIn('#CATEGORY\t' + self.encoded('Empty'), seed.read_text().splitlines())
             self.assertTrue((store / 'category-order.tsv.migrated.bak').exists())
             catalog.unlink()
@@ -3304,6 +3538,30 @@ class PromptDeleteFlowTests(unittest.TestCase):
             requests, _ = self.run_picker(second_config.name, lambda request, index: None)
             menu = next(item for item in requests if self.menu_title(item) == 'Prompts:')
             self.assertIn('Empty', menu['items'])
+
+    def test_group_move_preserves_all_per_prompt_content_formats(self):
+        with tempfile.TemporaryDirectory(prefix='picker-format-move-') as directory:
+            store = Path(directory)
+            catalog = store / 'custom-prompts.tsv'
+            formats = ('backticks', 'double_quotes', 'single_quotes', 'raw',
+                       'fenced_code_block')
+            group_id = 'group-one'
+            group = '\t'.join(('#GROUP', group_id, self.encoded('Move Test'),
+                               self.encoded('Review Group')))
+            row = (self.custom_record('move-prompt', 'Move Test', 'Prompt', 'Review.') +
+                   '\ttree\tbottom\ttree\t-\t-\t' + '\t'.join(formats))
+            catalog.write_text('\n'.join((group, row)) + '\n')
+            result = subprocess.run([
+                'python3', str(self.script.with_name('prompt_groups.py')),
+                str(catalog), 'move', 'move-prompt', group_id,
+            ], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            updated = next(line for line in catalog.read_text().splitlines()
+                           if line.startswith('move-prompt\t'))
+            self.assertEqual(updated, row)
+            membership = next(line for line in catalog.read_text().splitlines()
+                              if line.startswith('#MEMBER\t'))
+            self.assertEqual(membership, '#MEMBER\tmove-prompt\tgroup-one')
 
     def test_catalog_with_explicit_empty_category_loads_without_sidecar(self):
         config = self.make_no_list_config()
