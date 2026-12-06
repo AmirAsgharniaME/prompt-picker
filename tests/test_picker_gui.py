@@ -158,7 +158,7 @@ class PickerGuiTests(unittest.TestCase):
         time.sleep(.3)
         geometry = self.xdo('getwindowgeometry', '--shell', self.win).stdout
         values = dict(line.split('=', 1) for line in geometry.splitlines() if '=' in line)
-        x_offset = {'Groups': 308, 'Move': 196, 'Add Prompt': 206, 'Edit': 128, 'Delete': 42}[action]
+        x_offset = {'Groups': 372, 'Move': 260, 'Add Prompt': 270, 'Edit': 163, 'Delete': 56}[action]
         self.xdo('mousemove', '--window', self.win,
                  str(int(values['WIDTH']) - x_offset), str(row_y))
         self.xdo('click', '1')
@@ -664,6 +664,27 @@ class PickerGuiTests(unittest.TestCase):
         self.wait_menu('MENU 0 Prompts:', 2)
         self.assertIn(base64.b64encode(b'GUI Empty Group').decode(),
                       (store / 'custom-prompts.tsv').read_text())
+
+    def test_empty_group_inline_actions_open_dialogs(self):
+        database = self.root / 'config' / 'prompt-picker' / 'custom-prompts.tsv'
+        encode = lambda value: base64.b64encode(value.encode()).decode()
+        database.write_text('#CATEGORY\t' + encode('Empty Category') + '\n' +
+                            '#GROUP\tempty-id\t' + encode('Empty Category') +
+                            '\t' + encode('Empty Group') + '\n')
+        self.restart_picker()
+        self.type_text('Empty Category')
+        self.keys('Return')
+        self.wait_menu('MENU 1 Empty Category:', 1)
+        self.click_prompt_action('Add Prompt')
+        self.wait_dialog('Add Prompt: Empty Category')
+        self.keys('Escape')
+        self.click_prompt_action('Edit')
+        self.wait_dialog('Edit Group')
+        self.keys('Escape')
+        self.click_prompt_action('Delete')
+        self.wait_dialog()
+        self.keys('Escape')
+        self.assertIn('#GROUP\tempty-id\t', database.read_text())
 
     def test_quick_move_prompt_into_group(self):
         store = self.root / 'config' / 'prompt-picker'

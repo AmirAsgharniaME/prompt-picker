@@ -84,13 +84,39 @@ class PromptGroupTests(unittest.TestCase):
         rows = picker_ui.grouped_prompt_rows(['One', 'Two', 'Three'], records, groups,
                                              {'one': 'first', 'three': 'first'},
                                              'Category', '', False)
-        self.assertEqual(rows, [(None, 1), ('First', None), (None, 0),
-                                (None, 2), ('Empty', None)])
+        self.assertEqual(rows, [(None, 1), ('first', None), (None, 0),
+                                (None, 2), ('empty', None)])
         self.assertEqual(picker_ui.grouped_prompt_rows(
             ['One', 'Two', 'Three'], records, groups, {'one': 'first'},
-            'Category', 'empty', False), [('Empty', None)])
+            'Category', 'empty', False), [('empty', None)])
         self.assertIn('First', picker_ui.group_delete_confirmation('First', 2))
         self.assertIn('2', picker_ui.group_delete_confirmation('First', 2))
+
+    def test_rendered_prompt_positions_follow_grouped_order(self):
+        groups = {'first': ('Category', 'First'), 'empty': ('Category', 'Empty'),
+                  'last': ('Category', 'Last')}
+        records = {index: {'id': str(index)} for index in range(5)}
+        rows = picker_ui.grouped_prompt_rows(
+            ['A', 'B', 'C', 'D', 'E'], records, groups,
+            {'0': 'first', '1': 'last', '3': 'first'}, 'Category', '', False)
+        self.assertEqual(picker_ui.numbered_prompt_rows(rows, records), [
+            (None, 2, 1), (None, 4, 2), ('first', None, None),
+            (None, 0, 3), (None, 3, 4), ('empty', None, None),
+            ('last', None, None), (None, 1, 5)])
+
+    def test_group_header_actions_and_child_indentation(self):
+        groups = {'group-id': ('Category', 'Group'), 'empty-id': ('Category', 'Empty')}
+        for identity in groups:
+            row = picker_ui.group_header_row(identity, groups[identity][1])
+            self.assertEqual((row[2], row[3], row[4], row[5], row[8]),
+                             ('[Edit Group]', '[Delete Group]', 'group', identity,
+                              '[Add Prompt]'))
+        record = {'id': 'one'}
+        self.assertEqual(picker_ui.prompt_group_display('1. One', record, groups,
+                                                       {'one': 'group-id'}, 'Category'),
+                         '    1. One')
+        self.assertEqual(picker_ui.prompt_group_display('1. One', record, groups,
+                                                       {}, 'Category'), '1. One')
 
 
 class GroupCatalogIntegrationTests(unittest.TestCase):
@@ -271,6 +297,32 @@ class GroupCatalogIntegrationTests(unittest.TestCase):
         self.assertEqual([name for category, name in catalog.groups.values()], ['Empty', 'Third'])
         self.assertNotIn('one\t', self.path.read_text())
         self.assertIn('two\t', self.path.read_text())
+
+    def test_inline_group_actions_return_to_category(self):
+        create = picker_ui.prompt_creation_action_payload([
+            'Category', 'Created', 'No', '-', 'No', '-', 'body', 'Last', 3,
+            'No', '', '{{USER_INPUT}}', 'top', 'top', 'top', 'No', 'No',
+            'bottom', 'tree', 'bottom', 'tree', '', '']) + '\t' + self.group
+        actions = iter((create,
+                        '\x1cGROUP_ACTION\x1crename\t' + self.group + '\t' + encoded('Group') + '\t' + encoded('Renamed'),
+                        '\x1cGROUP_ACTION\x1cdelete\t' + self.group + '\t' + encoded('Renamed') + '\t2'))
+        visits = []
+
+        def choose(request, index):
+            title = self.harness.menu_title(request)
+            if title == 'Prompts:':
+                return 'Category' if not visits else None
+            if title == 'Category:':
+                visits.append(Catalog(self.path.read_text()))
+                return next(actions, None)
+            return None
+
+        self.harness.run_picker(self.root / 'config', choose)
+        self.assertEqual(len(visits), 4)
+        self.assertEqual(list(visits[1].members.values()).count(self.group), 2)
+        self.assertEqual(visits[2].groups[self.group][1], 'Renamed')
+        self.assertNotIn(self.group, visits[3].groups)
+        self.assertEqual(visits[3].members, {})
 
     def test_group_snapshot_is_sent_to_both_menus(self):
         state = {'opened': False}

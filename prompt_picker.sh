@@ -1795,6 +1795,10 @@ show_prompt_submenu() {
             continue
         fi
         [[ "$selected" == $'\034REFRESH\034' ]] && continue
+        if [[ "$selected" == $'\034CREATE_PROMPT\034'* || "$selected" == $'\034GROUP_ACTION\034'* ]]; then
+            printf '%s\n' "$selected"
+            return 0
+        fi
         [[ "$selected" =~ ^[0-9]+$ ]] && ((selected < ${#menu_entries[@]})) || return 1
         printf '\034SELECT\034%s\n' "${menu_ids[selected]}"
         return 0
@@ -1803,6 +1807,7 @@ show_prompt_submenu() {
 
 show_prompts_menu() {
     local chosen_action
+    local pending_action="" pending_category=""
     local file_path
     local category_records category_prompt_count
     local category_index category edit_payload edit_old64 edit_new64 edit_mode edit_position edit_extra
@@ -1829,6 +1834,13 @@ show_prompts_menu() {
         if ((${#category_record_fields[@]})); then
             category_records="v1:$(printf '%s\0' "${category_record_fields[@]}" | base64 -w 0)"
         fi
+        if [[ -n "$pending_action" ]]; then
+            chosen_action="$pending_action"
+            pending_action=""
+        elif [[ -n "$pending_category" ]]; then
+            chosen_action="$pending_category"
+            pending_category=""
+        else
         chosen_action=$(
             printf '%s\n' "${menu_options[@]}" |
                 rofi -dmenu -i -no-custom -category-edit-records "$category_records" \
@@ -1836,6 +1848,7 @@ show_prompts_menu() {
                     -category-edit-categories "$(printf '%s\n' "${PROMPT_CATEGORIES[@]}" | base64 -w 0)" \
                     -p "Prompts:" -matching fuzzy
         ) || return 0
+        fi
         [[ -n "$chosen_action" ]] || return 0
         if [[ "$chosen_action" == $'\034CATEGORY_ADD\034'* ]]; then
             add_category_payload="${chosen_action#$'\034CATEGORY_ADD\034'}"
@@ -1940,6 +1953,11 @@ show_prompts_menu() {
         while true; do
             saved_choice=$(show_prompt_submenu "$menu_title:") || break
             [[ "$saved_choice" == $'\034CATEGORY_CHANGED' ]] && break
+            if [[ "$saved_choice" == $'\034CREATE_PROMPT\034'* || "$saved_choice" == $'\034GROUP_ACTION\034'* ]]; then
+                pending_action="$saved_choice"
+                pending_category="$PROMPT_CATEGORY"
+                break
+            fi
             [[ "$saved_choice" == $'\034SELECT\034'* ]] || break
             PROMPT_RUN_CANCELLED=No
             run_saved_prompt "${saved_choice#$'\034SELECT\034'}"

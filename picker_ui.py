@@ -750,9 +750,32 @@ def grouped_prompt_rows(items, records, groups, members, category, query, fuzzy)
     rows.extend((None, index) for index in ungrouped)
     for identity, name in category_groups:
         if not query or buckets[identity] or matches_filter(name, query, fuzzy):
-            rows.append((name, None))
+            rows.append((identity, None))
             rows.extend((None, index) for index in buckets[identity])
     return rows
+
+
+def numbered_prompt_rows(rows, records):
+    """Assign display positions while retaining original prompt indices."""
+    position = 0
+    result = []
+    for group_id, index in rows:
+        if group_id is None and index in records:
+            position += 1
+            result.append((group_id, index, position))
+        else:
+            result.append((group_id, index, None))
+    return result
+
+
+def group_header_row(identity, name):
+    return [f'▾ {name}', -1, '[Edit Group]', '[Delete Group]', 'group',
+            identity, '', '', '[Add Prompt]']
+
+
+def prompt_group_display(display, record, groups, members, category):
+    group = groups.get(members.get(record['id']))
+    return '    ' + display if group and group[0] == category else display
 
 
 def category_delete_confirmation(record):
@@ -1000,7 +1023,7 @@ def run_window(script):
             group_renderer.set_padding(5, 2)
             self.group_column = Gtk.TreeViewColumn('', group_renderer, text=8)
             self.group_column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
-            self.group_column.set_fixed_width(92)
+            self.group_column.set_fixed_width(112)
             self.view.append_column(self.group_column)
             self.view.move_column_after(self.group_column, self.prompt_column)
             edit_renderer = Gtk.CellRendererText()
@@ -1008,14 +1031,14 @@ def run_window(script):
             edit_renderer.set_padding(5, 2)
             self.edit_column = Gtk.TreeViewColumn('', edit_renderer, text=2)
             self.edit_column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
-            self.edit_column.set_fixed_width(68)
+            self.edit_column.set_fixed_width(102)
             self.view.append_column(self.edit_column)
             delete_renderer = Gtk.CellRendererText()
             delete_renderer.set_property('foreground', '#a40000')
             delete_renderer.set_padding(5, 2)
             self.delete_column = Gtk.TreeViewColumn('', delete_renderer, text=3)
             self.delete_column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
-            self.delete_column.set_fixed_width(82)
+            self.delete_column.set_fixed_width(112)
             self.view.append_column(self.delete_column)
             self.view.connect('key-press-event', self.key_pressed)
             self.view.connect('button-press-event', self.prompt_action_button_press)
@@ -1570,9 +1593,10 @@ def run_window(script):
                     int(row) for row in action_rows
                     if row.isdigit() and int(row) < len(request['items'])
                 } & set(self.prompt_edit_records_by_row)
+            show_groups = bool(groups_for_category(self.groups, self.group_category))
             show_prompt_actions = bool(self.prompt_action_rows or
-                                       self.category_action_records_by_row)
-            self.add_prompt_column.set_visible(bool(self.category_action_records_by_row))
+                                       self.category_action_records_by_row or show_groups)
+            self.add_prompt_column.set_visible(bool(self.category_action_records_by_row) or show_groups)
             self.group_column.set_visible(show_prompt_actions)
             self.edit_column.set_visible(show_prompt_actions)
             self.delete_column.set_visible(show_prompt_actions)
@@ -1633,9 +1657,9 @@ def run_window(script):
             rows = grouped_prompt_rows(self.request['items'], self.prompt_edit_records_by_row,
                                        self.groups, self.group_members, self.group_category,
                                        text, self.fuzzy)
-            for heading, index in rows:
+            for heading, index, position in numbered_prompt_rows(rows, self.prompt_edit_records_by_row):
                 if heading is not None:
-                    self.model.append([f'▸ {heading}', -1, '', '', '', '', '', '', ''])
+                    self.model.append(group_header_row(heading, self.groups[heading][1]))
                     continue
                 item = self.request['items'][index]
                 has_prompt_actions = (index in self.prompt_action_rows or
@@ -1645,10 +1669,9 @@ def run_window(script):
                 display = (self.multi_selection.display(index)
                            if self.multi and index >= self.multi_start else item)
                 if not self.multi and has_prompt_actions and record:
-                    display = prompt_display_label(index + 1, record)
-                    group = self.groups.get(self.group_members.get(record['id']))
-                    if group and group[0] == record['category']:
-                        display = f'{display}  [Group: {group[1]}]'
+                    display = prompt_display_label(position, record)
+                    display = prompt_group_display(display, record, self.groups,
+                                                   self.group_members, self.group_category)
                 elif not self.multi and category_record:
                     display = category_display_label(index + 1, category_record['category'])
                 row = self.model.append([
@@ -1724,7 +1747,9 @@ def run_window(script):
             if column == self.add_prompt_column:
                 action = 'Add Prompt'
             elif column == self.group_column:
-                action = 'Groups' if self.model[self.model.get_iter(path)][4] == 'category' else 'Move'
+                kind = self.model[self.model.get_iter(path)][4]
+                action = ('Groups' if kind == 'category' else
+                          'Add Prompt' if kind == 'group' else 'Move')
             elif column == self.edit_column:
                 action = 'Edit'
             elif column == self.delete_column:
@@ -1733,12 +1758,15 @@ def run_window(script):
                 return None
             model_iter = self.model.get_iter(path)
             kind, prompt_id = self.model[model_iter][4], self.model[model_iter][5]
-            if action == 'Add Prompt' and kind != 'category':
+            if action == 'Add Prompt' and kind not in ('category', 'group'):
+                return None
+            if kind == 'group' and action == 'Move':
                 return None
             identity = (kind, prompt_id)
             if (not kind or not prompt_id or
                     (identity not in self.prompt_edit_records and
-                     not (kind == 'category' and prompt_id in self.category_action_records))):
+                     not (kind == 'category' and prompt_id in self.category_action_records) and
+                     not (kind == 'group' and prompt_id in self.groups))):
                 return None
             return identity, action
 
@@ -1766,6 +1794,18 @@ def run_window(script):
             return True
 
         def show_prompt_action(self, action, identity):
+            if identity[0] == 'group':
+                group = self.groups.get(identity[1])
+                if not group or group[0] != self.group_category:
+                    return
+                if action == 'Add Prompt':
+                    self.add_prompt_dialog({'category': group[0],
+                                            'prompt_count': len(self.prompt_edit_records)},
+                                           identity[1])
+                elif action in ('Edit', 'Delete'):
+                    self.group_manager_dialog(group[0], identity[1],
+                                              2 if action == 'Edit' else 3)
+                return
             if identity[0] == 'category':
                 record = self.category_action_records.get(identity[1])
                 if action == 'Groups' and record:
@@ -1829,7 +1869,7 @@ def run_window(script):
             if payload is not None:
                 self.reply_prompt_menu_action(payload)
 
-        def group_manager_dialog(self, category):
+        def group_manager_dialog(self, category, direct_identity=None, direct_response=None):
             dialog = Gtk.Dialog(title=f'Groups: {clean_legacy_category_name(category)}',
                                 transient_for=self, flags=Gtk.DialogFlags.MODAL)
             dialog.set_default_size(460, 150)
@@ -1847,20 +1887,22 @@ def run_window(script):
                 combo.append(identity, f'{name} ({counts.get(identity, 0)})')
             combo.set_active(0)
             content.pack_start(combo, True, True, 0)
-            dialog.show_all()
+            if direct_response is None:
+                dialog.show_all()
             while True:
-                response = dialog.run()
+                response = direct_response if direct_response is not None else dialog.run()
                 if response not in (1, 2, 3):
                     dialog.destroy()
                     return
-                identity = combo.get_active_id()
+                identity = direct_identity if direct_response is not None else combo.get_active_id()
                 if response != 1 and identity not in self.groups:
                     continue
                 if response == 3:
                     name = self.groups[identity][1]
                     count = counts.get(identity, 0)
                     confirm = Gtk.MessageDialog(
-                        transient_for=dialog, flags=Gtk.DialogFlags.MODAL,
+                        transient_for=self if direct_response is not None else dialog,
+                        flags=Gtk.DialogFlags.MODAL,
                         message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.NONE,
                         text=group_delete_confirmation(name, count))
                     confirm.add_button('Cancel', Gtk.ResponseType.CANCEL)
@@ -1869,12 +1911,16 @@ def run_window(script):
                     confirmed = confirm.run() == Gtk.ResponseType.YES
                     confirm.destroy()
                     if not confirmed:
+                        if direct_response is not None:
+                            dialog.destroy()
+                            return
                         continue
                     arguments = ('delete', identity, base64.b64encode(name.encode()).decode(), str(count))
                 else:
                     current = self.groups[identity][1] if response == 2 else ''
-                    editor = Gtk.Dialog(title='Rename Group' if response == 2 else 'Add Group',
-                                        transient_for=dialog, flags=Gtk.DialogFlags.MODAL)
+                    editor = Gtk.Dialog(title='Edit Group' if response == 2 else 'Add Group',
+                                        transient_for=self if direct_response is not None else dialog,
+                                        flags=Gtk.DialogFlags.MODAL)
                     editor.add_button('Cancel', Gtk.ResponseType.CANCEL)
                     editor.add_button('Save', Gtk.ResponseType.OK)
                     editor.set_default_response(Gtk.ResponseType.OK)
@@ -1904,6 +1950,9 @@ def run_window(script):
                             break
                     editor.destroy()
                     if answer != Gtk.ResponseType.OK:
+                        if direct_response is not None:
+                            dialog.destroy()
+                            return
                         continue
                     name64 = base64.b64encode(name.encode()).decode()
                     if response == 1:
@@ -2080,10 +2129,11 @@ def run_window(script):
         def edit_prompt_dialog(self, record):
             self.prompt_editor_dialog(record, create=False)
 
-        def add_prompt_dialog(self, category_record):
+        def add_prompt_dialog(self, category_record, group_id=None):
             category = category_record['category']
             record = {
                 'kind': 'new', 'id': '', 'category': category, 'name': '',
+                'group_id': group_id,
                 'targets': 'No', 'target_source': '-',
                 'references': 'No', 'reference_source': '-', 'body': '',
                 'overridden': False,
@@ -2183,7 +2233,7 @@ def run_window(script):
                 group_combo.append('-', 'None (Ungrouped)')
                 for identity, name in groups_for_category(self.groups, category):
                     group_combo.append(identity, name)
-                selected = self.group_members.get(record['id'], '-')
+                selected = record.get('group_id') or self.group_members.get(record['id'], '-')
                 if category != record['category'] or not group_combo.set_active_id(selected):
                     group_combo.set_active_id('-')
 
