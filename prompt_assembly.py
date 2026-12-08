@@ -506,38 +506,23 @@ def needs_placeholder_warning(body, requires_user_input, placeholder):
 
 
 def sample_assembly(body, context):
-    """Build a concise preview with runtime values or readable placeholders."""
+    """Build a concise preview with runtime values or canonical placeholders."""
     targets = context.get('targets') == 'Yes'
     references = context.get('references') == 'Yes'
     requires_input = context.get('requires_user_input') == 'Yes'
     label = context.get('input_prompt_label') or DEFAULT_INPUT_PROMPT_LABEL
     placeholder = context.get('input_placeholder') or DEFAULT_INPUT_PLACEHOLDER
 
-    def preview_label(value, fallback):
-        value = ' '.join((value or '').split())
-        return value or fallback
-
     formats = {key: context.get(key, 'default')
                if context.get(key, 'default') in CONTENT_FORMATS else 'default'
                for key in ('target_format', 'reference_format', 'input_format',
                            'git_diff_format', 'git_status_format')}
 
-    def preview_content(label, fallback, content_format, default_placeholder):
-        """Keep legacy placeholders for Default and demonstrate other wrappers."""
-        value = preview_label(label, fallback)
-        if content_format == 'default':
-            return default_placeholder(value)
-        return _wrap_content(value, content_format)
-
-    target_preview = preview_content(
-        context.get('target_label'), 'Target', formats['target_format'],
-        lambda value: '[' + (value if context.get('target_label') else 'Target Items') + ']')
-    reference_preview = preview_content(
-        context.get('reference_label'), 'Reference', formats['reference_format'],
-        lambda value: '[' + (value if context.get('reference_label') else 'Reference Items') + ']')
-    input_preview = preview_content(
-        context.get('input_prompt_label'), 'User Input', formats['input_format'],
-        lambda value: '[' + value + ']')
+    target_preview = _wrap_content(TARGET_ITEMS_PLACEHOLDER, formats['target_format'])
+    reference_preview = _wrap_content(REFERENCE_ITEMS_PLACEHOLDER, formats['reference_format'])
+    input_preview = _wrap_content(DEFAULT_INPUT_PLACEHOLDER, formats['input_format'])
+    diff_preview = _wrap_content(GIT_DIFF_PLACEHOLDER, formats['git_diff_format'])
+    status_preview = _wrap_content(GIT_STATUS_PLACEHOLDER, formats['git_status_format'])
 
     def placement(key, fallback):
         value = context.get(key, fallback)
@@ -607,21 +592,24 @@ def sample_assembly(body, context):
         input_format=formats['input_format'],
         git_diff_format=formats['git_diff_format'],
         git_status_format=formats['git_status_format'])
-    assembled = assembled.replace(
-        target_marker, '\n' + target_preview + '\n'
-        if formats['target_format'] == 'fenced_code_block' else target_preview)
-    assembled = assembled.replace(
-        reference_marker, '\n' + reference_preview + '\n'
-        if formats['reference_format'] == 'fenced_code_block' else reference_preview)
-    assembled = assembled.replace(
-        input_marker, (input_preview if not input_value else
-                       _wrap_content(input_value, formats['input_format'])))
-    assembled = assembled.replace(
-        diff_marker, _format_git_section('Git Diff', 'Git Diff',
-                                         formats['git_diff_format']))
-    assembled = assembled.replace(
-        status_marker, _format_git_section('Git Status', 'Git Status',
-                                           formats['git_status_format']))
+    def replace_preview_marker(text, marker, value, content_format):
+        def replacement(match):
+            if content_format != 'fenced_code_block':
+                return value
+            before = '\n' if match.start() and text[match.start() - 1] != '\n' else ''
+            after = '\n' if match.end() < len(text) and text[match.end()] != '\n' else ''
+            return before + value + after
+        return re.sub(re.escape(marker), replacement, text)
+
+    if input_value:
+        assembled = assembled.replace(input_marker, _wrap_content(input_value, formats['input_format']))
+    for marker, value, content_format in (
+            (target_marker, target_preview, formats['target_format']),
+            (reference_marker, reference_preview, formats['reference_format']),
+            (input_marker, input_preview, formats['input_format']),
+            (diff_marker, diff_preview, formats['git_diff_format']),
+            (status_marker, status_preview, formats['git_status_format'])):
+        assembled = replace_preview_marker(assembled, marker, value, content_format)
 
     # Empty editor context means the runtime value is not available yet. Show
     # an enabled label at its fallback position unless the body places a marker.
@@ -635,14 +623,10 @@ def sample_assembly(body, context):
             (requires_input, input_value, body_has_input, input_placement, input_preview),
             (git_status_enabled or git_status_companion, status_value,
              GIT_STATUS_PLACEHOLDER in body, git_status_placement,
-             _format_git_section('Git Status', 'Git Status',
-                                 formats['git_status_format'])
-             if formats['git_status_format'] != 'default' else GIT_STATUS_PLACEHOLDER),
+             status_preview),
             (git_diff_enabled, diff_value, GIT_DIFF_PLACEHOLDER in body,
              git_diff_placement,
-             _format_git_section('Git Diff', 'Git Diff',
-                                 formats['git_diff_format'])
-             if formats['git_diff_format'] != 'default' else GIT_DIFF_PLACEHOLDER)):
+             diff_preview)):
         if enabled and not value and not explicit:
             (top if side == 'top' else bottom).append(display)
     if top:

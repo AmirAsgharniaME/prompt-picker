@@ -589,49 +589,48 @@ class PromptAssemblyTests(unittest.TestCase):
         }
         _guidance, preview = prompt_assembly.sample_assembly(body, context)
         self.assertEqual(preview, (
-            '"Target"|\'Reference\'|`Describe the task:`|'
-            '## Git Diff\n```\nGit Diff\n```|## Git Status\nGit Status'))
+            '"{{TARGET_ITEMS}}"|\'{{REFERENCE_ITEMS}}\'|`{{USER_INPUT}}`|\n'
+            '```\n{{GIT_DIFF}}\n```\n|{{GIT_STATUS}}'))
 
     def test_preview_placeholder_wrappers_update_immediately_for_each_format(self):
         sections = (
-            ('{{TARGET_ITEMS}}', 'targets', 'target_format', 'Target', '[Target Items]'),
-            ('{{REFERENCE_ITEMS}}', 'references', 'reference_format',
-             'Reference', '[Reference Items]'),
-            ('{{USER_INPUT}}', 'requires_user_input', 'input_format',
-             'User Input', '[User Input]'),
-            ('{{GIT_DIFF}}', 'git_diff', 'git_diff_format', 'Git Diff', '{{GIT_DIFF}}'),
-            ('{{GIT_STATUS}}', 'git_status', 'git_status_format',
-             'Git Status', '{{GIT_STATUS}}'),
+            ('{{TARGET_ITEMS}}', 'targets', 'target_format', 'target_placement'),
+            ('{{REFERENCE_ITEMS}}', 'references', 'reference_format', 'reference_placement'),
+            ('{{USER_INPUT}}', 'requires_user_input', 'input_format', 'input_placement'),
+            ('{{GIT_DIFF}}', 'git_diff', 'git_diff_format', 'git_diff_placement'),
+            ('{{GIT_STATUS}}', 'git_status', 'git_status_format', 'git_status_placement'),
         )
-        for token, enabled_key, format_key, mock, default in sections:
+        for token, enabled_key, format_key, placement_key in sections:
             context = {enabled_key: 'Yes'}
-            previous = None
             for content_format in prompt_assembly.CONTENT_FORMATS:
                 with self.subTest(section=enabled_key, content_format=content_format):
                     context[format_key] = content_format
                     _guidance, preview = prompt_assembly.sample_assembly(token, context)
-                    if content_format == 'default':
-                        expected_text = default
-                    elif enabled_key in ('git_diff', 'git_status'):
-                        expected_text = (f'## {mock}\n' +
-                                         prompt_assembly._wrap_content(mock, content_format))
-                    else:
-                        expected_text = prompt_assembly._wrap_content(mock, content_format)
-                        if (content_format == 'fenced_code_block' and
-                                enabled_key in ('targets', 'references')):
-                            expected_text = '\n' + expected_text + '\n'
+                    expected_text = {
+                        'default': token, 'raw': token, 'backticks': '`' + token + '`',
+                        'double_quotes': '"' + token + '"',
+                        'single_quotes': "'" + token + "'",
+                        'fenced_code_block': '```\n' + token + '\n```',
+                    }[content_format]
                     self.assertEqual(preview, expected_text)
-                    if previous is not None and content_format != 'raw':
-                        self.assertNotEqual(preview, previous)
-                    previous = preview
+                    for side in ('top', 'bottom'):
+                        context[placement_key] = side
+                        fallback = prompt_assembly.sample_assembly('Body', context)[1]
+                        parts = (expected_text, 'Body') if side == 'top' else ('Body', expected_text)
+                        self.assertEqual(fallback, '\n\n'.join(parts))
+                    inline = prompt_assembly.sample_assembly('Before ' + token + ' after', context)[1]
+                    if content_format == 'fenced_code_block':
+                        self.assertEqual(inline, 'Before \n' + expected_text + '\n after')
+                    else:
+                        self.assertEqual(inline, 'Before ' + expected_text + ' after')
 
-    def test_preview_fenced_mock_uses_safe_fence_for_embedded_triple_backticks(self):
+    def test_preview_fenced_mock_ignores_backticks_in_custom_label(self):
         context = {
             'requires_user_input': 'Yes', 'input_prompt_label': 'Task ``` sample',
             'input_format': 'fenced_code_block',
         }
         _guidance, preview = prompt_assembly.sample_assembly('{{USER_INPUT}}', context)
-        self.assertEqual(preview, '````\nTask ``` sample\n````')
+        self.assertEqual(preview, '```\n{{USER_INPUT}}\n```')
 
     def test_disabled_sections_keep_tokens_without_showing_wrapped_placeholders(self):
         body = ('{{TARGET_ITEMS}} {{REFERENCE_ITEMS}} {{USER_INPUT}} '
@@ -1041,17 +1040,16 @@ class PromptAssemblyTests(unittest.TestCase):
             'git_diff': 'Yes', 'git_status': 'Yes',
         })
         self.assertEqual(preview, (
-            'Target [Target Items]; reference [Reference Items]; '
-            'input [User Input]; diff {{GIT_DIFF}}; status {{GIT_STATUS}}.'))
+            'Target {{TARGET_ITEMS}}; reference {{REFERENCE_ITEMS}}; '
+            'input {{USER_INPUT}}; diff {{GIT_DIFF}}; status {{GIT_STATUS}}.'))
         for fake in ('sample', 'illustrative', 'For Markdown section',
                      'read-only; do not modify'):
             self.assertNotIn(fake, preview)
-        for token in ('{{GIT_DIFF}}', '{{GIT_STATUS}}'):
+        for token in ('{{GIT_DIFF}}', '{{GIT_STATUS}}', '{{USER_INPUT}}',
+                      '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}'):
             self.assertIn(token, preview)
-        for token in ('{{USER_INPUT}}', '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}'):
-            self.assertNotIn(token, preview)
 
-    def test_preview_updates_custom_target_reference_and_input_labels(self):
+    def test_preview_preserves_tokens_when_custom_labels_change(self):
         body = ('Move {{TARGET_ITEMS}} using {{REFERENCE_ITEMS}}. '
                 'Details: {{USER_INPUT}}')
         context = {
@@ -1063,26 +1061,26 @@ class PromptAssemblyTests(unittest.TestCase):
 
         _guidance, first = prompt_assembly.sample_assembly(body, context)
         self.assertEqual(first, (
-            'Move [Files/Folders To Move] using [Read Only Policy Docs]. '
-            'Details: [Destination]'))
+            'Move {{TARGET_ITEMS}} using {{REFERENCE_ITEMS}}. '
+            'Details: {{USER_INPUT}}'))
 
         context['target_label'] = 'Files To Archive'
         context['reference_label'] = 'Migration Notes'
         context['input_prompt_label'] = 'Reason'
         _guidance, updated = prompt_assembly.sample_assembly(body, context)
         self.assertEqual(updated, (
-            'Move [Files To Archive] using [Migration Notes]. Details: [Reason]'))
+            'Move {{TARGET_ITEMS}} using {{REFERENCE_ITEMS}}. Details: {{USER_INPUT}}'))
         self.assertEqual(body, (
             'Move {{TARGET_ITEMS}} using {{REFERENCE_ITEMS}}. '
             'Details: {{USER_INPUT}}'))
 
-    def test_preview_uses_descriptive_placeholders_when_custom_labels_are_empty(self):
+    def test_preview_uses_canonical_tokens_when_custom_labels_are_empty(self):
         _guidance, preview = prompt_assembly.sample_assembly(
             '{{TARGET_ITEMS}} {{REFERENCE_ITEMS}} {{USER_INPUT}}', {
                 'targets': 'Yes', 'references': 'Yes', 'requires_user_input': 'Yes',
                 'target_label': '', 'reference_label': '', 'input_prompt_label': '',
             })
-        self.assertEqual(preview, '[Target Items] [Reference Items] [User Input]')
+        self.assertEqual(preview, '{{TARGET_ITEMS}} {{REFERENCE_ITEMS}} {{USER_INPUT}}')
 
     def test_target_fallback_placement_and_explicit_token_are_symmetric(self):
         top = prompt_assembly.sample_assembly('remove: ', {
@@ -1091,9 +1089,9 @@ class PromptAssemblyTests(unittest.TestCase):
             'targets': 'Yes', 'target_placement': 'bottom'})[1]
         inline = prompt_assembly.sample_assembly('remove: {{TARGET_ITEMS}}', {
             'targets': 'Yes', 'target_placement': 'top'})[1]
-        self.assertEqual(top, '[Target Items]\n\nremove: ')
-        self.assertEqual(bottom, 'remove: \n\n[Target Items]')
-        self.assertEqual(inline, 'remove: [Target Items]')
+        self.assertEqual(top, '{{TARGET_ITEMS}}\n\nremove: ')
+        self.assertEqual(bottom, 'remove: \n\n{{TARGET_ITEMS}}')
+        self.assertEqual(inline, 'remove: {{TARGET_ITEMS}}')
 
     def test_preview_never_includes_explanatory_guide_text(self):
         _metadata, preview = prompt_assembly.sample_assembly('Review.', {
@@ -1103,7 +1101,7 @@ class PromptAssemblyTests(unittest.TestCase):
                        'internal replacement marker', 'Top (Prepend)', 'Bottom (Append)'):
             self.assertNotIn(phrase, preview)
         self.assertEqual(preview, '\n\n'.join((
-            '[Target Items]', '[Reference Items]', '[User Input]', 'Review.',
+            '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}', '{{USER_INPUT}}', 'Review.',
             '{{GIT_STATUS}}', '{{GIT_DIFF}}')))
 
     def test_add_and_edit_prompt_previews_share_runtime_assembly(self):
@@ -1806,7 +1804,7 @@ class PromptNameAndOrderUITests(unittest.TestCase):
         guidance, preview = prompt_assembly.sample_assembly(
             'Review {{ISSUE_TEXT}}.', context)
         self.assertEqual(guidance, '')
-        self.assertEqual(preview, 'Review [Issue Summary?].')
+        self.assertEqual(preview, 'Review {{USER_INPUT}}.')
         self.assertNotIn('sample', preview)
 
         extended = arguments + ['top', 'bottom', 'top']
