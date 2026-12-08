@@ -676,6 +676,42 @@ class PickerGuiTests(unittest.TestCase):
         self.assertEqual({path.name: path.read_bytes() for path in store.iterdir()},
                          original_storage)
 
+    def test_add_prompt_hides_placement_controls_and_keeps_context_toggles(self):
+        try:
+            import pyatspi
+        except ImportError:
+            self.skipTest('AT-SPI Python bindings are unavailable')
+
+        store = self.root / 'config' / 'prompt-picker'
+        store.mkdir(parents=True, exist_ok=True)
+        (store / 'custom-prompts.tsv').write_text(self.custom_prompt_record(
+            'gui-create-seed', 'GUI Create Category', 'Existing Prompt', 'body') + '\n')
+        self.restart_picker()
+        self.type_text('GUI Create Category')
+        self.click_prompt_action('Add Prompt')
+        self.wait_dialog('Add Prompt: GUI Create Category')
+
+        def descendants(widget):
+            yield widget
+            for child in widget:
+                yield from descendants(child)
+
+        desktop = pyatspi.Registry.getDesktop(0)
+        app = next((item for item in desktop if item.get_process_id() == self.app.pid), None)
+        if app is None:
+            self.skipTest('GTK accessibility tree is unavailable')
+        dialog = next(item for item in descendants(app)
+                      if item.name == 'Add Prompt: GUI Create Category')
+        widgets = list(descendants(dialog))
+        self.assertFalse(any('Fallback Placement' in (item.name or '') for item in widgets))
+        for name in ('Target', 'Reference', 'User Input', 'Git Diff', 'Git Status'):
+            toggle = next(item for item in widgets
+                          if item.getRoleName() == 'check box' and item.name == name)
+            self.assertTrue(toggle.getState().contains(pyatspi.STATE_SENSITIVE))
+            self.assertTrue(toggle.queryAction().doAction(0))
+            self.assertTrue(toggle.getState().contains(pyatspi.STATE_CHECKED))
+        self.keys('Escape')
+
     def test_category_add_prompt_saves_new_blank_definition_at_selected_category_order(self):
         store = self.root / 'config' / 'prompt-picker'
         store.mkdir(parents=True, exist_ok=True)
@@ -690,11 +726,10 @@ class PickerGuiTests(unittest.TestCase):
         self.click_prompt_action('Add Prompt')
         dialog = self.wait_dialog('Add Prompt: GUI Create Category')
         self.type_text('GUI Created Prompt')
-        self.xdo('mousemove', '--window', dialog, '420', '650')
+        self.xdo('mousemove', '--window', dialog, '150', '600')
         self.xdo('click', '1')
         self.type_text('Review selected category.')
-        self.xdo('mousemove', '--window', dialog, '1125', '870')
-        self.xdo('click', '1')
+        self.keys('ctrl+Return')
         self.wait_menu('MENU 0 Prompts:', 3)
 
         records = [row.split('\t') for row in database.read_text().splitlines()
@@ -706,7 +741,7 @@ class PickerGuiTests(unittest.TestCase):
                          'Review selected category.')
         self.assertEqual((created[3], created[4], created[5], created[6], created[8]),
                          ('No', '-', 'No', '-', 'No'))
-        self.assertEqual(created[11:14], ['top', 'top', 'top'])
+        self.assertEqual(created[11:14], ['bottom', 'bottom', 'bottom'])
         category_order = [row[0] for row in records
                           if base64.b64decode(row[1]).decode() == 'GUI Create Category']
         self.assertEqual(category_order, ['gui-create-seed', created[0]])
@@ -729,15 +764,14 @@ class PickerGuiTests(unittest.TestCase):
         self.click_prompt_action('Add Prompt')
         dialog = self.wait_dialog('Add Prompt: Git')
         self.type_text('GUI Created Diff')
-        self.xdo('mousemove', '--window', dialog, '22', '115')
+        self.xdo('mousemove', '--window', dialog, '22', '420')
         self.xdo('click', '1')
-        self.xdo('mousemove', '--window', dialog, '300', '115')
+        self.xdo('mousemove', '--window', dialog, '355', '420')
         self.xdo('click', '1')
-        self.xdo('mousemove', '--window', dialog, '420', '650')
+        self.xdo('mousemove', '--window', dialog, '150', '600')
         self.xdo('click', '1')
-        self.type_text('Review the working tree.')
-        self.xdo('mousemove', '--window', dialog, '1125', '870')
-        self.xdo('click', '1')
+        self.type_text('Review the working tree. {{GIT_STATUS}} {{GIT_DIFF}}')
+        self.keys('ctrl+Return')
         self.wait_menu('MENU 0 Prompts:', 2)
 
         database = self.root / 'config' / 'prompt-picker' / 'custom-prompts.tsv'
@@ -747,7 +781,8 @@ class PickerGuiTests(unittest.TestCase):
         self.assertEqual(fields[3:7], ['No', '-', 'No', '-'])
         self.assertEqual(fields[14], 'Yes')
         self.assertEqual(fields[15:17], ['Yes', 'bottom'])
-        self.assertEqual(base64.b64decode(fields[7]).decode(), 'Review the working tree.')
+        self.assertEqual(base64.b64decode(fields[7]).decode(),
+                         'Review the working tree. {{GIT_STATUS}} {{GIT_DIFF}}')
         self.type_text('1. Git')
         self.keys('Return')
         self.wait_menu('MENU 1 1. Git:', 1)

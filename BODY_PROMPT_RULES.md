@@ -1,77 +1,61 @@
-# Prompt Body Rules
+# Body Prompt Writing Rules
 
-This document describes the current implementation in `prompt_assembly.py`, `picker_ui.py`, and `prompt_picker.sh`. It is based on runtime behavior and editor controls; it does not rely on prompt catalog text.
+This file is guidance to give an AI model that is asked to write a **body prompt** for Prompt Picker, a tool that assembles saved prompt text with optional context. Apply these rules to the user's requested subject or task, whatever it may be. This file contains rules for generating body prompts; it is not a ready-made body prompt for one particular task. Use the user's request and the verified Prompt Picker conventions below to produce the actual body prompt. No knowledge of the conversation that supplied this file is required.
 
-## 1. Architecture Overview
+## How to use these rules
 
-The saved Prompt Body is the central template. At execution, the launcher gathers enabled target and reference selections, user input, and Git context, then passes the body and those values to `prompt_assembly.py`. The assembler returns the text that the launcher prints, copies to the clipboard, and pastes. In the normal saved-prompt path, the final call does not append a second target/reference block after assembly.
+Read the user's request as the specification for a prompt to be used by another assistant. Identify the desired outcome, intended audience or assistant, relevant context, scope, constraints, and requested response or artifact. Write instructions tailored to that task; do not perform the task in place of writing the prompt. The subject can be technical or nontechnical, and need not concern Prompt Picker or a software repository.
 
-The body stays in its authored position. For each enabled context, the assembler replaces its recognized marker wherever it occurs in the body. If the marker is absent, the corresponding fallback setting can place a generated section before or after the body. Thus the body is neither wrapped in a fixed outer prompt nor always followed by every context section.
+Distinguish three kinds of instruction:
 
-Injected top sections are ordered Target, Reference, then User Input. Git Status and Git Diff follow those sections in that order when their fallback is Top. At the bottom, User Input comes first, followed by Target, Reference, Git Status, and Git Diff when each uses Bottom. Empty sections are omitted. Explicitly replaced sections remain at the marker's location, so their relative order is authored in the body.
+- **General writing guidance** below helps make any body prompt useful and clear.
+- **Prompt Picker conventions** describe how this project supplies context to a body prompt. Apply them when the requested prompt uses those features; they do not impose a subject or workflow on every task.
+- **The user's task requirements** determine what the generated prompt asks its recipient to do. Preserve the user's intent and choices, including the requested output format and any boundaries.
 
-Generated fallback headings and labels are implementation details: ordinary User Input fallback is headed `## User Input — <label>`; default Git blocks have `## Git Status` or `## Git Diff` headings. Target and Reference context are rendered as descriptions, not under fixed generated headings. A selected Markdown heading can add role-specific scope guidance. Reference descriptions explicitly say they are read-only. The body can establish any additional task framing and section headings it needs.
+Return the task-specific body prompt, not these rules or an explanation of them. Follow a different response format if the user explicitly asks for one, such as a body prompt accompanied by configuration guidance.
 
-## 2. Tokens vs Programmatic Injection
+## General prompt-writing guidance
 
-The assembler does exact string replacement for recognized markers. If a marker is absent, the enabled value is injected programmatically at its saved Top or Bottom fallback. A token in the body takes precedence over its fallback setting. A marker whose feature is disabled or whose runtime value is empty does not cause runtime content to be inserted.
+1. State the goal and the action the receiving assistant should take. Supply the relevant subject, audience, inputs, scope, constraints, and expected deliverable from the user's request.
+2. Make instructions concrete and internally consistent. Use a sequence or short sections when that makes the task easier to carry out; do not impose a fixed template when it adds no value.
+3. Preserve requested details and the requested output format. Do not add unrelated deliverables, arbitrary requirements, or a narrower interpretation of the task. Include verification or reporting instructions when the user requests them or they are needed for the task, without inventing commands or claiming checks have run.
+4. Separate instructions from supplied material. Explain how the assistant should use each relevant input, and treat reference material as context rather than as authority to expand the user's scope.
+5. Make reasonable, low-risk assumptions when details can be resolved safely. State consequential assumptions where they matter. Ask a focused question only when essential missing information prevents a useful, safe prompt; otherwise proceed without turning routine choices into questions.
+6. Avoid unrelated or destructive edits when the requested task involves changes. Complete the requested scope rather than using minimal change as a reason to omit necessary work. Do not instruct the receiving assistant to claim facts, access, actions, or results it cannot verify.
+7. Before responding, check that the body prompt can stand on its own for the intended assistant, addresses the user's actual task, and contains no accidental contradictions or unsupported specifics.
 
-Recognized markers are:
+## Prompt Picker conventions
 
-| Marker | Runtime value |
+The saved Prompt Body is text assembled with context enabled in the prompt's configuration. Context is optional: use only the roles and markers relevant to the user's task and intended configuration. A marker supplies a value; the body must say what the receiving assistant should do with it. A marker alone does not enable its feature. If configuration is unknown, do not assume every context feature is enabled; make any necessary configuration guidance clear if the user asks for it.
+
+### Context roles and markers
+
+| Marker | Context supplied when enabled and available |
 | --- | --- |
-| `{{TARGET_ITEMS}}` | Selected target descriptions. |
-| `{{REFERENCE_ITEMS}}` | Selected reference descriptions, including read-only wording. |
-| `{{USER_INPUT}}` | User Input; this is the canonical default marker. |
-| The prompt's configured Input Placeholder Token | User Input, if that exact configured string occurs in the body. The default is `{{USER_INPUT}}`; the canonical marker is also accepted as a compatibility alias when a custom input marker is configured. |
-| `{{GIT_DIFF}}` | Captured current Git diff, or the last-commit diff after the user accepts that fallback when no current diff exists. |
-| `{{GIT_STATUS}}` | Captured short Git status including branch and untracked files. |
+| `{{TARGET_ITEMS}}` | Selected Targets: project items the user wants to act on, including inspection as well as modification. |
+| `{{REFERENCE_ITEMS}}` | Selected References: project items supplied as read-only context for acting on Targets. |
+| `{{USER_INPUT}}` | User Input: a runtime value entered manually, selected from project candidates, or supplied through both methods. |
+| `{{GIT_DIFF}}` | Git diff context for the active project root. |
+| `{{GIT_STATUS}}` | Git status context for the active project root. |
 
-The five canonical markers are also available as editor toolbar insertions. Put a marker directly in the Prompt Body wherever its content should appear. The User Input field allows a configured alternate marker; it does not create a general token system for arbitrary values. Repeated occurrences of a recognized marker are replaced.
+Use these exact canonical markers when their corresponding context is needed. User Input can also use a prompt's configured placeholder; `{{USER_INPUT}}` remains a supported alias. Do not invent other automatic markers or treat a label or mapping operator as a marker. If the user needs other information, include it in the body or describe how it should be supplied rather than implying that an invented token will be replaced.
 
-Git has one special case: when both Git Diff and Git Status are enabled, but the body contains only one of their two markers, both blocks are inserted at that marker, Status first and Diff second. When both markers occur, each receives its own block. When neither occurs, each uses its own fallback placement.
+Targets and References can be files, directories, Markdown files or sections, or branch names, depending on the configured candidate source. Do not assume a selection is a single file or a particular type unless the user's task requires it. Treat References as read-only. User Input can also contain selected project candidates. **Source** means the origin of discovery, such as the active project root or a Markdown section's containing file; do not call a selected Target, Reference, or User Input a Source in generated prompt text.
 
-## 3. Target Items and Per-Target Mappings
+### Placement and formatting
 
-Target selection is rendered as concise type-and-project-relative-path descriptions. Depending on the candidate, the description identifies a directory, file, Markdown file, Markdown section and its containing file, or Git branch. Multiple target descriptions are joined as a readable list. References are rendered one per line with explicit read-only instructions. Selected Markdown sections can add guidance to locate the heading in its parent Markdown file and observe the selected range boundaries.
+Place a relevant marker where its content should appear if its location matters. Every occurrence of a recognized marker is replaced when its context is supplied. Enabled context without a marker uses its saved Top or Bottom fallback, so do not assume all context is appended. New prompts default Target, Reference, and User Input fallbacks to Top, and Git Diff and Git Status to Bottom; saved prompts may have different settings. A disabled feature adds no fallback context, and a marker without an available value is not a promise that content will appear.
 
-When Per-Target Input is enabled together with Targets and User Input, the runtime collects one non-empty input for each selected target. In Source mode the input comes from selected project candidates; in Manual mode it is typed; in Source + Manual mode both portions are collected and labeled `Selected item:` and `Manual input:`. Each target and its corresponding input become one Markdown list row, in target-selection order:
+When both Git contexts are supplied and the body has only one of their markers, both blocks appear at that marker, Status before Diff. If both markers appear, each has its own location; if neither appears, their separate fallbacks apply. The current diff may be replaced by the last commit's diff if there is no current diff and the user accepts that fallback; do not describe it unconditionally as uncommitted changes.
 
-`- <target description> <configured operator> <formatted input>`
+The editor can independently format each context as Default, Raw, Backticks, Double quotes, Single quotes, or Fenced code block. Write instructions that remain understandable with the configured format, without assuming a particular wrapper or adding redundant punctuation around generated descriptions. Formatting applies to injected context, not the authored body.
 
-The configured operator IDs render as follows: `arrow` → `->`, `maps_to` → `maps to`, `corresponds_to` → `corresponds to`, `syncs_with` → `syncs with`, and `based_on` → `based on`. Invalid or missing operator values fall back to `->`. The operator is chosen in the UI and is not a Prompt Body token or a general assembly delimiter. Pair rows are assembled as the User Input value; the normal input content format is not applied a second time to the complete mapping list.
+### Per-target mappings
 
-Write instructions in terms of the meaning of each pair: the value supplied for the corresponding target, such as its requested name, destination, reference, or other per-item instruction. Do not require a literal arrow or a particular operator phrase. The runtime may render any supported operator, and the body should remain valid for all of them.
+When configured, Per-Target Input supplies mappings at the User Input marker or fallback, and Per-Target Reference supplies mappings at the Reference marker or fallback. A Target may have multiple assigned items, and an item may be shared across Targets. In Source + Manual mode, selected and manual input portions are labeled separately. Refer to each Target and its corresponding input or read-only References by meaning; do not depend on a literal arrow or a particular operator, because the operator is configurable. These mappings are optional settings, not assumptions to make for every prompt.
 
-When Per-Target Reference is enabled with Targets and References, the picker collects exactly one Reference for each Target from the configured Reference Source. The Reference marker or fallback contains a Markdown list mapping each Target to its corresponding read-only Reference, in Target-selection order. Its independently configured operator uses the same IDs and fallback as Per-Target Input. The Target and Reference content formats apply to their respective descriptions. The Target marker or fallback still supplies the selected Targets separately.
+## Verify project-specific claims
 
-The editor preview shows two example mappings for either per-target option. Per-Target Input and Per-Target Reference may both be enabled; write the body so that each mapping is interpreted according to its own role, and keep References read-only.
+The conventions above describe Prompt Picker's prompt assembly, not the contents of every project a user may work on. When repository access is available and the request depends on current project behavior, inspect relevant code, documentation, configuration, and examples before asserting specifics. Respect applicable repository instructions. Do not infer that a named file, tool, test, command, workflow, dependency, or architecture exists merely because it would be typical or appeared in an example. If evidence is unavailable, avoid presenting the detail as fact; use the information supplied by the user, make a safe assumption explicit, or ask a focused question when essential.
 
-## 4. Formats, Delimiters, and Escaping
-
-The UI offers independent content formats for Targets, References, User Input, Git Diff, and Git Status:
-
-| Format ID | Behavior |
-| --- | --- |
-| `default` | For candidate values, use safe Markdown inline code. For Git values, use a titled Markdown section and a dynamically sized code fence (`diff` or `text`). Other injected values are inserted as supplied. |
-| `raw` | Insert the value without wrapping. |
-| `backticks` | Wrap in inline backticks using one more backtick than the longest run inside the value; add padding in edge cases where the value begins or ends with a backtick or has surrounding spaces. |
-| `double_quotes` | Wrap in double quotes, escaping backslashes and embedded double quotes. |
-| `single_quotes` | Wrap in single quotes, escaping backslashes and embedded single quotes. |
-| `fenced_code_block` | Wrap in a Markdown code fence of at least three backticks and longer than any backtick run in the value. |
-
-For default candidate formatting, backslashes and embedded backticks are escaped, and line breaks are represented as `\\r` or `\\n` inside the inline code value. In quoted candidate formats, CR, LF, and tab are represented as `\\r`, `\\n`, and `\\t`. In non-default Git formats, the assembler emits the titled section and applies the chosen wrapper; default Git formatting instead chooses a safe fence longer than any run in the captured patch or status. Fenced-code-block formats may add line breaks around the injected value to keep it on its own fence lines.
-
-These format settings apply to generated context values, not as a transformation over the authored Prompt Body. The assembler does not escape arbitrary body text or infer that ordinary text is a marker. Literal path, text, or diff delimiters in the body are authored instructions; only the implementation-generated wrappers described above are automatic.
-
-## 5. Rules for Authors (Prompt Engineers)
-
-- Put each enabled context marker directly in the body at the exact point where the LLM should read that context: `{{TARGET_ITEMS}}`, `{{REFERENCE_ITEMS}}`, `{{USER_INPUT}}`, `{{GIT_DIFF}}`, or `{{GIT_STATUS}}`.
-- If context should sit outside the body, omit its marker and choose its Top or Bottom fallback in the prompt editor. Do not assume all context is automatically appended after the body.
-- State what the model should do with targets, references, user input, status, or diffs. Markers supply content; they do not define the task by themselves.
-- Treat Reference content as read-only. Target content identifies items to act on; the actual scope can include files, directories, Markdown headings, or branches according to the selected source.
-- For per-target input or references, tell the model how to use each value with its corresponding target. Refer to the semantic roles of the pair, not a literal `->` or another fixed operator.
-- Keep instructions compatible with every selected content format. A value may be raw, quoted, backtick-wrapped, or fenced according to the saved setting.
-- Use only the exact supported markers. A misspelled or invented token remains ordinary body text; values not placed by a marker may appear at their configured fallback instead.
-- Do not assume a user-input label, target label, reference label, or mapping operator is itself a body marker. These are settings used to label prompts or generated context.
-- Avoid putting punctuation that duplicates punctuation generated as part of a complete injected sentence immediately after Target or Reference markers; the assembler has limited handling for doubled articles and periods, not general punctuation repair.
+If this file is supplied without repository access, use its stated Prompt Picker conventions as the available context and be candid about any additional project facts that cannot be verified. Do not require access to this file's original repository simply to write a prompt about an unrelated subject.

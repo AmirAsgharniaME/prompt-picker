@@ -636,14 +636,13 @@ make_sync_entities_block() {
 
 # TSV columns: id, base64 category, base64 name, targets, legacy target source,
 # references, legacy reference source, base64 body, User Input flag, base64
-# input label, base64 placeholder token, input placement, Target placement,
-# legacy source_placement, git_diff, git_status, git_status_placement, and
-# item_source, git_diff_placement, optional reference_item_source, optional
+# input label, base64 placeholder token, three reserved legacy columns,
+# git_diff, git_status, a reserved legacy column, item_source, another reserved
+# legacy column, optional reference_item_source, optional
 # target_label and reference_label, then Target, Reference, User Input,
 # Git Diff, and Git Status content formats. Keep source-named columns for compatibility;
 # dynamic selections come from the active tree and the role-specific item sources filter them.
-# Older rows default Git Status to disabled with a bottom fallback.
-# Older rows default missing placements to bottom.
+# Older rows default Git Status to disabled. Legacy columns are ignored.
 custom_prompt_storage() {
     CUSTOM_PROMPT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/prompt-picker"
     CUSTOM_PROMPT_DB="$CUSTOM_PROMPT_DIR/custom-prompts.tsv"
@@ -741,12 +740,12 @@ load_custom_prompts() {
         [[ -n "$requires_user_input" ]] || requires_user_input=No
         [[ -n "$input_placeholder64" ]] || input_placeholder64=$(printf '%s' "$PROMPT_INPUT_PLACEHOLDER_DEFAULT" | base64 -w 0)
         [[ -n "$input_prompt_label64" ]] || input_prompt_label64=-
-        [[ -n "$input_placement" ]] || input_placement="$PROMPT_INPUT_PLACEMENT_DEFAULT"
-        [[ -n "$target_placement" ]] || target_placement="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
-        [[ -n "$reference_placement" ]] || reference_placement="$PROMPT_CONTEXT_PLACEMENT_DEFAULT"
+        input_placement=bottom
+        target_placement=bottom
+        reference_placement=bottom
         [[ -n "$git_diff" ]] || git_diff=No
         [[ -n "$git_status" ]] || git_status=No
-        [[ -n "$git_status_placement" ]] || git_status_placement=bottom
+        git_status_placement=bottom
         [[ -n "$item_source" ]] || item_source=tree
         reference_item_source="${reference_item_source:-$item_source}"
         target_label64="${target_label64:--}"
@@ -762,7 +761,7 @@ load_custom_prompts() {
         reference_per_target="${reference_per_target:-No}"
         case "$reference_mapping_operator" in arrow|maps_to|corresponds_to|syncs_with|based_on) ;; *) reference_mapping_operator=arrow ;; esac
         case "$mapping_operator" in arrow|maps_to|corresponds_to|syncs_with|based_on) ;; *) mapping_operator=arrow ;; esac
-        [[ -n "$git_diff_placement" ]] || git_diff_placement=bottom
+        git_diff_placement=bottom
         [[ -n "$id" && -n "$category64" && -n "$name64" && -n "$body64" && -z "$extra" &&
             ( "$requires_user_input" == Yes || "$requires_user_input" == No ) &&
             ( "$input_placement" == bottom || "$input_placement" == top ) &&
@@ -1185,14 +1184,14 @@ save_prompt_edit() {
     local references="$7" reference_source="$8" body64="$9" disposition="${10}"
     local order_mode="${11}" order_position="${12}"
     local requires_user_input="${13:-No}" input_prompt_label64="${14:-}" input_placeholder64="${15:-}"
-    local input_placement="${16:-$PROMPT_INPUT_PLACEMENT_DEFAULT}"
-    local target_placement="${17:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}"
-    local reference_placement="${18:-$PROMPT_CONTEXT_PLACEMENT_DEFAULT}"
+    local input_placement=bottom
+    local target_placement=bottom
+    local reference_placement=bottom
     local git_diff="${19:-No}"
     local git_status="${20:-No}"
-    local git_status_placement="${21:-bottom}"
+    local git_status_placement=bottom
     local item_source="${22:-tree}"
-    local git_diff_placement="${23:-bottom}"
+    local git_diff_placement=bottom
     local reference_item_source="${24:-$item_source}"
     local target_label="${25:-}" reference_label="${26:-}"
     local group_choice="${27:-}"
@@ -1666,10 +1665,6 @@ run_prompt_with_settings() {
     if [[ "$git_status_setting" == Yes || "$git_status_setting" == Both ||
           ( "$git_diff_enabled" == Yes && "$git_status_setting" == Companion ) ]]; then
         git_status_enabled=Yes
-    fi
-    if [[ "$git_diff_enabled" == Yes &&
-          ( "$git_status_setting" == Companion || "$git_status_setting" == Both ) ]]; then
-        git_status_placement="$git_diff_placement"
     fi
     if [[ "$targets" == Yes ]]; then
         select_custom_entities targets "$item_source" "${target_label:-target}" || return 0

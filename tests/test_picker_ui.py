@@ -145,24 +145,19 @@ class PromptTokenInsertionTests(unittest.TestCase):
                  "option_groups['reference'], Gtk, 0, 'Reference Source:'",
                  "'reference', 'Reference Label:'",
                  "option_groups['reference'].pack_start(per_target_reference",
-                 "option_groups['reference'].pack_start(reference_mapping_row",
-                 "'reference_placement', 'Reference Fallback Placement'"),
+                 "option_groups['reference'].pack_start(reference_mapping_row"),
                 ("('input', 'input_format', input_required)",
                  "option_groups['input'].pack_start(input_label_row",
                  "option_groups['input'].pack_start(input_mode_row",
                  "option_groups['input'], Gtk, 0, 'User Input Source:'",
                  "option_groups['input'].pack_start(input_placeholder_row",
                  "option_groups['input'].pack_start(per_target_input",
-                 "option_groups['input'].pack_start(mapping_row",
-                 "'input_placement', 'User Input Fallback Placement'"),
+                 "option_groups['input'].pack_start(mapping_row"),
                 ("('target', 'target_format', targets_check)",
                  "option_groups['target'], Gtk, 0, 'Target Source:'",
-                 "'target', 'Target Label:'",
-                 "'target_placement', 'Target Fallback Placement'"),
-                ("('git_diff', 'git_diff_format', git_diff_check)",
-                 "'git_diff_placement', 'Git Diff Fallback Placement'"),
-                ("('git_status', 'git_status_format', git_status_check)",
-                 "'git_status_placement', 'Git Status Fallback Placement'")):
+                 "'target', 'Target Label:'"),
+                ("('git_diff', 'git_diff_format', git_diff_check)",),
+                ("('git_status', 'git_status_format', git_status_check)",)):
             positions = [source.index(fragment) for fragment in fragments]
             self.assertEqual(positions, sorted(positions))
         self.assertIn('mapping_row.set_margin_start(20)', source)
@@ -240,11 +235,6 @@ class PromptTokenInsertionTests(unittest.TestCase):
             self.assertIn(f"('{key}', {widget})", source)
         self.assertIn("option_groups['target'], Gtk, 0, 'Target Source:'", source)
         self.assertIn("option_groups['reference'], Gtk, 0, 'Reference Source:'", source)
-        self.assertIn("record.get('target_placement', 'bottom'), 'target'", source)
-        self.assertIn("record.get('reference_placement', 'bottom'), 'reference'", source)
-        self.assertIn("record.get('input_placement', 'bottom'), 'input'", source)
-        self.assertIn("record.get('git_diff_placement', 'bottom'), 'git_diff'", source)
-        self.assertIn("record.get('git_status_placement', 'bottom'), 'git_status'", source)
         self.assertIn('dialog_body.add(grid)', source)
         self.assertIn('grid.attach(settings_grid, 0, 1, 2, 1)', source)
         self.assertIn('grid.attach(body_panes, 0, 2, 2, 1)', source)
@@ -436,18 +426,6 @@ class RepositorySyncUiTests(unittest.TestCase):
                         'git_diff_check', 'git_status_check'):
             self.assertIn(control, source)
 
-    def test_git_diff_fallback_uses_shared_enabled_two_option_selector(self):
-        source = Path(__file__).resolve().parents[1].joinpath('picker_ui.py').read_text()
-        selector_builder = source.split('def add_placement_control(', 1)[1].split(
-            "            add_placement_control(\n                'input_placement'", 1)[0]
-        self.assertIn('for option in placement_labels:', selector_builder)
-        self.assertNotIn('placement_labels[:1]', selector_builder)
-        self.assertIn("prompt_assembly.GIT_DIFF_PLACEHOLDER,\n                record.get('git_diff_placement', 'bottom'), 'git_diff',", source)
-        self.assertIn('active=git_diff_check.get_active()', source)
-        self.assertIn('update_fallback_selector(\n                            body_text, token, active_components[key], selector, status)',
-                      source)
-
-
 class PromptDeletePayloadTests(unittest.TestCase):
     def test_confirmation_names_prompt_and_cancel_has_no_delete_payload(self):
         record = {'kind': 'custom', 'id': 'custom-1', 'name': 'Named Custom Prompt'}
@@ -486,7 +464,7 @@ class GitDiffUITests(unittest.TestCase):
         self.assertEqual(record['git_diff'], 'Yes')
         self.assertEqual(record['default_git_diff'], 'No')
         self.assertEqual(record['git_status'], 'No')
-        self.assertEqual(record['git_status_placement'], 'bottom')
+        self.assertNotIn('git_status_placement', record)
 
     def test_v6_edit_records_round_trip_git_status_fields(self):
         fields = [
@@ -505,8 +483,8 @@ class GitDiffUITests(unittest.TestCase):
         self.assertEqual(record['git_diff'], 'Yes')
         self.assertEqual(record['git_status'], 'Yes')
         self.assertEqual(record['default_git_status'], 'Yes')
-        self.assertEqual(record['git_status_placement'], 'top')
-        self.assertEqual(record['default_git_status_placement'], 'bottom')
+        self.assertNotIn('git_status_placement', record)
+        self.assertNotIn('default_git_status_placement', record)
 
     def test_legacy_edit_record_defaults_git_diff_off(self):
         fields = [
@@ -728,8 +706,7 @@ class PromptAssemblyTests(unittest.TestCase):
                     for side in ('top', 'bottom'):
                         context[placement_key] = side
                         fallback = prompt_assembly.sample_assembly('Body', context)[1]
-                        parts = (expected_text, 'Body') if side == 'top' else ('Body', expected_text)
-                        self.assertEqual(fallback, '\n\n'.join(parts))
+                        self.assertEqual(fallback, 'Body')
                     inline = prompt_assembly.sample_assembly('Before ' + token + ' after', context)[1]
                     if content_format == 'fenced_code_block':
                         self.assertEqual(inline, 'Before \n' + expected_text + '\n after')
@@ -769,48 +746,16 @@ class PromptAssemblyTests(unittest.TestCase):
     def test_shared_assembly_replaces_all_tokens_then_appends_target_context(self):
         body = 'Review {{TASK}} and {{TASK}}.'
         context = 'the file `a.py`'
-        expected = ('Review investigate and investigate.\n\n' + context)
+        expected = 'Review investigate and investigate.'
         self.assertEqual(prompt_assembly.assemble_prompt(
             body, context, False, True, 'Describe the task:', '{{TASK}}', 'investigate'),
             expected)
-
-    def test_missing_token_defaults_to_top_before_the_prompt_body(self):
-        result = prompt_assembly.assemble_prompt(
-            'Review this project.',
-            '(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
-            'the Markdown file `notes.md`.)',
-            False, True, 'Task details', '{{MISSING}}', 'Check the failing test.')
-        self.assertEqual(result, (
-            '## User Input — Task details\nCheck the failing test.\n\nReview this project.\n\n'
-            '(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
-            'the Markdown file `notes.md`.)'))
-
-    def test_missing_token_can_prepend_input_before_the_prompt_body(self):
-        self.assertEqual(prompt_assembly.assemble_prompt(
-            'Review this project.', requires_user_input=True,
-            input_label='Task details:', placeholder='{{MISSING}}',
-            user_input='Check the failing test.', input_placement='top'),
-            '## User Input — Task details\nCheck the failing test.\n\nReview this project.')
 
     def test_explicit_tokens_replace_every_occurrence_and_override_top_placement(self):
         result = prompt_assembly.assemble_prompt(
             '{{TASK}} then {{TASK}}', requires_user_input=True,
             placeholder='{{TASK}}', user_input='Do this', input_placement='top')
         self.assertEqual(result, 'Do this then Do this')
-
-    def test_missing_token_fallback_uses_custom_sanitized_labels(self):
-        cases = (
-            ('Issue Summary', 'Issue Summary'),
-            ('New Rule?', 'New Rule'),
-            ('Problem Description:  ', 'Problem Description'),
-        )
-        for configured_label, heading in cases:
-            with self.subTest(configured_label=configured_label):
-                result = prompt_assembly.assemble_prompt(
-                    'Review this project.', requires_user_input=True,
-                    input_label=configured_label, placeholder='{{DETAILS}}',
-                    user_input='Sample input')
-                self.assertIn(f'## User Input — {heading}\nSample input', result)
 
     def test_inline_replacement_is_independent_of_user_facing_label(self):
         result = prompt_assembly.assemble_prompt(
@@ -850,36 +795,6 @@ class PromptAssemblyTests(unittest.TestCase):
         self.assertEqual(result.count('the file `target.py`'), 2)
         self.assertEqual(result.count('Reference only — read-only; do not modify'), 1)
 
-    def test_reference_fallbacks_use_independent_top_and_bottom_positions(self):
-        target = 'the file `target.py`'
-        source = ('(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
-                  'the file `source.py`.)')
-        self.assertEqual(prompt_assembly.assemble_prompt(
-            'Prompt body.', target_references=target, source_references=source,
-            target_placement='top', source_placement='bottom'),
-            target + '\n\nPrompt body.\n\n' + source)
-        self.assertEqual(prompt_assembly.assemble_prompt(
-            'Prompt body.', target_references=target, source_references=source,
-            target_placement='bottom', source_placement='top'),
-            source + '\n\nPrompt body.\n\n' + target)
-
-    def test_reference_and_input_fallback_order_is_stable_on_each_side(self):
-        target = 'the file `target.py`'
-        source = ('(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
-                  'the file `source.py`.)')
-        self.assertEqual(prompt_assembly.assemble_prompt(
-            'Prompt body.', requires_user_input=True, input_label='Notes',
-            placeholder='{{NOTES}}', user_input='User notes', input_placement='top',
-            target_references=target, source_references=source,
-            target_placement='top', source_placement='top'),
-            target + '\n\n' + source + '\n\n## User Input — Notes\nUser notes\n\nPrompt body.')
-        self.assertEqual(prompt_assembly.assemble_prompt(
-            'Prompt body.', requires_user_input=True, input_label='Notes',
-            placeholder='{{NOTES}}', user_input='User notes', input_placement='bottom',
-            target_references=target, source_references=source,
-            target_placement='bottom', source_placement='bottom'),
-            'Prompt body.\n\n## User Input — Notes\nUser notes\n\n' + target + '\n\n' + source)
-
     def test_reference_words_are_not_tokens_and_inactive_context_adds_no_sections(self):
         body = 'The references and targets remain ordinary prose.'
         self.assertEqual(prompt_assembly.assemble_prompt(body), body)
@@ -896,30 +811,12 @@ class PromptAssemblyTests(unittest.TestCase):
         self.assertEqual(result.count('## Git Diff'), 1)
         self.assertNotIn('{{GIT_DIFF}}', result)
 
-    def test_git_diff_without_marker_appends_after_other_bottom_context(self):
-        diff = 'diff --git a/a.txt b/a.txt\n+new'
-        result = prompt_assembly.assemble_prompt(
-            'Review this patch.', requires_user_input=True,
-            input_label='Task:', placeholder='{{TASK}}', user_input='Check carefully',
-            input_placement='bottom', target_references='the file `a.txt`',
-            target_placement='bottom', git_diff=diff)
-
-        self.assertLess(result.index('Review this patch.'), result.index('## User Input'))
-        self.assertLess(result.index('the file `a.txt`'), result.index('## Git Diff'))
-        self.assertTrue(result.endswith('+new\n```'))
-
-    def test_git_diff_top_fallback_prepends_before_prompt_body(self):
-        result = prompt_assembly.assemble_prompt(
-            'Review this patch.', git_diff='diff --git a/a.txt b/a.txt\n+new',
-            git_diff_placement='top')
-        self.assertLess(result.index('## Git Diff'), result.index('Review this patch.'))
-
     def test_git_diff_editor_preview_shows_raw_fallback_and_inline_value(self):
         guidance, appended = prompt_assembly.sample_assembly(
             'Review the change.', {'git_diff': 'Yes',
                                    'git_diff_value': 'diff --git a/file b/file\n+change'})
         self.assertEqual(guidance, '')
-        self.assertIn('## Git Diff', appended)
+        self.assertEqual(appended, 'Review the change.')
 
         guidance, inline = prompt_assembly.sample_assembly(
             'Review {{GIT_DIFF}}', {'git_diff': 'Yes'})
@@ -929,7 +826,7 @@ class PromptAssemblyTests(unittest.TestCase):
         top_guidance, top_preview = prompt_assembly.sample_assembly(
             'Review the change.', {'git_diff': 'Yes', 'git_diff_placement': 'top'})
         self.assertEqual(top_guidance, '')
-        self.assertEqual(top_preview, '{{GIT_DIFF}}\n\nReview the change.')
+        self.assertEqual(top_preview, 'Review the change.')
 
     @staticmethod
     def assemble_git_body(body, **contexts):
@@ -945,19 +842,6 @@ class PromptAssemblyTests(unittest.TestCase):
         self.assertIn('```text\n## branch\n M changed.txt\n```\nAfter status', result)
         self.assertEqual(result.count('## Git Status'), 1)
         self.assertNotIn('{{GIT_STATUS}}', result)
-
-    def test_git_status_without_marker_uses_top_or_bottom_fallback(self):
-        top = self.assemble_git_body(
-            'Review the tree.', git_status='## main\n M file.txt',
-            git_status_placement='top')
-        bottom = self.assemble_git_body(
-            'Review the tree.', git_status='## main\n M file.txt',
-            git_status_placement='bottom')
-
-        self.assertTrue(top.startswith('## Git Status\n'))
-        self.assertIn('\n\nReview the tree.', top)
-        self.assertTrue(bottom.startswith('Review the tree.'))
-        self.assertTrue(bottom.endswith('```'))
 
     def test_git_diff_only_and_git_status_only_keep_independent_behavior(self):
         diff_only = self.assemble_git_body(
@@ -991,32 +875,12 @@ class PromptAssemblyTests(unittest.TestCase):
             git_diff='diff --git a/file b/file\n+change',
             git_status='## main\n M file')
 
-        self.assertLess(diff_marker.index('## Git Status'), diff_marker.index('## Git Diff'))
-        self.assertLess(status_marker.index('## Git Status'), status_marker.index('## Git Diff'))
-        self.assertEqual(diff_marker.count('## Git Status'), 1)
+        self.assertNotIn('## Git Status', diff_marker)
         self.assertEqual(diff_marker.count('## Git Diff'), 1)
         self.assertEqual(status_marker.count('## Git Status'), 1)
-        self.assertEqual(status_marker.count('## Git Diff'), 1)
-        self.assertRegex(diff_marker, r'## Git Status\n```text\n[\s\S]*?\n```\n\n## Git Diff')
-        self.assertRegex(status_marker, r'## Git Status\n```text\n[\s\S]*?\n```\n\n## Git Diff')
+        self.assertNotIn('## Git Diff', status_marker)
         self.assertNotIn('{{GIT_DIFF}}', diff_marker)
         self.assertNotIn('{{GIT_STATUS}}', status_marker)
-
-    def test_missing_git_tokens_use_status_then_diff_for_shared_or_split_fallbacks(self):
-        same_side = self.assemble_git_body(
-            'Review the tree.', git_diff='diff --git a/file b/file\n+change',
-            git_status='## main\n M file', git_status_placement='bottom')
-        split_sides = self.assemble_git_body(
-            'Review the tree.', git_diff='diff --git a/file b/file\n+change',
-            git_status='## main\n M file', git_status_placement='top')
-
-        self.assertLess(same_side.index('Review the tree.'), same_side.index('## Git Status'))
-        self.assertLess(same_side.index('## Git Status'), same_side.index('## Git Diff'))
-        self.assertLess(split_sides.index('## Git Status'), split_sides.index('Review the tree.'))
-        self.assertLess(split_sides.index('Review the tree.'), split_sides.index('## Git Diff'))
-        for result in (same_side, split_sides):
-            self.assertEqual(result.count('## Git Status'), 1)
-            self.assertEqual(result.count('## Git Diff'), 1)
 
     def test_target_items_reference_items_and_user_input_are_distinct_in_final_prompt(self):
         target = prompt_assembly.format_candidate_context([
@@ -1079,14 +943,6 @@ class PromptAssemblyTests(unittest.TestCase):
         self.assertEqual(runtime.count('Reference only — read-only'), 2)
         self.assertNotIn('Discovered project items', runtime)
         self.assertNotIn('Source:', runtime)
-
-    def test_placeholder_warning_only_applies_to_enabled_input_without_a_token(self):
-        self.assertTrue(prompt_assembly.needs_placeholder_warning(
-            'Review this change.', True, '{{TASK}}'))
-        self.assertFalse(prompt_assembly.needs_placeholder_warning(
-            'Review {{TASK}}.', True, '{{TASK}}'))
-        self.assertFalse(prompt_assembly.needs_placeholder_warning(
-            'Review this change.', False, '{{TASK}}'))
 
     def test_preview_expands_each_token_with_exact_runtime_values(self):
         cases = (
@@ -1194,17 +1050,6 @@ class PromptAssemblyTests(unittest.TestCase):
             })
         self.assertEqual(preview, '{{TARGET_ITEMS}} {{REFERENCE_ITEMS}} {{USER_INPUT}}')
 
-    def test_target_fallback_placement_and_explicit_token_are_symmetric(self):
-        top = prompt_assembly.sample_assembly('remove: ', {
-            'targets': 'Yes', 'target_placement': 'top'})[1]
-        bottom = prompt_assembly.sample_assembly('remove: ', {
-            'targets': 'Yes', 'target_placement': 'bottom'})[1]
-        inline = prompt_assembly.sample_assembly('remove: {{TARGET_ITEMS}}', {
-            'targets': 'Yes', 'target_placement': 'top'})[1]
-        self.assertEqual(top, '{{TARGET_ITEMS}}\n\nremove: ')
-        self.assertEqual(bottom, 'remove: \n\n{{TARGET_ITEMS}}')
-        self.assertEqual(inline, 'remove: {{TARGET_ITEMS}}')
-
     def test_preview_never_includes_explanatory_guide_text(self):
         _metadata, preview = prompt_assembly.sample_assembly('Review.', {
             'targets': 'Yes', 'references': 'Yes', 'requires_user_input': 'Yes',
@@ -1212,9 +1057,7 @@ class PromptAssemblyTests(unittest.TestCase):
         for phrase in ('fallback applies', 'Place ', 'automatically', 'read-only reference context',
                        'internal replacement marker', 'Top (Prepend)', 'Bottom (Append)'):
             self.assertNotIn(phrase, preview)
-        self.assertEqual(preview, '\n\n'.join((
-            '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}', '{{USER_INPUT}}', 'Review.',
-            '{{GIT_STATUS}}', '{{GIT_DIFF}}')))
+        self.assertEqual(preview, 'Review.')
 
     def test_add_and_edit_prompt_previews_share_runtime_assembly(self):
         root = Path(__file__).resolve().parents[1]
@@ -1504,54 +1347,6 @@ class FallbackSelectorStateTests(unittest.TestCase):
         self.assertEqual(picker.git_status_setting(True, False), 'Yes')
         self.assertEqual(picker.git_status_setting(True, True), 'Both')
 
-    def test_each_selector_locks_and_unlocks_as_its_token_changes(self):
-        for token in ('{{USER_INPUT}}', '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}',
-                      '{{GIT_DIFF}}'):
-            with self.subTest(token=token):
-                selector = Mock()
-                status = Mock()
-                self.assertTrue(picker.update_fallback_selector(
-                    'Before ' + token + ' after', token, True, selector, status))
-                selector.set_sensitive.assert_called_with(False)
-                status.set_text.assert_called_with('Explicitly placed in body')
-
-                self.assertFalse(picker.update_fallback_selector(
-                    'Before after', token, True, selector, status))
-                selector.set_sensitive.assert_called_with(True)
-                status.set_text.assert_called_with('Fallback applies when token is omitted')
-
-    def test_reference_selector_recognizes_the_canonical_token(self):
-        selector = Mock()
-        status = Mock()
-        self.assertTrue(picker.update_fallback_selector(
-            'Use {{REFERENCE_ITEMS}} here.',
-            prompt_assembly.REFERENCE_ITEMS_PLACEHOLDER,
-            True, selector, status))
-        selector.set_sensitive.assert_called_with(False)
-        ui_source = Path(__file__).resolve().parents[1].joinpath('picker_ui.py').read_text()
-        self.assertIn('User Input Fallback:', ui_source)
-        self.assertIn('Reference Fallback:', ui_source)
-        self.assertNotIn('Source Fallback:', ui_source)
-
-    def test_target_selector_recognizes_the_canonical_token(self):
-        selector = Mock()
-        status = Mock()
-        self.assertTrue(picker.update_fallback_selector(
-            'Use {{TARGET_ITEMS}} here.',
-            prompt_assembly.TARGET_ITEMS_PLACEHOLDER,
-            True, selector, status))
-        selector.set_sensitive.assert_called_with(False)
-        ui_source = Path(__file__).resolve().parents[1].joinpath('picker_ui.py').read_text()
-        self.assertIn('TARGET_ITEMS_PLACEHOLDER', ui_source)
-
-    def test_inactive_selector_stays_disabled(self):
-        selector = Mock()
-        status = Mock()
-        self.assertFalse(picker.update_fallback_selector(
-            '{{USER_INPUT}}', '{{USER_INPUT}}', False, selector, status))
-        selector.set_sensitive.assert_called_once_with(False)
-        status.set_text.assert_called_once_with('Inactive')
-
     def test_cli_assembly_used_by_shell_returns_the_shared_result(self):
         fields = ('Review {{TASK}}.', 'the file `a.py`',
                   'No', 'Yes', 'Task notes:', '{{TASK}}', 'Check the fix.')
@@ -1563,23 +1358,6 @@ class FallbackSelectorStateTests(unittest.TestCase):
                          prompt_assembly.assemble_prompt(
                              fields[0], fields[1], fields[2] == 'Yes',
                              fields[3] == 'Yes', fields[4], fields[5], fields[6]))
-
-    def test_cli_assembly_accepts_placement_and_omitted_placement_defaults_to_top(self):
-        helper = Path(__file__).resolve().parents[1] / 'prompt_assembly.py'
-        fields = ('Review this project.', '', 'No', 'Yes', 'Task notes:',
-                  '{{TASK}}', 'Check it.', 'top')
-        process = subprocess.run(
-            ['python3', str(helper), '--assemble'],
-            input='\0'.join(fields).encode() + b'\0', capture_output=True, check=True)
-        self.assertEqual(base64.b64decode(process.stdout).decode(),
-                         '## User Input — Task notes\nCheck it.\n\nReview this project.')
-        old = subprocess.run(
-            ['python3', str(helper), '--assemble'],
-            input='\0'.join(fields[:7]).encode() + b'\0',
-            capture_output=True, check=True)
-        self.assertEqual(base64.b64decode(old.stdout).decode(),
-                         '## User Input — Task notes\nCheck it.\n\nReview this project.')
-
 
 class CategoryActionUITests(unittest.TestCase):
     @staticmethod
@@ -1825,8 +1603,8 @@ class PromptNameAndOrderUITests(unittest.TestCase):
         self.assertEqual(records[0]['input_placeholder'], '{{TASK}}')
         self.assertEqual(records[0]['default_requires_user_input'], 'No')
         self.assertEqual(records[0]['default_input_placeholder'], '{{USER_INPUT}}')
-        self.assertEqual(records[0]['input_placement'], 'bottom')
-        self.assertEqual(records[0]['default_input_placement'], 'bottom')
+        self.assertNotIn('input_placement', records[0])
+        self.assertNotIn('default_input_placement', records[0])
 
     def test_v3_packed_prompt_edit_records_include_fallback_placement(self):
         fields = [
@@ -1841,10 +1619,10 @@ class PromptNameAndOrderUITests(unittest.TestCase):
         records = picker.decode_prompt_edit_records('v3:' + payload)
 
         self.assertEqual(len(records), 1)
-        self.assertEqual(records[0]['input_placement'], 'top')
-        self.assertEqual(records[0]['default_input_placement'], 'bottom')
+        self.assertNotIn('input_placement', records[0])
+        self.assertNotIn('default_input_placement', records[0])
 
-    def test_v4_packed_prompt_edit_records_include_independent_reference_placements(self):
+    def test_v4_packed_prompt_edit_records_ignore_legacy_placement_values(self):
         fields = [
             '4', 'custom', 'stable-id', 'Review', 'Prompt Name',
             'Yes', 'Both', 'Yes', 'FILEPATH.md', 'Use both references', 'No',
@@ -1852,17 +1630,17 @@ class PromptNameAndOrderUITests(unittest.TestCase):
             'Use both references', '2',
             'Yes', 'Describe the task:', '{{TASK}}', 'No',
             'Enter your input:', '{{USER_INPUT}}', 'top', 'bottom',
-            'top', 'bottom', 'bottom', 'top',
+            'obsolete', 'bottom', 'bottom', 'top',
         ]
         payload = base64.b64encode(('\0'.join(fields) + '\0').encode()).decode()
 
         records = picker.decode_prompt_edit_records('v4:' + payload)
 
         self.assertEqual(len(records), 1)
-        self.assertEqual(records[0]['target_placement'], 'top')
-        self.assertEqual(records[0]['default_target_placement'], 'bottom')
-        self.assertEqual(records[0]['source_placement'], 'bottom')
-        self.assertEqual(records[0]['default_source_placement'], 'top')
+        self.assertNotIn('target_placement', records[0])
+        self.assertNotIn('default_target_placement', records[0])
+        self.assertNotIn('source_placement', records[0])
+        self.assertNotIn('default_source_placement', records[0])
 
     def test_order_controls_are_attached_between_category_and_targets_and_shown(self):
         grid = Mock()
@@ -1909,9 +1687,8 @@ class PromptNameAndOrderUITests(unittest.TestCase):
         context = picker.prompt_body_context(arguments)
         self.assertEqual(context['input_prompt_label'], 'Issue Summary?')
         self.assertEqual(context['input_placeholder'], '{{ISSUE_TEXT}}')
-        self.assertEqual(context['input_placement'], 'top')
-        self.assertEqual(picker.prompt_body_context(arguments + ['top'])['input_placement'],
-                         'top')
+        self.assertNotIn('input_placement', context)
+        self.assertEqual(picker.prompt_body_context(arguments + ['top']), context)
 
         guidance, preview = prompt_assembly.sample_assembly(
             'Review {{ISSUE_TEXT}}.', context)
@@ -1921,9 +1698,7 @@ class PromptNameAndOrderUITests(unittest.TestCase):
 
         extended = arguments + ['top', 'bottom', 'top']
         extended_context = picker.prompt_body_context(extended)
-        self.assertEqual(extended_context['target_placement'], 'bottom')
-        self.assertEqual(extended_context['source_placement'], 'top')
-        self.assertEqual(extended_context['input_placement'], 'top')
+        self.assertEqual(extended_context, context)
 
     def test_runtime_input_request_requires_its_multiline_marker(self):
         self.assertTrue(picker.is_runtime_input_request(
@@ -2446,9 +2221,9 @@ class PromptDeleteFlowTests(unittest.TestCase):
                         record['references'], record['reference_source'], self.encoded(record['body']),
                         'Save', 'First', '1', record['requires_user_input'],
                         self.encoded(record['input_prompt_label']),
-                        self.encoded(record['input_placeholder']), record['input_placement'],
-                        record['target_placement'], record['reference_placement'], record['git_diff'],
-                        record['git_status'], record['git_status_placement'],
+                        self.encoded(record['input_placeholder']), 'bottom',
+                        'bottom', 'bottom', record['git_diff'],
+                        record['git_status'], 'bottom',
                     )
                     state['edited'] = True
                     return '\x1cEDIT\x1c' + '\t'.join(fields)
@@ -2485,7 +2260,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(row[8], 'Yes')
         self.assertEqual(base64.b64decode(row[9]).decode(), 'Branch context:')
         self.assertEqual(base64.b64decode(row[10]).decode(), '{{BRANCH_CONTEXT}}')
-        self.assertEqual(row[11:14], ['top', 'top', 'bottom'])
+        self.assertEqual(row[11:14], ['bottom', 'bottom', 'bottom'])
         self.assertEqual(base64.b64decode(row[7]).decode(), 'Switch branches.')
         self.assertEqual(visible['1. Git'][0], '1. Switch Branch')
         self.assertFalse((database.parent / 'builtin-overrides.tsv').exists())
@@ -2521,8 +2296,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
 
         self.run_picker(config.name, choose)
         self.assertEqual([record['id'] for record in state['records']], ['legacy-targets'])
-        self.assertEqual((state['records'][0]['target_placement'],
-                          state['records'][0]['reference_placement']), ('bottom', 'bottom'))
+        self.assertNotIn('target_placement', state['records'][0])
+        self.assertNotIn('reference_placement', state['records'][0])
 
     def test_git_category_uses_seed_order_and_generates_selected_body(self):
         config = self.make_no_list_config()
@@ -2763,16 +2538,16 @@ class PromptDeleteFlowTests(unittest.TestCase):
         database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
         fields = next(row for row in database.read_text().splitlines() if not row.startswith('#CATEGORY\t')).split('\t')
         self.assertEqual(len(fields), 27)
-        self.assertEqual(fields[17:20], ['markdown', 'top', 'git_changed'])
+        self.assertEqual(fields[17:20], ['markdown', 'bottom', 'git_changed'])
         self.assertEqual(fields[8], 'Yes')
         self.assertEqual(fields[9], '-')
         self.assertEqual(base64.b64decode(fields[10]).decode(), '{{USER_INPUT}}')
-        self.assertEqual(fields[11], 'top')
-        self.assertEqual(fields[12:14], ['top', 'top'])
+        self.assertEqual(fields[11], 'bottom')
+        self.assertEqual(fields[12:14], ['bottom', 'bottom'])
         self.assertEqual(fields[14], 'Yes')
-        self.assertEqual(fields[15:17], ['Yes', 'top'])
+        self.assertEqual(fields[15:17], ['Yes', 'bottom'])
         self.assertEqual(fields[17], 'markdown')
-        self.assertEqual(fields[18], 'top')
+        self.assertEqual(fields[18], 'bottom')
         self.assertEqual(fields[22:27], ['default'] * 5)
         self.assertFalse(any(self.menu_title(item) == 'Requires custom text input at runtime? (Yes / No)'
                              for item in requests))
@@ -2796,11 +2571,11 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(loaded['requires_user_input'], 'Yes')
         self.assertEqual(loaded['input_prompt_label'], '')
         self.assertEqual(loaded['input_placeholder'], '{{USER_INPUT}}')
-        self.assertEqual(loaded['input_placement'], 'top')
+        self.assertNotIn('input_placement', loaded)
         self.assertEqual(loaded['git_diff'], 'Yes')
         self.assertEqual(loaded['git_status'], 'Yes')
-        self.assertEqual(loaded['git_status_placement'], 'top')
-        self.assertEqual(loaded['git_diff_placement'], 'top')
+        self.assertNotIn('git_status_placement', loaded)
+        self.assertNotIn('git_diff_placement', loaded)
         self.assertEqual(loaded['item_source'], 'markdown')
         self.assertEqual(loaded['reference_item_source'], 'git_changed')
         self.assertEqual(loaded['target_label'], '')
@@ -3166,7 +2941,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
 
         self.run_picker(config.name, inspect)
         self.assertEqual(state['record']['git_status'], 'No')
-        self.assertEqual(state['record']['git_status_placement'], 'bottom')
+        self.assertNotIn('git_status_placement', state['record'])
         self.assertEqual(state['record']['target_label'], '')
         self.assertEqual(state['record']['reference_label'], '')
         self.assertEqual(database.read_text(), legacy + '\n')
@@ -3226,11 +3001,14 @@ class PromptDeleteFlowTests(unittest.TestCase):
                         self.assertIn('No current git diff:', titles)
                         self.assertNotIn('Prompt action:', titles)
                         self.assertEqual(process.stdout, '')
-                    else:
+                    elif '{{GIT_DIFF}}' in body:
                         self.assertNotIn('No current git diff:', titles)
                         self.assertIn('+after', process.stdout)
                         self.assertNotIn('{{GIT_DIFF}}', process.stdout)
                         self.assertEqual(process.stdout.count('## Git Diff'), 1)
+                    else:
+                        self.assertNotIn('No current git diff:', titles)
+                        self.assertEqual(process.stdout.strip(), body)
 
     def test_add_prompt_persists_structure_input_body_and_order_after_preview_step(self):
         config = self.make_no_list_config()
@@ -3258,8 +3036,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(fields[7]).decode(), 'Review {{DETAILS}}.')
         self.assertEqual(base64.b64decode(fields[9]).decode(), 'Change details:')
         self.assertEqual(base64.b64decode(fields[10]).decode(), '{{DETAILS}}')
-        self.assertEqual(fields[11], 'top')
-        self.assertEqual(fields[12:14], ['top', 'bottom'])
+        self.assertEqual(fields[11], 'bottom')
+        self.assertEqual(fields[12:14], ['bottom', 'bottom'])
         self.assertFalse((Path(config.name) / 'prompt-picker' / 'prompt-order.tsv').exists())
 
         loaded_state = {'opened': False, 'record': None}
@@ -3280,8 +3058,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
             return None
 
         self.run_picker(config.name, inspect_saved_placements)
-        self.assertEqual((loaded_state['record']['target_placement'],
-                          loaded_state['record']['source_placement']), ('top', 'bottom'))
+        self.assertNotIn('target_placement', loaded_state['record'])
+        self.assertNotIn('source_placement', loaded_state['record'])
 
     def test_add_prompt_order_first_last_and_position_preserve_other_categories(self):
         changes = (
@@ -3483,20 +3261,20 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(row[8], 'Yes')
         self.assertEqual(base64.b64decode(row[9]).decode(), 'Describe the task:')
         self.assertEqual(base64.b64decode(row[10]).decode(), '{{TASK}}')
-        self.assertEqual(row[11], 'top')
-        self.assertEqual(row[12:14], ['top', 'bottom'])
+        self.assertEqual(row[11], 'bottom')
+        self.assertEqual(row[12:14], ['bottom', 'bottom'])
         self.assertEqual(row[14], 'Yes')
-        self.assertEqual(row[15:17], ['Yes', 'top'])
-        self.assertEqual(row[17:20], ['git_changed', 'top', 'markdown'])
-        self.assertEqual(row[18], 'top')
+        self.assertEqual(row[15:17], ['Yes', 'bottom'])
+        self.assertEqual(row[17:20], ['git_changed', 'bottom', 'markdown'])
+        self.assertEqual(row[18], 'bottom')
         submenu = [item for item in requests
                    if self.menu_title(item) == 'Runtime Input:'][-1]
         records = picker.decode_prompt_edit_records(
             submenu['arguments'][submenu['arguments'].index('-prompt-edit-records') + 1])
         self.assertEqual(records[0]['git_status'], 'Yes')
-        self.assertEqual(records[0]['git_status_placement'], 'top')
+        self.assertNotIn('git_status_placement', records[0])
         self.assertEqual(records[0]['reference_item_source'], 'markdown')
-        self.assertEqual(records[0]['git_diff_placement'], 'top')
+        self.assertNotIn('git_diff_placement', records[0])
 
     def test_custom_catalog_load_and_edit_preserve_git_branches_item_source(self):
         config = self.make_no_list_config()
@@ -3521,7 +3299,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             submenu['arguments'][submenu['arguments'].index('-prompt-edit-records') + 1])
         self.assertEqual(records[0]['item_source'], 'git_branches')
         self.assertEqual(records[0]['reference_item_source'], 'git_branches')
-        self.assertEqual(records[0]['git_diff_placement'], 'bottom')
+        self.assertNotIn('git_diff_placement', records[0])
 
     def test_custom_edit_can_disable_a_previously_enabled_git_diff_setting(self):
         config = self.make_no_list_config()
@@ -4329,6 +4107,17 @@ class PromptOutputTests(unittest.TestCase):
             shutil.copyfile(self.script, script_copy)
             shutil.copyfile(self.script.with_name('default-prompts.tsv'),
                             root / 'default-prompts.tsv')
+            seed = root / 'default-prompts.tsv'
+            rows = []
+            for line in seed.read_text().splitlines():
+                fields = line.split('\t')
+                if not line.startswith('#') and len(fields) >= 8 and fields[3] == 'Yes':
+                    body = base64.b64decode(fields[7]).decode()
+                    if '{{TARGET_ITEMS}}' not in body:
+                        fields[7] = base64.b64encode(
+                            (body + '\n{{TARGET_ITEMS}}').encode()).decode()
+                rows.append('\t'.join(fields))
+            seed.write_text('\n'.join(rows) + '\n')
             shutil.copyfile(self.script.with_name('picker_ui.py'), root / 'picker_ui.py')
             shutil.copyfile(self.scanner_script, root / 'project_candidate_scanner.py')
             shutil.copyfile(self.script.with_name('prompt_assembly.py'), root / 'prompt_assembly.py')
@@ -4386,7 +4175,7 @@ class PromptOutputTests(unittest.TestCase):
                             elif action == 'Create':
                                 answer = '4. STATE.md'
                             elif 'Markdown' in action:
-                                answer = '7. Markdown'
+                                answer = 'Markdown'
                             elif 'Backup File' in action:
                                 answer = '10. File Operations'
                             else:
@@ -4746,7 +4535,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
         _, fallback = prompt_assembly.sample_assembly('Body', {
             'targets': 'Yes', 'requires_user_input': 'Yes', 'per_target_user_input': 'Yes',
             'input_format': 'backticks', 'input_placement': 'bottom'})
-        self.assertTrue(fallback.endswith('- item1 -> `sample_val_1`\n- item2 -> `sample_val_2`'))
+        self.assertEqual(fallback, 'Body')
         for target, value in (('', 'name'), ('target', ''), ('target', '  ')):
             with self.assertRaises(ValueError):
                 prompt_assembly.format_input_pair(target, value)
@@ -4926,7 +4715,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
 
     def test_source_and_manual_are_distinct_at_fallback(self):
         output, _, _, _, _ = self.run_saved_prompt(
-            'Body', 'Manual details', input_mode='source_manual',
+            '{{TASK}} Body', 'Manual details', input_mode='source_manual',
             input_choice='folder', input_placement='top')
         self.assertIn('Selected item:\nfolder\nManual input:\nManual details', output)
         self.assertLess(output.index('Selected item:'), output.index('Body'))
@@ -4993,7 +4782,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
     def test_runtime_text_replaces_all_placeholder_occurrences_after_target_selection(self):
         user_input = 'First line\nSecond line'
         output, requests, clipboard, _database, _record = self.run_saved_prompt(
-            'Start {{TASK}} and {{TASK}} end.', user_input, targets=True)
+            'Start {{TASK}} and {{TASK}} end. {{TARGET_ITEMS}}', user_input, targets=True)
 
         self.assertIn('Start First line\nSecond line and First line\nSecond line end.', output)
         titles = [item['arguments'][item['arguments'].index('-p') + 1]
@@ -5004,27 +4793,12 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
         self.assertNotIn('Editable targets', output)
         self.assertIn(output.rstrip('\n'), clipboard)
 
-    def test_missing_placeholder_appends_input_under_its_label(self):
-        output, _requests, _clipboard, _database, _record = self.run_saved_prompt(
-            'Review this project.', 'Issue summary\nExpected behavior',
-            placeholder='{{ABSENT}}', input_placement=None)
-
-        self.assertIn('Review this project.\n\n## User Input — Describe the task\n'
-                      'Issue summary\nExpected behavior', output)
-
-    def test_missing_placeholder_prepends_input_when_saved_placement_is_top(self):
-        output, _requests, _clipboard, _database, _record = self.run_saved_prompt(
-            'Review this project.', 'Issue summary', placeholder='{{ABSENT}}',
-            input_placement='top')
-
-        self.assertIn('## User Input — Describe the task\nIssue summary\n\nReview this project.', output)
-
     def test_whitespace_only_saved_label_uses_runtime_default(self):
         output, requests, _clipboard, _database, _record = self.run_saved_prompt(
-            'Review this project.', 'Issue summary', placeholder='{{ABSENT}}',
+            'Review this project. {{ABSENT}}', 'Issue summary', placeholder='{{ABSENT}}',
             input_placement=None, input_label='   ')
 
-        self.assertIn('## User Input — Enter your input\nIssue summary', output)
+        self.assertIn('Issue summary', output)
         titles = [request['arguments'][request['arguments'].index('-p') + 1]
                   for request in requests]
         self.assertIn('Enter your input:', titles)
@@ -5050,16 +4824,6 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
         self.assertIn('Runtime notes', output)
         self.assertNotIn('{{TARGET_ITEMS}}', output)
         self.assertNotIn('{{REFERENCE_ITEMS}}', output)
-
-    def test_runtime_keeps_target_and_source_reference_fallbacks_independent(self):
-        output, _requests, _clipboard, _database, _record = self.run_saved_prompt(
-            'Prompt body.', 'Runtime notes', targets=True, references=True,
-            target_placement='top', source_placement='bottom')
-
-        self.assertLess(output.index('the directory `bin`'), output.index('Prompt body.'))
-        self.assertLess(output.index('Prompt body.'), output.index('## User Input — Describe the task'))
-        self.assertLess(output.index('## User Input — Describe the task'),
-                        output.index('Reference only — read-only; do not modify'))
 
     def test_cancelled_runtime_input_skips_confirmation_and_clipboard(self):
         output, requests, clipboard, database_contents, record = self.run_saved_prompt(
@@ -5102,7 +4866,7 @@ class SavedPromptGitDiffTests(unittest.TestCase):
                          commit=True, git_diff_enabled='Yes',
                          git_status_enabled='No', git_status_placement='bottom',
                          git_diff_placement='bottom',
-                         body='Review the project changes.'):
+                         body='Review the project changes. {{GIT_DIFF}}'):
         with tempfile.TemporaryDirectory(prefix='picker-runtime-git-diff-') as directory:
             parent = Path(directory)
             root = parent / 'project'
@@ -5212,16 +4976,6 @@ class SavedPromptGitDiffTests(unittest.TestCase):
         self.assertIsNotNone(clipboard)
         self.assertIn('staged update', clipboard)
         self.assertFalse(any('-confirm-message' in request['arguments'] for request in requests))
-
-    def test_saved_git_diff_placement_controls_top_and_bottom_assembly(self):
-        top, _requests, _clipboard, _record = self.run_saved_prompt(
-            changes=True, git_diff_placement='top')
-        bottom, _requests, _clipboard, _record = self.run_saved_prompt(
-            changes=True, git_diff_placement='bottom')
-        self.assertLess(top.stdout.index('## Git Diff'),
-                        top.stdout.index('Review the project changes.'))
-        self.assertLess(bottom.stdout.index('Review the project changes.'),
-                        bottom.stdout.index('## Git Diff'))
 
     def test_status_only_prompt_captures_staged_unstaged_and_untracked_state(self):
         process, requests, clipboard, _record = self.run_saved_prompt(
