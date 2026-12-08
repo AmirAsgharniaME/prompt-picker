@@ -35,6 +35,8 @@ The saved Prompt Body is text assembled with context enabled in the prompt's con
 | `{{TARGET_ITEMS}}` | Selected Targets: project items the user wants to act on, including inspection as well as modification. |
 | `{{REFERENCE_ITEMS}}` | Selected References: project items supplied as read-only context for acting on Targets. |
 | `{{USER_INPUT}}` | User Input: a runtime value entered manually, selected from project candidates, or supplied through both methods. |
+| `{{PER_TARGET_INPUT_MAPPING}}` | Target-to-Input mappings. |
+| `{{PER_TARGET_REFERENCE_MAPPING}}` | Target-to-Reference mappings. |
 | `{{GIT_DIFF}}` | Git diff context for the active project root. |
 | `{{GIT_STATUS}}` | Git status context for the active project root. |
 
@@ -44,15 +46,23 @@ Targets and References can be files, directories, Markdown files or sections, or
 
 ### Placement and formatting
 
-Place a relevant marker where its content should appear if its location matters. Every occurrence of a recognized marker is replaced when its context is supplied. Enabled context without a marker uses its saved Top or Bottom fallback, so do not assume all context is appended. New prompts default Target, Reference, and User Input fallbacks to Top, and Git Diff and Git Status to Bottom; saved prompts may have different settings. A disabled feature adds no fallback context, and a marker without an available value is not a promise that content will appear.
+Place each marker where its content should appear. Every occurrence of a supplied value's marker is replaced. Context without its own marker is omitted; there is no fallback placement or automatic appending. The ordinary Target, Reference, and User Input markers and the two mapping markers are independent channels: including one does not place any of the others.
 
-When both Git contexts are supplied and the body has only one of their markers, both blocks appear at that marker, Status before Diff. If both markers appear, each has its own location; if neither appears, their separate fallbacks apply. The current diff may be replaced by the last commit's diff if there is no current diff and the user accepts that fallback; do not describe it unconditionally as uncommitted changes.
+Enabling an option collects its context, but does not insert a marker into the body. A disabled option supplies no context. At execution, an ordinary Target, Reference, User Input, Git Diff, or Git Status marker with no applicable value remains literal in the body; do not assume it disappears. An empty or disabled per-target mapping instead replaces its mapping marker with empty text. The editor preview can retain an unresolved mapping marker even when execution would remove it; when mapping is enabled, the preview normally shows example mappings.
+
+Git Diff and Git Status each require their own marker. The current diff may be replaced by the last commit's diff if there is no current diff and the user accepts that choice; do not describe it unconditionally as uncommitted changes.
 
 The editor can independently format each context as Default, Raw, Backticks, Double quotes, Single quotes, or Fenced code block. Write instructions that remain understandable with the configured format, without assuming a particular wrapper or adding redundant punctuation around generated descriptions. Formatting applies to injected context, not the authored body.
 
 ### Per-target mappings
 
-When configured, Per-Target Input supplies mappings at the User Input marker or fallback, and Per-Target Reference supplies mappings at the Reference marker or fallback. A Target may have multiple assigned items, and an item may be shared across Targets. In Source + Manual mode, selected and manual input portions are labeled separately. Refer to each Target and its corresponding input or read-only References by meaning; do not depend on a literal arrow or a particular operator, because the operator is configurable. These mappings are optional settings, not assumptions to make for every prompt.
+Per-Target Input requires Target and User Input; Per-Target Reference requires Target and Reference. Selecting either per-target option enables Target, and disabling Target clears both selections. When the relevant per-target option is disabled, its mapping is empty; the ordinary context still follows its own enabled option and marker. When enabled, mappings appear only at their own markers, while ordinary markers still supply their separate values. A Target may have multiple assigned items, and an item may be shared across Targets. In Source + Manual mode, selected and manual input portions are labeled separately. The operator is configurable display text. For example:
+
+- Mapping only: `Rename each item: {{PER_TARGET_INPUT_MAPPING}}`
+- Standalone context and mapping: `Targets: {{TARGET_ITEMS}}; assignments: {{PER_TARGET_INPUT_MAPPING}}`
+- Both mappings: `Inputs: {{PER_TARGET_INPUT_MAPPING}}; references: {{PER_TARGET_REFERENCE_MAPPING}}`
+
+To update a legacy template that used `{{USER_INPUT}}` or `{{REFERENCE_ITEMS}}` for mappings, replace that marker with the corresponding mapping marker. Keep or add the ordinary marker separately when ordinary context is also wanted. Existing saved bodies are not rewritten.
 
 ## Verify project-specific claims
 

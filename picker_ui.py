@@ -21,10 +21,18 @@ PROMPT_TOKEN_SPECS = (
     ('Target', prompt_assembly.TARGET_ITEMS_PLACEHOLDER, 'Insert {{TARGET_ITEMS}} at cursor'),
     ('Ref', prompt_assembly.REFERENCE_ITEMS_PLACEHOLDER, 'Insert {{REFERENCE_ITEMS}} at cursor'),
     ('Input', DEFAULT_INPUT_PLACEHOLDER, 'Insert {{USER_INPUT}} at cursor'),
+    ('Input Map', prompt_assembly.INPUT_MAPPING_PLACEHOLDER, 'Insert Per-Target Input Mapping: {{PER_TARGET_INPUT_MAPPING}} at cursor'),
+    ('Ref Map', prompt_assembly.REFERENCE_MAPPING_PLACEHOLDER, 'Insert Per-Target Reference Mapping: {{PER_TARGET_REFERENCE_MAPPING}} at cursor'),
     ('Δ', prompt_assembly.GIT_DIFF_PLACEHOLDER, 'Insert {{GIT_DIFF}} at cursor'),
     ('Status', prompt_assembly.GIT_STATUS_PLACEHOLDER, 'Insert {{GIT_STATUS}} at cursor'),
 )
 CONTENT_FORMAT_OPTIONS = prompt_assembly.CONTENT_FORMAT_OPTIONS
+
+
+def update_mapping_token_button(button, active):
+    button.set_sensitive(bool(active))
+    style = button.get_style_context()
+    (style.add_class if active else style.remove_class)('suggested-action')
 
 
 def startup_trace(stage):
@@ -2476,6 +2484,7 @@ def run_window(script):
             preview_column.pack_start(preview_scroller, True, True, 0)
             body_panes.pack1(body_column, True, False)
             token_toolbar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            token_toolbar.set_hexpand(False)
             token_toolbar.set_margin_start(3)
             token_toolbar.set_margin_end(3)
             token_toolbar.set_spacing(2)
@@ -2486,10 +2495,13 @@ def run_window(script):
                 prompt_assembly.TARGET_ITEMS_PLACEHOLDER: targets_check,
                 prompt_assembly.REFERENCE_ITEMS_PLACEHOLDER: references_check,
                 prompt_assembly.GIT_DIFF_PLACEHOLDER: git_diff_check,
+                prompt_assembly.INPUT_MAPPING_PLACEHOLDER: per_target_input,
+                prompt_assembly.REFERENCE_MAPPING_PLACEHOLDER: per_target_reference,
             }
             token_buttons = {}
             for short_label, token, accessible_label in PROMPT_TOKEN_SPECS:
                 button = Gtk.Button(label=short_label)
+                button.set_hexpand(False)
                 button.set_relief(Gtk.ReliefStyle.NONE)
                 button.set_size_request(0, 24)
                 button.set_halign(Gtk.Align.CENTER)
@@ -2506,6 +2518,9 @@ def run_window(script):
                 enabled = (feature_check.get_active() if feature_check is not None else
                            git_status_check.get_active())
                 button.set_sensitive(bool(enabled))
+                if token in (prompt_assembly.INPUT_MAPPING_PLACEHOLDER,
+                             prompt_assembly.REFERENCE_MAPPING_PLACEHOLDER):
+                    update_mapping_token_button(button, enabled)
                 button.connect(
                     'clicked',
                     lambda _button, marker=token: insert_prompt_token(
@@ -2516,11 +2531,15 @@ def run_window(script):
                 for token, feature_check in token_feature_checks.items():
                     enabled = feature_check.get_active()
                     token_buttons[token].set_sensitive(bool(enabled))
+                    if token in (prompt_assembly.INPUT_MAPPING_PLACEHOLDER,
+                                 prompt_assembly.REFERENCE_MAPPING_PLACEHOLDER):
+                        update_mapping_token_button(token_buttons[token], enabled)
                 token_buttons[prompt_assembly.GIT_STATUS_PLACEHOLDER].set_sensitive(
                     git_status_check.get_active())
 
             for feature_check in (input_required, targets_check, references_check,
-                                  git_diff_check, git_status_check):
+                                  git_diff_check, git_status_check, per_target_input,
+                                  per_target_reference):
                 feature_check.connect('toggled', refresh_token_button_sensitivity)
             preview_side = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
             preview_side.pack_start(token_toolbar, False, False, 0)

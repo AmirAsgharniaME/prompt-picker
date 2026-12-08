@@ -712,6 +712,65 @@ class PickerGuiTests(unittest.TestCase):
             self.assertTrue(toggle.getState().contains(pyatspi.STATE_CHECKED))
         self.keys('Escape')
 
+    def test_mapping_toolbar_follows_toggles_and_inserts_at_cursor(self):
+        try:
+            import pyatspi
+        except ImportError:
+            self.skipTest('AT-SPI Python bindings are unavailable')
+
+        store = self.root / 'config' / 'prompt-picker'
+        store.mkdir(parents=True, exist_ok=True)
+        (store / 'custom-prompts.tsv').write_text(self.custom_prompt_record(
+            'gui-mapping-seed', 'GUI Mapping Category', 'Existing Prompt', 'body') + '\n')
+        self.restart_picker()
+        self.type_text('GUI Mapping Category')
+        self.click_prompt_action('Add Prompt')
+        self.wait_dialog('Add Prompt: GUI Mapping Category')
+
+        def descendants(widget):
+            yield widget
+            for child in widget:
+                yield from descendants(child)
+
+        desktop = pyatspi.Registry.getDesktop(0)
+        app = next((item for item in desktop if item.get_process_id() == self.app.pid), None)
+        if app is None:
+            self.skipTest('GTK accessibility tree is unavailable')
+        dialog = next(item for item in descendants(app)
+                      if item.name == 'Add Prompt: GUI Mapping Category')
+        widgets = list(descendants(dialog))
+        def named(role, name):
+            return next(item for item in widgets if item.getRoleName() == role and item.name == name)
+
+        input_toggle = named('check box', 'User Input')
+        reference_toggle = named('check box', 'Reference')
+        per_input = named('check box', 'Per-Target Input')
+        per_reference = named('check box', 'Per-Target Reference')
+        input_button = next(item for item in widgets if (item.name or '').startswith('Per-Target Input Mapping —'))
+        reference_button = next(item for item in widgets if (item.name or '').startswith('Per-Target Reference Mapping —'))
+        self.assertFalse(input_button.getState().contains(pyatspi.STATE_SENSITIVE))
+        self.assertFalse(reference_button.getState().contains(pyatspi.STATE_SENSITIVE))
+        input_toggle.queryAction().doAction(0)
+        reference_toggle.queryAction().doAction(0)
+        per_input.queryAction().doAction(0)
+        self.assertTrue(input_button.getState().contains(pyatspi.STATE_SENSITIVE))
+        self.assertFalse(reference_button.getState().contains(pyatspi.STATE_SENSITIVE))
+        per_reference.queryAction().doAction(0)
+        self.assertTrue(reference_button.getState().contains(pyatspi.STATE_SENSITIVE))
+        body = next(item for item in widgets if item.getRoleName() == 'text' and
+                    item.getState().contains(pyatspi.STATE_MULTI_LINE) and
+                    item.getState().contains(pyatspi.STATE_EDITABLE))
+        body.queryEditableText().setTextContents('before after')
+        body.queryText().setCaretOffset(7)
+        input_button.queryAction().doAction(0)
+        reference_button.queryAction().doAction(0)
+        self.assertEqual(body.queryText().getText(0, -1),
+                         'before {{PER_TARGET_INPUT_MAPPING}}{{PER_TARGET_REFERENCE_MAPPING}}after')
+        per_input.queryAction().doAction(0)
+        self.assertFalse(input_button.getState().contains(pyatspi.STATE_SENSITIVE))
+        self.assertTrue(reference_button.getState().contains(pyatspi.STATE_SENSITIVE))
+        self.keys('Escape')
+
     def test_category_add_prompt_saves_new_blank_definition_at_selected_category_order(self):
         store = self.root / 'config' / 'prompt-picker'
         store.mkdir(parents=True, exist_ok=True)

@@ -11,6 +11,8 @@ DEFAULT_INPUT_PROMPT_LABEL = 'Enter your input:'
 DEFAULT_INPUT_PLACEHOLDER = '{{USER_INPUT}}'
 TARGET_ITEMS_PLACEHOLDER = '{{TARGET_ITEMS}}'
 REFERENCE_ITEMS_PLACEHOLDER = '{{REFERENCE_ITEMS}}'
+INPUT_MAPPING_PLACEHOLDER = '{{PER_TARGET_INPUT_MAPPING}}'
+REFERENCE_MAPPING_PLACEHOLDER = '{{PER_TARGET_REFERENCE_MAPPING}}'
 GIT_DIFF_PLACEHOLDER = '{{GIT_DIFF}}'
 GIT_STATUS_PLACEHOLDER = '{{GIT_STATUS}}'
 GIT_DIFF_MAX_BYTES = 256 * 1024
@@ -412,12 +414,20 @@ def assemble_prompt(body, context_block='', has_sections=False,
                     git_diff='', git_status='', target_format='default',
                     reference_format='default', input_format='default',
                     git_diff_format='default', git_status_format='default',
+                    input_mapping='', reference_mapping='',
                     **legacy_options):
     """Replace explicit context markers in the prompt body."""
     reference_block = (reference_items if reference_items is not None
                        else source_references)
     reference_sections = (source_has_sections if reference_has_sections is None
                           else reference_has_sections)
+    if target_has_sections:
+        if input_mapping:
+            input_mapping += '\n\n' + TARGET_SECTION_RANGE_NOTE
+        if reference_mapping:
+            reference_mapping += '\n\n' + TARGET_SECTION_RANGE_NOTE
+    if reference_sections and reference_mapping:
+        reference_mapping += '\n\n' + REFERENCE_SECTION_RANGE_NOTE
     if target_references is not None or reference_block is not None:
         target = target_references or ''
         reference = reference_block or ''
@@ -433,12 +443,14 @@ def assemble_prompt(body, context_block='', has_sections=False,
         input_token = placeholder or DEFAULT_INPUT_PLACEHOLDER
         explicit_target = bool(target and TARGET_ITEMS_PLACEHOLDER in body)
         explicit_reference = bool(reference and REFERENCE_ITEMS_PLACEHOLDER in body)
-        input_tokens = tuple(dict.fromkeys((input_token, DEFAULT_INPUT_PLACEHOLDER)))
+        input_tokens = tuple(token for token in dict.fromkeys((input_token, DEFAULT_INPUT_PLACEHOLDER))
+                             if token not in (INPUT_MAPPING_PLACEHOLDER, REFERENCE_MAPPING_PLACEHOLDER))
         placed_input_tokens = [token for token in input_tokens if token in body and
                                not (token == TARGET_ITEMS_PLACEHOLDER and explicit_target) and
                                not (token == REFERENCE_ITEMS_PLACEHOLDER and explicit_reference)]
         explicit_input = bool(requires_user_input and placed_input_tokens)
-        replacements = {}
+        replacements = {INPUT_MAPPING_PLACEHOLDER: input_mapping or '',
+                        REFERENCE_MAPPING_PLACEHOLDER: reference_mapping or ''}
         if explicit_target:
             replacements[TARGET_ITEMS_PLACEHOLDER] = target
         if explicit_reference:
@@ -457,7 +469,9 @@ def assemble_prompt(body, context_block='', has_sections=False,
 
         return result
 
-    result = body
+    result = _replace_context_tokens(body, {
+        INPUT_MAPPING_PLACEHOLDER: input_mapping or '',
+        REFERENCE_MAPPING_PLACEHOLDER: reference_mapping or ''})
     if requires_user_input:
         token = placeholder or DEFAULT_INPUT_PLACEHOLDER
         label = sanitize_input_label(input_label)
@@ -496,8 +510,9 @@ def sample_assembly(body, context):
 
     target_preview = _wrap_content(TARGET_ITEMS_PLACEHOLDER, formats['target_format'])
     reference_preview = _wrap_content(REFERENCE_ITEMS_PLACEHOLDER, formats['reference_format'])
+    reference_mapping_preview = ''
     if targets and references and context.get('reference_per_target') in ('Yes', 'Multi'):
-        reference_preview = '\n'.join(format_input_pair(
+        reference_mapping_preview = '\n'.join(format_input_pair(
             _wrap_content(f'item{index}', formats['target_format']),
             f'reference{index}',
             formats['reference_format'], '',
@@ -507,6 +522,7 @@ def sample_assembly(body, context):
         input_preview = _wrap_content('Selected item:\n' + DEFAULT_INPUT_PLACEHOLDER +
                                       '\nManual input:\n' + DEFAULT_INPUT_PLACEHOLDER,
                                       formats['input_format'])
+    input_mapping_preview = ''
     if targets and requires_input and context.get('per_target_user_input') in ('Yes', 'Multi'):
         pairs = []
         for index in (1, 2):
@@ -518,7 +534,11 @@ def sample_assembly(body, context):
                 _wrap_content(f'item{index}', formats['target_format']),
                 example_input, formats['input_format'], context.get('input_prompt_label', ''),
                 context.get('mapping_operator', 'arrow')))
-        input_preview = '\n'.join(pairs)
+        input_mapping_preview = '\n'.join(pairs)
+    if 'input_mapping' in context and input_mapping_preview:
+        input_mapping_preview = context['input_mapping'] or ''
+    if 'reference_mapping' in context and reference_mapping_preview:
+        reference_mapping_preview = context['reference_mapping'] or ''
     diff_preview = _wrap_content(GIT_DIFF_PLACEHOLDER, formats['git_diff_format'])
     status_preview = _wrap_content(GIT_STATUS_PLACEHOLDER, formats['git_status_format'])
 
@@ -533,9 +553,7 @@ def sample_assembly(body, context):
     target_value = context.get('target_references', '') if targets else ''
     reference_value = context.get('reference_items', '') if references else ''
     input_value = context.get('user_input', '') if requires_input else ''
-    input_value_format = ('default' if targets and
-                          context.get('per_target_user_input') in ('Yes', 'Multi')
-                          else formats['input_format'])
+    input_value_format = formats['input_format']
     diff_value = context.get('git_diff_value', '') if git_diff_enabled else ''
     status_value = (context.get('git_status_value', '')
                     if git_status_enabled or git_status_companion else '')
@@ -546,13 +564,20 @@ def sample_assembly(body, context):
     reference_marker = '\x00PROMPT_PREVIEW_REFERENCE\x00'
     input_marker = '\x00PROMPT_PREVIEW_INPUT\x00'
     preview_body = body
+    input_mapping_marker = '\x00PROMPT_PREVIEW_INPUT_MAPPING\x00'
+    reference_mapping_marker = '\x00PROMPT_PREVIEW_REFERENCE_MAPPING\x00'
+    if not input_mapping_preview:
+        preview_body = preview_body.replace(INPUT_MAPPING_PLACEHOLDER, input_mapping_marker)
+    if not reference_mapping_preview:
+        preview_body = preview_body.replace(REFERENCE_MAPPING_PLACEHOLDER, reference_mapping_marker)
     target_enabled = targets
     reference_enabled = references
     if target_enabled and not target_value:
         preview_body = preview_body.replace(TARGET_ITEMS_PLACEHOLDER, target_marker)
     if reference_enabled and not reference_value:
         preview_body = preview_body.replace(REFERENCE_ITEMS_PLACEHOLDER, reference_marker)
-    input_tokens = tuple(dict.fromkeys((placeholder, DEFAULT_INPUT_PLACEHOLDER)))
+    input_tokens = tuple(token for token in dict.fromkeys((placeholder, DEFAULT_INPUT_PLACEHOLDER))
+                         if token not in (INPUT_MAPPING_PLACEHOLDER, REFERENCE_MAPPING_PLACEHOLDER))
     body_has_input = requires_input and any(token and token in body for token in input_tokens)
     for token in input_tokens:
         if requires_input and token:
@@ -570,6 +595,8 @@ def sample_assembly(body, context):
         user_input=input_value,
         target_references=target_value,
         reference_items=reference_value,
+        input_mapping=input_mapping_preview,
+        reference_mapping=reference_mapping_preview,
         target_has_sections=context.get('target_has_sections', False),
         reference_has_sections=context.get('reference_has_sections', False),
         git_diff=diff_value, git_status=status_value,
@@ -589,6 +616,8 @@ def sample_assembly(body, context):
 
     if input_value:
         assembled = assembled.replace(input_marker, _wrap_content(input_value, input_value_format))
+    assembled = assembled.replace(input_mapping_marker, INPUT_MAPPING_PLACEHOLDER)
+    assembled = assembled.replace(reference_mapping_marker, REFERENCE_MAPPING_PLACEHOLDER)
     for marker, value, content_format in (
             (target_marker, target_preview, formats['target_format']),
             (reference_marker, reference_preview, formats['reference_format']),
@@ -648,15 +677,15 @@ def _cli():
         fields = sys.stdin.buffer.read().split(b'\0')
         if fields and fields[-1] == b'':
             fields.pop()
-        if len(fields) not in (7, 8, 12, 13, 14, 15, 16, 21):
+        if len(fields) not in (7, 8, 12, 13, 14, 15, 16, 21, 23):
             return 2
-        if len(fields) in (12, 13, 14, 15, 16, 21):
+        if len(fields) in (12, 13, 14, 15, 16, 21, 23):
             (body, target, reference, target_sections, reference_sections, requires,
              label, token, user_input) = [field.decode('utf-8') for field in fields[:9]]
             git_diff = fields[12].decode('utf-8') if len(fields) >= 13 else ''
             git_status = fields[13].decode('utf-8') if len(fields) >= 14 else ''
             formats = ([field.decode('utf-8') for field in fields[16:21]]
-                       if len(fields) == 21 else ['default'] * 5)
+                       if len(fields) >= 21 else ['default'] * 5)
             if any(value not in CONTENT_FORMATS for value in formats):
                 return 2
             output = assemble_prompt(
@@ -668,7 +697,9 @@ def _cli():
                 git_diff=git_diff, git_status=git_status,
                 target_format=formats[0], reference_format=formats[1],
                 input_format=formats[2], git_diff_format=formats[3],
-                git_status_format=formats[4])
+                git_status_format=formats[4],
+                input_mapping=fields[21].decode('utf-8') if len(fields) == 23 else '',
+                reference_mapping=fields[22].decode('utf-8') if len(fields) == 23 else '')
             sys.stdout.write(base64.b64encode(output.encode('utf-8')).decode('ascii'))
             return 0
         body, block, has_sections, requires, label, token, user_input = [

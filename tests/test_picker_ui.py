@@ -177,7 +177,9 @@ class PromptTokenInsertionTests(unittest.TestCase):
             tuple((label, token) for label, token, _accessible
                   in picker.PROMPT_TOKEN_SPECS),
             (('Target', '{{TARGET_ITEMS}}'), ('Ref', '{{REFERENCE_ITEMS}}'),
-             ('Input', '{{USER_INPUT}}'), ('Δ', '{{GIT_DIFF}}'),
+             ('Input', '{{USER_INPUT}}'),
+             ('Per-Target Input Mapping', '{{PER_TARGET_INPUT_MAPPING}}'),
+             ('Per-Target Reference Mapping', '{{PER_TARGET_REFERENCE_MAPPING}}'), ('Δ', '{{GIT_DIFF}}'),
              ('Status', '{{GIT_STATUS}}')))
         self.assertTrue(all(accessible for _label, _token, accessible
                             in picker.PROMPT_TOKEN_SPECS))
@@ -193,6 +195,31 @@ class PromptTokenInsertionTests(unittest.TestCase):
                 self.assertEqual(body.text, 'before ' + token + 'after')
                 self.assertEqual(body.cursor, len('before ' + token))
                 self.assertEqual(preview.text, 'preview remains separate')
+
+    def test_mapping_buttons_track_each_checkbox_independently(self):
+        class Button:
+            def __init__(self):
+                self.active = False
+                self.classes = set()
+
+            def set_sensitive(self, active):
+                self.active = active
+
+            def get_style_context(self):
+                return self
+
+            def add_class(self, name):
+                self.classes.add(name)
+
+            def remove_class(self, name):
+                self.classes.discard(name)
+
+        buttons = [Button(), Button()]
+        for states in ((False, False), (True, False), (True, True), (False, True)):
+            for button, state in zip(buttons, states):
+                picker.update_mapping_token_button(button, state)
+            self.assertEqual(tuple(button.active for button in buttons), states)
+            self.assertEqual(tuple('suggested-action' in button.classes for button in buttons), states)
 
     def test_add_and_edit_dialog_use_short_captions_and_gate_input_label(self):
         source = path.read_text()
@@ -1987,6 +2014,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                           for category in categories}
         canonical_markers = {
             '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}', '{{USER_INPUT}}',
+            '{{PER_TARGET_INPUT_MAPPING}}', '{{PER_TARGET_REFERENCE_MAPPING}}',
             '{{GIT_DIFF}}', '{{GIT_STATUS}}',
         }
         defaults = {}
@@ -2793,7 +2821,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             request['arguments'].index('-prompt-edit-records') + 1])
             for request in requests if '-prompt-edit-records' in request['arguments']]
         record = next(items[0] for items in records if items)
-        _, preview = prompt_assembly.sample_assembly('{{USER_INPUT}} {{REFERENCE_ITEMS}}', record)
+        _, preview = prompt_assembly.sample_assembly('{{PER_TARGET_INPUT_MAPPING}} {{PER_TARGET_REFERENCE_MAPPING}}', record)
         self.assertIn('item1 maps to sample_val_1', preview)
         self.assertIn('item1 based on reference1', preview)
 
@@ -2802,15 +2830,15 @@ class PromptDeleteFlowTests(unittest.TestCase):
         rename = next(row for row in rows if row[0] == 'git.rename')
         self.assertEqual(rename[29], 'Yes')
         body = base64.b64decode(rename[7]).decode()
-        self.assertEqual(body.count('{{USER_INPUT}}'), 1)
-        self.assertIn('\n{{USER_INPUT}}\n', body)
+        self.assertEqual(body.count('{{PER_TARGET_INPUT_MAPPING}}'), 1)
+        self.assertIn('\n{{PER_TARGET_INPUT_MAPPING}}\n', body)
         pairs = '\n'.join(prompt_assembly.format_input_pair(
             target, value, 'backticks', 'New Name') for target, value in
             (('first.py', 'one.py'), ('second.py', 'two.py')))
         assembled = prompt_assembly.assemble_prompt(
-            body, requires_user_input=True, user_input=pairs)
+            body, requires_user_input=True, input_mapping=pairs)
         self.assertIn('- first.py -> `one.py`\n- second.py -> `two.py`', assembled)
-        self.assertNotIn('{{USER_INPUT}}', assembled)
+        self.assertNotIn('{{PER_TARGET_INPUT_MAPPING}}', assembled)
 
     def test_sync_preserves_per_target_catalog_flag(self):
         with tempfile.TemporaryDirectory(prefix='picker-pair-sync-') as directory:
@@ -4456,7 +4484,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                                 (['src.py', 'notes.md'], ['new.py', 'new.md'])):
             with self.subTest(targets=targets):
                 output, requests, clipboard, _, _ = self.run_saved_prompt(
-                    '{{TASK}}', values, targets=True, per_target=True,
+                    '{{PER_TARGET_INPUT_MAPPING}}', values, targets=True, per_target=True,
                     selected_targets=targets, input_format='backticks')
                 for target, value in zip(targets, values):
                     self.assertIn(f'`{target}` -> `{value}`', output)
@@ -4479,7 +4507,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
         for mode, values in (('source', None), ('source_manual', ['first', 'second'])):
             with self.subTest(mode=mode):
                 output, requests, clipboard, _, _ = self.run_saved_prompt(
-                    '{{TASK}}', values, targets=True, per_target=True,
+                    '{{PER_TARGET_INPUT_MAPPING}}', values, targets=True, per_target=True,
                     selected_targets=['src.py', 'notes.md'], input_mode=mode)
                 self.assertEqual(output.count(' -> '), 2)
                 self.assertIsNotNone(clipboard)
@@ -4495,22 +4523,22 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             for mode in ('manual', 'source', 'source_manual'):
                 with self.subTest(operator=operator, mode=mode):
                     output, _, clipboard, _, _ = self.run_saved_prompt(
-                        '{{TASK}}', ['value'] if mode != 'source' else None,
+                        '{{PER_TARGET_INPUT_MAPPING}}', ['value'] if mode != 'source' else None,
                         targets=True, per_target=True, selected_targets=['src.py'],
                         input_mode=mode, mapping_operator=operator, input_format='backticks')
                     self.assertIn('`src.py` ' + label + ' ', output)
                     self.assertNotIn('Target:', output)
                     self.assertNotIn('User Input:', output)
                     self.assertIsNotNone(clipboard)
-                    _, preview = prompt_assembly.sample_assembly('{{USER_INPUT}}', {
+                    _, preview = prompt_assembly.sample_assembly('{{PER_TARGET_INPUT_MAPPING}}', {
                         'targets': 'Yes', 'requires_user_input': 'Yes',
                         'per_target_user_input': 'Yes', 'input_mode': mode,
                         'mapping_operator': operator})
                     self.assertIn('- item1 ' + label + ' ', preview)
-                    self.assertNotIn('{{USER_INPUT}}', preview)
+                    self.assertNotIn('{{PER_TARGET_INPUT_MAPPING}}', preview)
         for operator in ('', 'invalid'):
             output, _, _, _, _ = self.run_saved_prompt(
-                '{{TASK}}', ['value'], targets=True, per_target=True,
+                '{{PER_TARGET_INPUT_MAPPING}}', ['value'], targets=True, per_target=True,
                 selected_targets=['src.py'], mapping_operator=operator)
             self.assertIn(' -> ', output)
 
@@ -4522,11 +4550,11 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
         self.assertIsNotNone(clipboard)
 
     def test_per_target_preview_and_validation(self):
-        _, preview = prompt_assembly.sample_assembly('{{USER_INPUT}}', {
+        _, preview = prompt_assembly.sample_assembly('{{PER_TARGET_INPUT_MAPPING}}', {
             'targets': 'Yes', 'requires_user_input': 'Yes', 'per_target_user_input': 'Yes',
             'input_format': 'backticks', 'input_prompt_label': 'New Name'})
         self.assertIn('- item1 -> `sample_val_1`\n- item2 -> `sample_val_2`', preview)
-        self.assertNotIn('{{USER_INPUT}}', preview)
+        self.assertNotIn('{{PER_TARGET_INPUT_MAPPING}}', preview)
         for label in ('', '  ', 'Enter your input:', 'New Name'):
             self.assertEqual(prompt_assembly.format_input_pair('file', 'name', 'backticks', label),
                              '- file -> `name`')
@@ -4539,13 +4567,13 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
         for target, value in (('', 'name'), ('target', ''), ('target', '  ')):
             with self.assertRaises(ValueError):
                 prompt_assembly.format_input_pair(target, value)
-        _, disabled = prompt_assembly.sample_assembly('{{USER_INPUT}}', {
+        _, disabled = prompt_assembly.sample_assembly('{{PER_TARGET_INPUT_MAPPING}}', {
             'targets': 'No', 'requires_user_input': 'Yes', 'per_target_user_input': 'Yes'})
-        self.assertEqual(disabled, '{{USER_INPUT}}')
+        self.assertEqual(disabled, '{{PER_TARGET_INPUT_MAPPING}}')
 
     def test_per_target_reference_runtime_and_preview(self):
         output, requests, clipboard, _, _ = self.run_saved_prompt(
-            '{{REFERENCE_ITEMS}}', 'details', targets=True, references=True,
+            '{{PER_TARGET_REFERENCE_MAPPING}}', 'details', targets=True, references=True,
             selected_targets=['src.py', 'notes.md'], reference_per_target=True,
             reference_mapping_operator='syncs_with', selected_references=['notes.md', 'src.py'])
         self.assertEqual(output.count(' syncs with '), 2)
@@ -4555,14 +4583,14 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
         self.assertIsNotNone(clipboard)
         self.assertEqual(sum('Select Reference for ' in arg for request in requests
                              for arg in request['arguments']), 2)
-        _, preview = prompt_assembly.sample_assembly('{{REFERENCE_ITEMS}}', {
+        _, preview = prompt_assembly.sample_assembly('{{PER_TARGET_REFERENCE_MAPPING}}', {
             'targets': 'Yes', 'references': 'Yes', 'reference_per_target': 'Yes',
             'reference_mapping_operator': 'syncs_with', 'reference_format': 'backticks'})
         self.assertIn('- item1 syncs with `reference1`', preview)
 
     def test_multiple_values_per_target_runtime_and_preview(self):
         output, _, clipboard, _, _ = self.run_saved_prompt(
-            '{{TASK}}\n{{REFERENCE_ITEMS}}', ['first\nsecond', 'second\nthird'],
+            '{{PER_TARGET_INPUT_MAPPING}}\n{{PER_TARGET_REFERENCE_MAPPING}}', ['first\nsecond', 'second\nthird'],
             targets=True, references=True, per_target='Multi', reference_per_target='Multi',
             selected_targets=['src.py', 'notes.md'],
             selected_references=[['src.py', 'notes.md'], ['notes.md']])
@@ -4570,7 +4598,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
         self.assertIn('second, third', output)
         self.assertEqual(output.count('Reference only — read-only'), 3)
         self.assertIsNotNone(clipboard)
-        _, preview = prompt_assembly.sample_assembly('{{USER_INPUT}}\n{{REFERENCE_ITEMS}}', {
+        _, preview = prompt_assembly.sample_assembly('{{PER_TARGET_INPUT_MAPPING}}\n{{PER_TARGET_REFERENCE_MAPPING}}', {
             'targets': 'Yes', 'references': 'Yes', 'requires_user_input': 'Yes',
             'reference_per_target': 'Multi', 'per_target_user_input': 'Multi'})
         self.assertIn('reference1', preview)
@@ -4584,7 +4612,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                  [('src.py', 'notes.md', 'first'), ('notes.md', 'src.py', 'second')])):
             with self.subTest(references=references, manual=manual):
                 output, requests, clipboard, _, _ = self.run_saved_prompt(
-                    '{{TASK}}\n{{REFERENCE_ITEMS}}', manual, targets=True, references=True,
+                    '{{PER_TARGET_INPUT_MAPPING}}\n{{PER_TARGET_REFERENCE_MAPPING}}', manual, targets=True, references=True,
                     per_target=True, reference_per_target=True,
                     selected_targets=['src.py', 'notes.md'], selected_references=references,
                     mapping_method='Automatically match selections')
@@ -4599,22 +4627,42 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                 self.assertIn('User Input mappings:', summary)
                 self.assertIn('`src.py` ->', summary)
 
+    def test_ordinary_context_and_both_mappings_are_independent_at_runtime(self):
+        body = ('Targets: {{TARGET_ITEMS}}\nInputs: {{USER_INPUT}}\n'
+                'References: {{REFERENCE_ITEMS}}\nInput pairs: {{PER_TARGET_INPUT_MAPPING}}\n'
+                'Reference pairs: {{PER_TARGET_REFERENCE_MAPPING}}')
+        output, _, clipboard, _, _ = self.run_saved_prompt(
+            body, 'first\nsecond', targets=True, references=True, per_target=True,
+            reference_per_target=True, selected_targets=['src.py', 'notes.md'],
+            selected_references=['notes.md', 'src.py'],
+            mapping_method='Automatically match selections')
+        self.assertIsNotNone(clipboard)
+        targets, rest = output.split('\nInputs: ', 1)
+        inputs, rest = rest.split('\nReferences: ', 1)
+        references, rest = rest.split('\nInput pairs: ', 1)
+        input_pairs, reference_pairs = rest.split('\nReference pairs: ', 1)
+        self.assertNotIn(' -> ', targets + inputs + references)
+        self.assertIn('first', inputs)
+        self.assertIn('Reference only', references)
+        self.assertIn('`src.py` -> first', input_pairs)
+        self.assertIn('`src.py` ->', reference_pairs)
+
     def test_automatic_source_input_and_mismatched_counts(self):
         output, _, clipboard, _, _ = self.run_saved_prompt(
-            '{{TASK}}', targets=True, per_target=True, input_mode='source',
+            '{{PER_TARGET_INPUT_MAPPING}}', targets=True, per_target=True, input_mode='source',
             selected_targets=['src.py', 'notes.md'], input_choice=['notes.md', 'src.py'],
             mapping_method='Automatically match selections')
         self.assertIn('`src.py` -> notes.md', output)
         self.assertIn('`notes.md` -> src.py', output)
         self.assertIsNotNone(clipboard)
         output, _, clipboard, _, _ = self.run_saved_prompt(
-            '{{TASK}}', 'one\ntwo\nthree', targets=True, per_target=True,
+            '{{PER_TARGET_INPUT_MAPPING}}', 'one\ntwo\nthree', targets=True, per_target=True,
             selected_targets=['src.py', 'notes.md'],
             mapping_method='Automatically match selections')
         self.assertEqual(output, '')
         self.assertIsNone(clipboard)
         output, _, clipboard, _, _ = self.run_saved_prompt(
-            '{{REFERENCE_ITEMS}}', 'unused', targets=True, references=True,
+            '{{PER_TARGET_REFERENCE_MAPPING}}', 'unused', targets=True, references=True,
             reference_per_target=True, selected_targets=['src.py', 'notes.md'],
             selected_references=['notes.md', 'src.py', 'folder'],
             mapping_method='Automatically match selections')
@@ -4627,7 +4675,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             for recovery in ('Cancel', 'Choose items for each Target', 'Change automatic selections'):
                 with self.subTest(initial=initial, recovery=recovery):
                     output, requests, clipboard, _, _ = self.run_saved_prompt(
-                        '{{REFERENCE_ITEMS}}', 'unused', targets=True, references=True,
+                        '{{PER_TARGET_REFERENCE_MAPPING}}', 'unused', targets=True, references=True,
                         reference_per_target=True, selected_targets=targets,
                         selected_references=['notes.md'] * len(targets),
                         automatic_reference_answers=[initial, ['notes.md']],
@@ -4649,7 +4697,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             with self.subTest(recovery=recovery):
                 values = ['one\ntwo\nthree', 'first', 'second'] if recovery == 'Choose items for each Target' else ['one\ntwo\nthree', 'shared']
                 output, requests, clipboard, _, _ = self.run_saved_prompt(
-                    '{{TASK}}', values, targets=True, per_target=True,
+                    '{{PER_TARGET_INPUT_MAPPING}}', values, targets=True, per_target=True,
                     selected_targets=['src.py', 'notes.md'], recovery_answers=[recovery],
                     mapping_method='Automatically match selections')
                 self.assertTrue(any('-mapping-recovery' in req['arguments'] for req in requests))
@@ -4669,7 +4717,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
 
     def test_source_input_mapping_retries_after_mismatch(self):
         output, requests, clipboard, _, _ = self.run_saved_prompt(
-            '{{TASK}}', targets=True, per_target=True, input_mode='source',
+            '{{PER_TARGET_INPUT_MAPPING}}', targets=True, per_target=True, input_mode='source',
             selected_targets=['src.py', 'notes.md'], input_choice=['src.py'],
             automatic_input_answers=[['src.py', 'notes.md', 'folder'], ['notes.md']],
             recovery_answers=['Change automatic selections'],
@@ -4681,7 +4729,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
 
     def test_single_target_accepts_multiple_items_for_both_roles(self):
         output, _, clipboard, _, _ = self.run_saved_prompt(
-            '{{TASK}}\n{{REFERENCE_ITEMS}}', 'one\ntwo', targets=True, references=True,
+            '{{PER_TARGET_INPUT_MAPPING}}\n{{PER_TARGET_REFERENCE_MAPPING}}', 'one\ntwo', targets=True, references=True,
             per_target=True, reference_per_target=True, selected_targets=['src.py'],
             selected_references=[['notes.md', 'src.py']])
         self.assertIn('`src.py` -> one, two', output)
@@ -4690,7 +4738,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
 
     def test_automatic_source_manual_broadcasts_each_component(self):
         output, _, clipboard, _, _ = self.run_saved_prompt(
-            '{{TASK}}', 'first\nsecond', targets=True, per_target=True,
+            '{{PER_TARGET_INPUT_MAPPING}}', 'first\nsecond', targets=True, per_target=True,
             input_mode='source_manual', selected_targets=['src.py', 'notes.md'],
             input_choice=['src.py'], mapping_method='Automatically match selections')
         self.assertIn('`src.py` -> Selected item:\nsrc.py\nManual input:\nfirst', output)
@@ -4700,10 +4748,10 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
     def test_resolved_mapping_preview_preserves_formatted_values(self):
         references = '- target1 -> ref1, ref2\n- target2 -> ref2'
         inputs = '- target1 -> `one, two`\n- target2 -> `two`'
-        _, preview = prompt_assembly.sample_assembly('{{REFERENCE_ITEMS}}\n{{USER_INPUT}}', {
+        _, preview = prompt_assembly.sample_assembly('{{PER_TARGET_REFERENCE_MAPPING}}\n{{PER_TARGET_INPUT_MAPPING}}', {
             'targets': 'Yes', 'references': 'Yes', 'requires_user_input': 'Yes',
             'reference_per_target': 'Yes', 'per_target_user_input': 'Yes',
-            'reference_items': references, 'user_input': inputs, 'input_format': 'backticks'})
+            'reference_mapping': references, 'input_mapping': inputs, 'input_format': 'backticks'})
         self.assertTrue(preview.endswith(references + '\n' + inputs))
 
     def test_editor_uses_only_one_mapping_toggle_per_role(self):

@@ -1655,7 +1655,7 @@ run_prompt_with_settings() {
     local runtime_input_label=""
     local git_status_enabled=No
     local git_diff64="" git_diff="" git_status64="" git_status="" confirmation
-    local target_block="" reference_block="" target_has_sections=No reference_has_sections=No
+    local target_block="" reference_block="" reference_mapping="" input_values="" target_has_sections=No reference_has_sections=No
     local assembled64 assembled
     local target_headings="" target_items=""
     local reference_headings="" reference_items=""
@@ -1701,7 +1701,8 @@ run_prompt_with_settings() {
                         reference_list+="${reference_list:+, }$reference_description"
                     done
                     pair_value=$(printf '%s\0' "$target_description" "$reference_list" default '' "$reference_mapping_operator" | python3 "$SCRIPT_DIR/prompt_assembly.py" --format-input-pair) || return 0
-                    reference_block+="${reference_block:+$'\n'}$pair_value"
+                    reference_mapping+="${reference_mapping:+$'\n'}$pair_value"
+                    reference_block+="${reference_block:+$'\n'}$reference_list"
                 done
                 break
             done
@@ -1721,7 +1722,8 @@ run_prompt_with_settings() {
                 done <<< "$reference_id"
                 reference_description="$reference_list"
                 pair_value=$(printf '%s\0' "$target_description" "$reference_description" default '' "$reference_mapping_operator" | python3 "$SCRIPT_DIR/prompt_assembly.py" --format-input-pair) || return 0
-                reference_block+="${reference_block:+$'\n'}$pair_value"
+                reference_mapping+="${reference_mapping:+$'\n'}$pair_value"
+                reference_block+="${reference_block:+$'\n'}$reference_list"
                 [[ -z "$CUSTOM_SELECTED_HEADINGS" ]] || reference_has_sections=Yes
             done <<< "$target_items"
             elif [[ "$mapping_method" != 'Automatically match selections' ]]; then
@@ -1845,6 +1847,7 @@ run_prompt_with_settings() {
                 fi
                 pair_value=$(printf '%s\0' "$target_description" "$user_input" "$input_format" "$input_prompt_label" "$mapping_operator" | python3 "$SCRIPT_DIR/prompt_assembly.py" --format-input-pair) || return 0
                 pair_values+="${pair_values:+$'\n'}$pair_value"
+                input_values+="${input_values:+$'\n'}$user_input"
             done
             break
         done
@@ -1880,6 +1883,7 @@ run_prompt_with_settings() {
             fi
             pair_value=$(printf '%s\0' "$target_description" "$user_input" "$input_format" "$input_prompt_label" "$mapping_operator" | python3 "$SCRIPT_DIR/prompt_assembly.py" --format-input-pair) || return 0
             pair_values+="${pair_values:+$'\n'}$pair_value"
+            input_values+="${input_values:+$'\n'}$user_input"
         done <<< "$target_items"
         elif [[ "$mapping_method" != 'Automatically match selections' ]]; then
             report_prompt_error "Choose a User Input mapping method."
@@ -1887,8 +1891,7 @@ run_prompt_with_settings() {
             return 0
         fi
         [[ -n "$pair_values" ]] || return 0
-        user_input="$pair_values"
-        input_format=default
+        user_input="$input_values"
     elif [[ "$requires_user_input" == Yes ]]; then
         if [[ "$input_mode" != manual ]]; then
             select_custom_entities targets "$input_item_source" 'User Input' || return 0
@@ -1919,7 +1922,8 @@ run_prompt_with_settings() {
         "$input_prompt_label" "$input_placeholder" "$user_input" "$input_placement" \
         "$target_placement" "$reference_placement" "$git_diff" "$git_status" \
         "$git_status_placement" "$git_diff_placement" "$target_format" \
-        "$reference_format" "$input_format" "$git_diff_format" "$git_status_format" |
+        "$reference_format" "$input_format" "$git_diff_format" "$git_status_format" \
+        "$pair_values" "$reference_mapping" |
         python3 "$SCRIPT_DIR/prompt_assembly.py" --assemble) || {
         report_prompt_error "Could not assemble the selected prompt."
         return 0
@@ -1931,7 +1935,7 @@ run_prompt_with_settings() {
     assembled="${assembled%$'\034'}"
     local SELECTION_SUMMARY=""
     if [[ "$targets" == Yes && "$references" == Yes && "$reference_per_target" != No ]]; then
-        SELECTION_SUMMARY="Reference mappings:"$'\n'"$reference_block"
+        SELECTION_SUMMARY="Reference mappings:"$'\n'"$reference_mapping"
     fi
     if [[ "$targets" == Yes && "$requires_user_input" == Yes && "$per_target_user_input" != No ]]; then
         SELECTION_SUMMARY+="${SELECTION_SUMMARY:+$'\n\n'}User Input mappings:"$'\n'"$pair_values"
