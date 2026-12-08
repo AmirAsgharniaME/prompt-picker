@@ -130,8 +130,11 @@ for number, row in enumerate(text.splitlines(), 1):
                                   fields[28] not in ('tree', 'markdown', 'git_changed', 'git_branches')):
             print(f'Invalid User Input source in catalog row {number}.', file=sys.stderr)
             raise SystemExit(1)
-        if len(fields) >= 30 and fields[29] not in ('Yes', 'No'):
+        if len(fields) >= 30 and fields[29] not in ('Yes', 'No', 'Multi'):
             print(f'Invalid per-target input setting in catalog row {number}.', file=sys.stderr)
+            raise SystemExit(1)
+        if len(fields) >= 33 and fields[31] not in ('Yes', 'No', 'Multi'):
+            print(f'Invalid per-target Reference setting in catalog row {number}.', file=sys.stderr)
             raise SystemExit(1)
 PY
     then
@@ -769,8 +772,8 @@ load_custom_prompts() {
             ( "$git_status" == Yes || "$git_status" == No || "$git_status" == Companion || "$git_status" == Both ) &&
             ( "$git_status_placement" == bottom || "$git_status_placement" == top ) &&
             ( "$git_diff_placement" == bottom || "$git_diff_placement" == top ) &&
-            ( "$per_target_user_input" == Yes || "$per_target_user_input" == No ) &&
-            ( "$reference_per_target" == Yes || "$reference_per_target" == No ) ]] || {
+            ( "$per_target_user_input" == Yes || "$per_target_user_input" == No || "$per_target_user_input" == Multi ) &&
+            ( "$reference_per_target" == Yes || "$reference_per_target" == No || "$reference_per_target" == Multi ) ]] || {
             report_prompt_error "Invalid saved prompt record."
             return 1
         }
@@ -813,10 +816,10 @@ load_custom_prompts() {
         [[ -n "$category" && -n "$name" && "$category$name" != *$'\n'* ]] || { report_prompt_error "Invalid saved prompt name or category."; return 1; }
         reference_source_suffix=""
         reference_source_suffix=$'\t'"$reference_item_source"$'\t'"$target_label64"$'\t'"$reference_label64"$'\t'"$target_format"$'\t'"$reference_format"$'\t'"$input_format"$'\t'"$git_diff_format"$'\t'"$git_status_format"
-        if [[ "$input_mode" != manual || "$input_item_source" != tree || "$per_target_user_input" == Yes || "$mapping_operator" != arrow || "$reference_per_target" == Yes || "$reference_mapping_operator" != arrow ]]; then
+        if [[ "$input_mode" != manual || "$input_item_source" != tree || "$per_target_user_input" != No || "$mapping_operator" != arrow || "$reference_per_target" != No || "$reference_mapping_operator" != arrow ]]; then
             reference_source_suffix+=$'\t'"$input_mode"$'\t'"$input_item_source"
         fi
-        [[ "$per_target_user_input" != Yes && "$mapping_operator" == arrow && "$reference_per_target" == No && "$reference_mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$per_target_user_input"
+        [[ "$per_target_user_input" == No && "$mapping_operator" == arrow && "$reference_per_target" == No && "$reference_mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$per_target_user_input"
         [[ "$mapping_operator" == arrow && "$reference_per_target" == No && "$reference_mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$mapping_operator"
         [[ "$reference_per_target" == No && "$reference_mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$reference_per_target"$'\t'"$reference_mapping_operator"
         [[ "$target_label64" == - ]] || printf '%s' "$target_label64" | base64 -d >/dev/null 2>&1 || { report_prompt_error "Invalid Target label encoding."; return 1; }
@@ -1276,10 +1279,10 @@ save_prompt_edit() {
         report_prompt_error "Invalid User Input source setting."
         return 1
     }
-    [[ "$per_target_user_input" == Yes || "$per_target_user_input" == No ]] || { report_prompt_error "Invalid per-target input setting."; return 1; }
+    [[ "$per_target_user_input" == Yes || "$per_target_user_input" == No || "$per_target_user_input" == Multi ]] || { report_prompt_error "Invalid per-target input setting."; return 1; }
     [[ "$targets" == Yes && "$requires_user_input" == Yes ]] || per_target_user_input=No
     case "$mapping_operator" in arrow|maps_to|corresponds_to|syncs_with|based_on) ;; *) mapping_operator=arrow ;; esac
-    [[ "$reference_per_target" == Yes || "$reference_per_target" == No ]] || { report_prompt_error "Invalid per-target reference setting."; return 1; }
+    [[ "$reference_per_target" == Yes || "$reference_per_target" == No || "$reference_per_target" == Multi ]] || { report_prompt_error "Invalid per-target reference setting."; return 1; }
     [[ "$targets" == Yes && "$references" == Yes ]] || reference_per_target=No
     case "$reference_mapping_operator" in arrow|maps_to|corresponds_to|syncs_with|based_on) ;; *) reference_mapping_operator=arrow ;; esac
     local content_format
@@ -1296,10 +1299,10 @@ save_prompt_edit() {
     [[ "$reference_item_source" == "$item_source" ]] || reference_source_suffix=$'\t'"$reference_item_source"
     [[ -n "$reference_source_suffix" ]] || reference_source_suffix=$'\t'"$reference_item_source"
     reference_source_suffix+=$'\t'"$target_label64"$'\t'"$reference_label64"$'\t'"$target_format"$'\t'"$reference_format"$'\t'"$input_format"$'\t'"$git_diff_format"$'\t'"$git_status_format"
-    if [[ "$input_mode" != manual || "$input_item_source" != tree || "$per_target_user_input" == Yes || "$mapping_operator" != arrow || "$reference_per_target" == Yes || "$reference_mapping_operator" != arrow ]]; then
+    if [[ "$input_mode" != manual || "$input_item_source" != tree || "$per_target_user_input" != No || "$mapping_operator" != arrow || "$reference_per_target" != No || "$reference_mapping_operator" != arrow ]]; then
         reference_source_suffix+=$'\t'"$input_mode"$'\t'"$input_item_source"
     fi
-    [[ "$per_target_user_input" != Yes && "$mapping_operator" == arrow && "$reference_per_target" == No && "$reference_mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$per_target_user_input"
+    [[ "$per_target_user_input" == No && "$mapping_operator" == arrow && "$reference_per_target" == No && "$reference_mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$per_target_user_input"
     [[ "$mapping_operator" == arrow && "$reference_per_target" == No && "$reference_mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$mapping_operator"
     [[ "$reference_per_target" == No && "$reference_mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$reference_per_target"$'\t'"$reference_mapping_operator"
     [[ -n "$(trim_input "$category")" && -n "$(trim_input "$name")" && "$category$name" != *[[:cntrl:]]* ]] || {
@@ -1508,10 +1511,10 @@ rename_prompt_category() {
         [[ -n "$reference_item_source" && "$reference_item_source" != "$item_source" ]] && rename_suffix=$'\t'"$reference_item_source"
         [[ -n "$rename_suffix" ]] || rename_suffix=$'\t'"${reference_item_source:-$item_source}"
         rename_suffix+=$'\t'"${target_label64:--}"$'\t'"${reference_label64:--}"$'\t'"$target_format"$'\t'"$reference_format"$'\t'"$input_format"$'\t'"$git_diff_format"$'\t'"$git_status_format"
-        if [[ "${input_mode:-manual}" != manual || "${input_item_source:-tree}" != tree || "${per_target_user_input:-No}" == Yes || "${mapping_operator:-arrow}" != arrow || "${reference_per_target:-No}" == Yes || "${reference_mapping_operator:-arrow}" != arrow ]]; then
+        if [[ "${input_mode:-manual}" != manual || "${input_item_source:-tree}" != tree || "${per_target_user_input:-No}" != No || "${mapping_operator:-arrow}" != arrow || "${reference_per_target:-No}" != No || "${reference_mapping_operator:-arrow}" != arrow ]]; then
             rename_suffix+=$'\t'"${input_mode:-manual}"$'\t'"${input_item_source:-tree}"
         fi
-        [[ "${per_target_user_input:-No}" != Yes && "${mapping_operator:-arrow}" == arrow && "${reference_per_target:-No}" == No && "${reference_mapping_operator:-arrow}" == arrow ]] || rename_suffix+=$'\t'"${per_target_user_input:-No}"
+        [[ "${per_target_user_input:-No}" == No && "${mapping_operator:-arrow}" == arrow && "${reference_per_target:-No}" == No && "${reference_mapping_operator:-arrow}" == arrow ]] || rename_suffix+=$'\t'"${per_target_user_input:-No}"
         [[ "${mapping_operator:-arrow}" == arrow && "${reference_per_target:-No}" == No && "${reference_mapping_operator:-arrow}" == arrow ]] || rename_suffix+=$'\t'"${mapping_operator:-arrow}"
         [[ "${reference_per_target:-No}" == No && "${reference_mapping_operator:-arrow}" == arrow ]] || rename_suffix+=$'\t'"${reference_per_target:-No}"$'\t'"${reference_mapping_operator:-arrow}"
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s%s\n' \
@@ -1599,6 +1602,35 @@ select_custom_entities() {
     CUSTOM_SELECTED_HEADINGS=$(catalog_selection_ids_of_kind "$CUSTOM_SELECTED_ITEM_IDS" heading)
 }
 
+resolve_mapping_groups() {
+    local target_count="$1" value_count="$2" index group=""
+    MAPPING_GROUPS=()
+    if ((target_count < 1 || value_count < 1)); then
+        return 1
+    fi
+    if ((target_count == 1)); then
+        for ((index=0; index<value_count; index++)); do group+="${group:+ }$index"; done
+        MAPPING_GROUPS+=("$group")
+    elif ((value_count == 1)); then
+        for ((index=0; index<target_count; index++)); do MAPPING_GROUPS+=(0); done
+    elif ((value_count == target_count)); then
+        for ((index=0; index<target_count; index++)); do MAPPING_GROUPS+=("$index"); done
+    else
+        return 1
+    fi
+}
+
+mapping_recovery() {
+    local target_count="$1" value_count="$2" label="$3" message
+    message="The selected items cannot be matched automatically. You selected $value_count $label for $target_count Targets. Automatic matching supports either one item shared by all Targets or the same number of items and Targets, paired in displayed order. The application cannot determine which items belong to which Targets."
+    rofi -dmenu -p 'Automatic matching:' -mapping-recovery "$message" </dev/null
+}
+
+choose_mapping_method() {
+    printf '%s\n' 'Automatically match selections' 'Choose items for each Target' |
+        rofi -dmenu -no-custom -p "$1 mapping:"
+}
+
 run_prompt_with_settings() {
     local category="$1" name="$2" targets="$3" target_source="$4"
     local references="$5" reference_source="$6" body="$7" requires_user_input="${8:-No}"
@@ -1618,7 +1650,9 @@ run_prompt_with_settings() {
     local git_status_format="${26:-default}"
     local input_mode="${27:-manual}" input_item_source="${28:-tree}" per_target_user_input="${29:-No}" mapping_operator="${30:-arrow}" selected_input=""
     local reference_per_target="${31:-No}" reference_mapping_operator="${32:-arrow}" reference_id reference_description
-    local target_id target_description pair_values="" pair_value pair_label
+    local target_id target_description pair_values="" pair_value pair_label reference_list current_reference
+    local mapping_method recovery target_index value_index item_value manual_values_text
+    local -a target_ids=() reference_ids=() source_ids=() manual_values=() source_groups=() manual_groups=() MAPPING_GROUPS=()
     local runtime_input_label=""
     local git_status_enabled=No
     local git_diff64="" git_diff="" git_status64="" git_status="" confirmation
@@ -1641,24 +1675,65 @@ run_prompt_with_settings() {
         select_custom_entities targets "$item_source" "${target_label:-target}" || return 0
         target_headings="$CUSTOM_SELECTED_HEADINGS"
         target_items="$CUSTOM_SELECTED_ITEM_IDS"
+        mapfile -t target_ids <<< "$target_items"
         target_block=$(make_sync_entities_block "$target_items" target "$target_format")
         [[ -n "$target_headings" ]] && target_has_sections=Yes
     fi
     if [[ "$references" == Yes ]]; then
-        if [[ "$targets" == Yes && "$reference_per_target" == Yes ]]; then
+        if [[ "$targets" == Yes && "$reference_per_target" != No ]]; then
             [[ -n "$target_items" ]] || { report_prompt_error "No targets selected."; return 0; }
+            mapping_method='Choose items for each Target'
+            if ((${#target_ids[@]} > 1)); then
+                mapping_method=$(choose_mapping_method Reference) || { PROMPT_RUN_CANCELLED=Yes; return 0; }
+            fi
+            while [[ "$mapping_method" == 'Automatically match selections' ]]; do
+                select_custom_entities references "$reference_item_source" "${reference_label:-Reference}" || return 0
+                mapfile -t reference_ids <<< "$CUSTOM_SELECTED_ITEM_IDS"
+                if ! resolve_mapping_groups "${#target_ids[@]}" "${#reference_ids[@]}"; then
+                    recovery=$(mapping_recovery "${#target_ids[@]}" "${#reference_ids[@]}" References) || recovery=Cancel
+                    case "$recovery" in
+                        'Change automatic selections') continue ;;
+                        'Choose items for each Target') mapping_method="$recovery"; break ;;
+                        *) PROMPT_RUN_CANCELLED=Yes; return 0 ;;
+                    esac
+                fi
+                [[ -z "$CUSTOM_SELECTED_HEADINGS" ]] || reference_has_sections=Yes
+                for ((target_index=0; target_index<${#target_ids[@]}; target_index++)); do
+                    target_description=$(make_catalog_entity_block target "${target_ids[target_index]}" No "$target_format") || return 0
+                    reference_list=""
+                    for value_index in ${MAPPING_GROUPS[target_index]}; do
+                        reference_description=$(make_catalog_entity_block reference "${reference_ids[value_index]}" No "$reference_format") || return 0
+                        reference_list+="${reference_list:+, }$reference_description"
+                    done
+                    pair_value=$(printf '%s\0' "$target_description" "$reference_list" default '' "$reference_mapping_operator" | python3 "$SCRIPT_DIR/prompt_assembly.py" --format-input-pair) || return 0
+                    reference_block+="${reference_block:+$'\n'}$pair_value"
+                done
+                break
+            done
+            if [[ "$mapping_method" == 'Choose items for each Target' ]]; then
             while IFS= read -r target_id; do
                 [[ -n "$target_id" ]] || continue
                 pair_label=$(catalog_selection_json "$target_id" | python3 "$SCRIPT_DIR/prompt_assembly.py" --user-input-selection) || return 0
                 select_custom_entities references "$reference_item_source" "${reference_label:-Reference} for $pair_label" || return 0
                 reference_id="$CUSTOM_SELECTED_ITEM_IDS"
-                [[ -n "$reference_id" && "$reference_id" != *$'\n'* ]] || { report_prompt_error "Select exactly one Reference for each Target."; PROMPT_RUN_CANCELLED=Yes; return 0; }
+                [[ -n "$reference_id" ]] || { report_prompt_error "Select at least one Reference for each Target."; PROMPT_RUN_CANCELLED=Yes; return 0; }
                 target_description=$(make_catalog_entity_block target "$target_id" No "$target_format") || return 0
-                reference_description=$(make_catalog_entity_block reference "$reference_id" No "$reference_format") || return 0
+                reference_list=""
+                while IFS= read -r current_reference; do
+                    [[ -n "$current_reference" ]] || continue
+                    reference_description=$(make_catalog_entity_block reference "$current_reference" No "$reference_format") || return 0
+                    reference_list+="${reference_list:+, }$reference_description"
+                done <<< "$reference_id"
+                reference_description="$reference_list"
                 pair_value=$(printf '%s\0' "$target_description" "$reference_description" default '' "$reference_mapping_operator" | python3 "$SCRIPT_DIR/prompt_assembly.py" --format-input-pair) || return 0
                 reference_block+="${reference_block:+$'\n'}$pair_value"
                 [[ -z "$CUSTOM_SELECTED_HEADINGS" ]] || reference_has_sections=Yes
             done <<< "$target_items"
+            elif [[ "$mapping_method" != 'Automatically match selections' ]]; then
+                report_prompt_error "Choose a Reference mapping method."
+                PROMPT_RUN_CANCELLED=Yes
+                return 0
+            fi
         else
             select_custom_entities references "$reference_item_source" "${reference_label:-reference}" || return 0
             reference_headings="$CUSTOM_SELECTED_HEADINGS"
@@ -1713,8 +1788,72 @@ run_prompt_with_settings() {
         }
         git_status="${git_status%$'\034'}"
     fi
-    if [[ "$requires_user_input" == Yes && "$targets" == Yes && "$per_target_user_input" == Yes ]]; then
+    if [[ "$requires_user_input" == Yes && "$targets" == Yes && "$per_target_user_input" != No ]]; then
         [[ -n "$target_items" ]] || { report_prompt_error "No targets selected."; return 0; }
+        mapping_method='Choose items for each Target'
+        if ((${#target_ids[@]} > 1)); then
+            mapping_method=$(choose_mapping_method 'User Input') || { PROMPT_RUN_CANCELLED=Yes; return 0; }
+        fi
+        while [[ "$mapping_method" == 'Automatically match selections' ]]; do
+            if [[ "$input_mode" != manual ]]; then
+                select_custom_entities targets "$input_item_source" 'User Input' || return 0
+                mapfile -t source_ids <<< "$CUSTOM_SELECTED_ITEM_IDS"
+                if ! resolve_mapping_groups "${#target_ids[@]}" "${#source_ids[@]}"; then
+                    recovery=$(mapping_recovery "${#target_ids[@]}" "${#source_ids[@]}" 'User Input items') || recovery=Cancel
+                    case "$recovery" in
+                        'Change automatic selections') continue ;;
+                        'Choose items for each Target') mapping_method="$recovery"; break ;;
+                        *) PROMPT_RUN_CANCELLED=Yes; return 0 ;;
+                    esac
+                fi
+                source_groups=("${MAPPING_GROUPS[@]}")
+            fi
+            if [[ "$input_mode" != source ]]; then
+                runtime_input_label="$input_prompt_label — values (one per line)"
+                manual_values_text=$(rofi -dmenu -multiline -runtime-input -p "$runtime_input_label" </dev/null && printf '\034') || return 0
+                [[ "$manual_values_text" == *$'\034' ]] || return 0
+                manual_values_text="${manual_values_text%$'\034'}"
+                [[ "$manual_values_text" == *$'\n' ]] || return 0
+                manual_values_text="${manual_values_text%$'\n'}"
+                mapfile -t manual_values <<< "$manual_values_text"
+                for item_value in "${manual_values[@]}"; do
+                    [[ "$item_value" =~ [^[:space:]] ]] || { report_prompt_error "Enter one non-empty User Input value per line."; PROMPT_RUN_CANCELLED=Yes; return 0; }
+                done
+                if ! resolve_mapping_groups "${#target_ids[@]}" "${#manual_values[@]}"; then
+                    recovery=$(mapping_recovery "${#target_ids[@]}" "${#manual_values[@]}" 'User Input values') || recovery=Cancel
+                    case "$recovery" in
+                        'Change automatic selections') continue ;;
+                        'Choose items for each Target') mapping_method="$recovery"; break ;;
+                        *) PROMPT_RUN_CANCELLED=Yes; return 0 ;;
+                    esac
+                fi
+                manual_groups=("${MAPPING_GROUPS[@]}")
+            fi
+            for ((target_index=0; target_index<${#target_ids[@]}; target_index++)); do
+                target_description=$(make_catalog_entity_block target "${target_ids[target_index]}" No "$target_format") || return 0
+                selected_input=""; user_input=""
+                if [[ "$input_mode" != manual ]]; then
+                    for value_index in ${source_groups[target_index]}; do
+                        item_value=$(catalog_selection_json "${source_ids[value_index]}" | python3 "$SCRIPT_DIR/prompt_assembly.py" --user-input-selection) || return 0
+                        selected_input+="${selected_input:+, }$item_value"
+                    done
+                fi
+                if [[ "$input_mode" != source ]]; then
+                    for value_index in ${manual_groups[target_index]}; do
+                        user_input+="${user_input:+, }${manual_values[value_index]}"
+                    done
+                fi
+                if [[ "$input_mode" == source ]]; then
+                    user_input="$selected_input"
+                elif [[ "$input_mode" == source_manual ]]; then
+                    user_input=$(printf 'Selected item:\n%s\nManual input:\n%s' "$selected_input" "$user_input")
+                fi
+                pair_value=$(printf '%s\0' "$target_description" "$user_input" "$input_format" "$input_prompt_label" "$mapping_operator" | python3 "$SCRIPT_DIR/prompt_assembly.py" --format-input-pair) || return 0
+                pair_values+="${pair_values:+$'\n'}$pair_value"
+            done
+            break
+        done
+        if [[ "$mapping_method" == 'Choose items for each Target' ]]; then
         while IFS= read -r target_id; do
             [[ -n "$target_id" ]] || continue
             target_description=$(make_catalog_entity_block target "$target_id" No "$target_format") || return 0
@@ -1740,9 +1879,18 @@ run_prompt_with_settings() {
             elif [[ "$input_mode" == source_manual ]]; then
                 user_input=$(printf 'Selected item:\n%s\nManual input:\n%s' "$selected_input" "$user_input")
             fi
+            if [[ "$input_mode" != source_manual ]]; then
+                user_input=$(printf '%s' "$user_input" | python3 -c 'import sys; print(", ".join(line.strip() for line in sys.stdin if line.strip()), end="")')
+                [[ -n "$user_input" ]] || { report_prompt_error "Enter at least one User Input value for each Target."; PROMPT_RUN_CANCELLED=Yes; return 0; }
+            fi
             pair_value=$(printf '%s\0' "$target_description" "$user_input" "$input_format" "$input_prompt_label" "$mapping_operator" | python3 "$SCRIPT_DIR/prompt_assembly.py" --format-input-pair) || return 0
             pair_values+="${pair_values:+$'\n'}$pair_value"
         done <<< "$target_items"
+        elif [[ "$mapping_method" != 'Automatically match selections' ]]; then
+            report_prompt_error "Choose a User Input mapping method."
+            PROMPT_RUN_CANCELLED=Yes
+            return 0
+        fi
         [[ -n "$pair_values" ]] || return 0
         user_input="$pair_values"
         input_format=default
@@ -1787,6 +1935,12 @@ run_prompt_with_settings() {
     }
     assembled="${assembled%$'\034'}"
     local SELECTION_SUMMARY=""
+    if [[ "$targets" == Yes && "$references" == Yes && "$reference_per_target" != No ]]; then
+        SELECTION_SUMMARY="Reference mappings:"$'\n'"$reference_block"
+    fi
+    if [[ "$targets" == Yes && "$requires_user_input" == Yes && "$per_target_user_input" != No ]]; then
+        SELECTION_SUMMARY+="${SELECTION_SUMMARY:+$'\n\n'}User Input mappings:"$'\n'"$pair_values"
+    fi
     copy_and_paste_prompt "$assembled" 1 0
 }
 

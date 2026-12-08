@@ -561,17 +561,18 @@ def sample_assembly(body, context):
 
     target_preview = _wrap_content(TARGET_ITEMS_PLACEHOLDER, formats['target_format'])
     reference_preview = _wrap_content(REFERENCE_ITEMS_PLACEHOLDER, formats['reference_format'])
-    if targets and references and context.get('reference_per_target') == 'Yes':
+    if targets and references and context.get('reference_per_target') in ('Yes', 'Multi'):
         reference_preview = '\n'.join(format_input_pair(
             _wrap_content(f'item{index}', formats['target_format']),
-            f'reference{index}', formats['reference_format'], '',
+            f'reference{index}',
+            formats['reference_format'], '',
             context.get('reference_mapping_operator', 'arrow')) for index in (1, 2))
     input_preview = _wrap_content(DEFAULT_INPUT_PLACEHOLDER, formats['input_format'])
     if context.get('input_mode') == 'source_manual':
         input_preview = _wrap_content('Selected item:\n' + DEFAULT_INPUT_PLACEHOLDER +
                                       '\nManual input:\n' + DEFAULT_INPUT_PLACEHOLDER,
                                       formats['input_format'])
-    if targets and requires_input and context.get('per_target_user_input') == 'Yes':
+    if targets and requires_input and context.get('per_target_user_input') in ('Yes', 'Multi'):
         pairs = []
         for index in (1, 2):
             example_input = f'sample_val_{index}'
@@ -607,6 +608,9 @@ def sample_assembly(body, context):
     target_value = context.get('target_references', '') if targets else ''
     reference_value = context.get('reference_items', '') if references else ''
     input_value = context.get('user_input', '') if requires_input else ''
+    input_value_format = ('default' if targets and
+                          context.get('per_target_user_input') in ('Yes', 'Multi')
+                          else formats['input_format'])
     diff_value = context.get('git_diff_value', '') if git_diff_enabled else ''
     status_value = (context.get('git_status_value', '')
                     if git_status_enabled or git_status_companion else '')
@@ -651,7 +655,7 @@ def sample_assembly(body, context):
         git_diff_placement=git_diff_placement,
         target_format=formats['target_format'],
         reference_format=formats['reference_format'],
-        input_format=formats['input_format'],
+        input_format=input_value_format,
         git_diff_format=formats['git_diff_format'],
         git_status_format=formats['git_status_format'])
     def replace_preview_marker(text, marker, value, content_format):
@@ -664,7 +668,7 @@ def sample_assembly(body, context):
         return re.sub(re.escape(marker), replacement, text)
 
     if input_value:
-        assembled = assembled.replace(input_marker, _wrap_content(input_value, formats['input_format']))
+        assembled = assembled.replace(input_marker, _wrap_content(input_value, input_value_format))
     for marker, value, content_format in (
             (target_marker, target_preview, formats['target_format']),
             (reference_marker, reference_preview, formats['reference_format']),

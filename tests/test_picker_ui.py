@@ -2279,11 +2279,11 @@ class PromptDeleteFlowTests(unittest.TestCase):
         if input_mode is not None or reference_per_target:
             create_payload += '\t' + (input_mode or 'manual') + '\t' + input_item_source
         if per_target or reference_per_target:
-            create_payload += '\t-\t' + ('Yes' if per_target else 'No')
+            create_payload += '\t-\t' + ('Multi' if per_target == 'Multi' else 'Yes' if per_target else 'No')
             if mapping_operator is not None or reference_per_target:
                 create_payload += '\t' + (mapping_operator or 'arrow')
             if reference_per_target:
-                create_payload += '\tYes\t' + reference_mapping_operator
+                create_payload += '\t' + ('Multi' if reference_per_target == 'Multi' else 'Yes') + '\t' + reference_mapping_operator
 
         def choose(request_data, _index):
             title = self.menu_title(request_data)
@@ -2973,6 +2973,33 @@ class PromptDeleteFlowTests(unittest.TestCase):
         record = next(items[0] for items in records if items)
         self.assertEqual((record['reference_per_target'], record['reference_mapping_operator']),
                          ('Yes', 'based_on'))
+
+    def test_multi_mapping_settings_survive_add_and_edit(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        self.make_empty_prompt_catalog(config)
+        self.run_add_prompt(config.name, placement='New Category', category='Pairs',
+                            targets='Yes', references='Yes', requires_user_input='Yes',
+                            per_target='Multi', reference_per_target='Multi')
+        database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
+        row = next(line.split('\t') for line in database.read_text().splitlines()
+                   if not line.startswith('#'))
+        self.assertEqual((row[29], row[31]), ('Multi', 'Multi'))
+        payload = self.prompt_edit_payload(row[0], 'Pairs', 'Added Prompt', 'Body',
+                                           targets='Yes', references='Yes',
+                                           requires_user_input='Yes', input_mode='manual')
+        self.run_prompt_order_flow(config.name, 'Pairs',
+                                   payload + '\t-\tMulti\tmaps_to\tMulti\tbased_on')
+        row = next(line.split('\t') for line in database.read_text().splitlines()
+                   if not line.startswith('#'))
+        self.assertEqual(row[29:33], ['Multi', 'maps_to', 'Multi', 'based_on'])
+        requests, _ = self.run_prompt_order_flow(config.name, 'Pairs', None)
+        records = [picker.decode_prompt_edit_records(request['arguments'][
+            request['arguments'].index('-prompt-edit-records') + 1])
+            for request in requests if '-prompt-edit-records' in request['arguments']]
+        record = next(items[0] for items in records if items)
+        self.assertEqual((record['per_target_user_input'], record['reference_per_target']),
+                         ('Multi', 'Multi'))
 
     def test_add_prompt_saves_both_per_target_mapping_options(self):
         config = self.make_no_list_config()
@@ -4427,7 +4454,10 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                          input_source='tree', input_format='default', input_choice=None,
                          initialize_git=True, per_target=False, selected_targets=None,
                          mapping_operator=None, reference_per_target=False,
-                         reference_mapping_operator='arrow', selected_references=None):
+                         reference_mapping_operator='arrow', selected_references=None,
+                         mapping_method='Choose items for each Target', expected_error=None,
+                         recovery_answers=None, automatic_reference_answers=None,
+                         automatic_input_answers=None):
         with tempfile.TemporaryDirectory(prefix='picker-runtime-input-') as directory:
             root = Path(directory)
             (root / 'notes.md').write_text('# Project notes\n## Details\n', encoding='utf-8')
@@ -4474,7 +4504,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                     'default', 'default', input_format, 'default', 'default',
                     input_mode, input_source]
             if per_target:
-                record_fields.append('Yes')
+                record_fields.append('Multi' if per_target == 'Multi' else 'Yes')
                 if mapping_operator is not None:
                     record_fields.append(mapping_operator)
             if reference_per_target:
@@ -4482,7 +4512,8 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                     record_fields.append('No')
                 if not per_target or mapping_operator is None:
                     record_fields.append('arrow')
-                record_fields.extend(('Yes', reference_mapping_operator))
+                record_fields.extend(('Multi' if reference_per_target == 'Multi' else 'Yes',
+                                      reference_mapping_operator))
             record = '\t'.join(record_fields)
             database = config / 'custom-prompts.tsv'
             database.write_text(record + '\n', encoding='utf-8')
@@ -4502,6 +4533,9 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             errors = []
             input_answers = iter(user_input if isinstance(user_input, list) else [user_input])
             reference_answers = iter(selected_references or [])
+            recoveries = iter(recovery_answers or ['Cancel'])
+            automatic_references = iter(automatic_reference_answers or [selected_references])
+            automatic_inputs = iter(automatic_input_answers or [input_choice])
             def serve():
                 while not stopped.is_set():
                     try:
@@ -4515,18 +4549,32 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                         requests.append(request_data)
                         args = request_data['arguments']
                         title = args[args.index('-p') + 1]
-                        if (title.startswith('Select ') and
+                        if title == 'Automatic matching:':
+                            answer = next(recoveries, 'Cancel')
+                        elif title in ('Reference mapping:', 'User Input mapping:'):
+                            answer = mapping_method
+                        elif (title.startswith('Select ') and
                                 title.endswith(' project items:')):
                             answer = next((item for item in request_data['items']
                                            if title == 'Select User Input project items:' and
-                                           input_choice and input_choice in item),
+                                           isinstance(input_choice, str) and input_choice in item),
                                           request_data['items'][0])
                             if title == 'Select target project items:' and selected_targets:
                                 answer = '\n'.join(next(item for item in request_data['items']
                                                         if name in item) for name in selected_targets)
                             if title.startswith('Select Reference for ') and selected_references:
                                 name = next(reference_answers)
-                                answer = next(item for item in request_data['items'] if name in item)
+                                names = name if isinstance(name, list) else [name]
+                                answer = '\n'.join(next(item for item in request_data['items']
+                                                        if value in item) for value in names)
+                            elif title == 'Select Reference project items:' and selected_references:
+                                selection = next(automatic_references)
+                                answer = '\n'.join(next(item for item in request_data['items']
+                                                        if value in item) for value in selection)
+                            elif title == 'Select User Input project items:' and isinstance(input_choice, list):
+                                selection = next(automatic_inputs)
+                                answer = '\n'.join(next(item for item in request_data['items']
+                                                        if value in item) for value in selection)
                         elif title in ((input_label.strip() or 'Enter your input:'),
                                        'Manual input — ' + (input_label.strip() or 'Enter your input:')) or (
                                            per_target and ' — ' in title and
@@ -4567,6 +4615,8 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                 thread.join(timeout=1)
             self.assertEqual(process.returncode, 0, process.stderr)
             self.assertFalse(errors, errors)
+            if expected_error:
+                self.assertIn(expected_error, process.stderr)
             return (process.stdout, requests,
                     clipboard_log.read_text(encoding='utf-8') if clipboard_log.exists() else None,
                     database.read_text(encoding='utf-8'), record)
@@ -4693,6 +4743,159 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             'targets': 'Yes', 'references': 'Yes', 'reference_per_target': 'Yes',
             'reference_mapping_operator': 'syncs_with', 'reference_format': 'backticks'})
         self.assertIn('- item1 syncs with `reference1`', preview)
+
+    def test_multiple_values_per_target_runtime_and_preview(self):
+        output, _, clipboard, _, _ = self.run_saved_prompt(
+            '{{TASK}}\n{{REFERENCE_ITEMS}}', ['first\nsecond', 'second\nthird'],
+            targets=True, references=True, per_target='Multi', reference_per_target='Multi',
+            selected_targets=['src.py', 'notes.md'],
+            selected_references=[['src.py', 'notes.md'], ['notes.md']])
+        self.assertIn('first, second', output)
+        self.assertIn('second, third', output)
+        self.assertEqual(output.count('Reference only — read-only'), 3)
+        self.assertIsNotNone(clipboard)
+        _, preview = prompt_assembly.sample_assembly('{{USER_INPUT}}\n{{REFERENCE_ITEMS}}', {
+            'targets': 'Yes', 'references': 'Yes', 'requires_user_input': 'Yes',
+            'reference_per_target': 'Multi', 'per_target_user_input': 'Multi'})
+        self.assertIn('reference1', preview)
+        self.assertIn('sample_val_2', preview)
+
+    def test_automatic_mapping_broadcast_and_pairwise(self):
+        for references, manual, expected in (
+                (['notes.md'], 'shared', [('src.py', 'notes.md', 'shared'),
+                                          ('notes.md', 'notes.md', 'shared')]),
+                (['notes.md', 'src.py'], 'first\nsecond',
+                 [('src.py', 'notes.md', 'first'), ('notes.md', 'src.py', 'second')])):
+            with self.subTest(references=references, manual=manual):
+                output, requests, clipboard, _, _ = self.run_saved_prompt(
+                    '{{TASK}}\n{{REFERENCE_ITEMS}}', manual, targets=True, references=True,
+                    per_target=True, reference_per_target=True,
+                    selected_targets=['src.py', 'notes.md'], selected_references=references,
+                    mapping_method='Automatically match selections')
+                for target, reference, value in expected:
+                    self.assertRegex(output, rf'`{re.escape(target)}` -> [^\n]*`{re.escape(reference)}`')
+                    self.assertIn(f'`{target}` -> {value}', output)
+                self.assertIsNotNone(clipboard)
+                confirmation = next(request for request in requests
+                                    if 'Prompt action:' in request['arguments'])
+                summary = confirmation['arguments'][confirmation['arguments'].index('-summary') + 1]
+                self.assertIn('Reference mappings:', summary)
+                self.assertIn('User Input mappings:', summary)
+                self.assertIn('`src.py` ->', summary)
+
+    def test_automatic_source_input_and_mismatched_counts(self):
+        output, _, clipboard, _, _ = self.run_saved_prompt(
+            '{{TASK}}', targets=True, per_target=True, input_mode='source',
+            selected_targets=['src.py', 'notes.md'], input_choice=['notes.md', 'src.py'],
+            mapping_method='Automatically match selections')
+        self.assertIn('`src.py` -> notes.md', output)
+        self.assertIn('`notes.md` -> src.py', output)
+        self.assertIsNotNone(clipboard)
+        output, _, clipboard, _, _ = self.run_saved_prompt(
+            '{{TASK}}', 'one\ntwo\nthree', targets=True, per_target=True,
+            selected_targets=['src.py', 'notes.md'],
+            mapping_method='Automatically match selections')
+        self.assertEqual(output, '')
+        self.assertIsNone(clipboard)
+        output, _, clipboard, _, _ = self.run_saved_prompt(
+            '{{REFERENCE_ITEMS}}', 'unused', targets=True, references=True,
+            reference_per_target=True, selected_targets=['src.py', 'notes.md'],
+            selected_references=['notes.md', 'src.py', 'folder'],
+            mapping_method='Automatically match selections')
+        self.assertEqual(output, '')
+        self.assertIsNone(clipboard)
+
+    def test_mapping_recovery_paths(self):
+        for initial in (['notes.md', 'src.py', 'folder'], ['notes.md', 'src.py']):
+            targets = ['src.py', 'notes.md'] if len(initial) == 3 else ['src.py', 'notes.md', 'folder']
+            for recovery in ('Cancel', 'Choose items for each Target', 'Change automatic selections'):
+                with self.subTest(initial=initial, recovery=recovery):
+                    output, requests, clipboard, _, _ = self.run_saved_prompt(
+                        '{{REFERENCE_ITEMS}}', 'unused', targets=True, references=True,
+                        reference_per_target=True, selected_targets=targets,
+                        selected_references=['notes.md'] * len(targets),
+                        automatic_reference_answers=[initial, ['notes.md']],
+                        recovery_answers=[recovery], mapping_method='Automatically match selections')
+                    dialog = next(request for request in requests if '-mapping-recovery' in request['arguments'])
+                    message = dialog['arguments'][dialog['arguments'].index('-mapping-recovery') + 1]
+                    self.assertIn(f'{len(initial)} References for {len(targets)} Targets', message)
+                    if recovery == 'Cancel':
+                        self.assertEqual(output, '')
+                        self.assertIsNone(clipboard)
+                    else:
+                        self.assertIsNotNone(clipboard)
+                        self.assertEqual(output.count('Reference only — read-only'), len(targets))
+                        self.assertEqual(sum('Select Reference project items:' in req['arguments'] for req in requests),
+                                         2 if recovery == 'Change automatic selections' else 1)
+
+    def test_user_input_mapping_recovery(self):
+        for recovery in ('Cancel', 'Choose items for each Target', 'Change automatic selections'):
+            with self.subTest(recovery=recovery):
+                values = ['one\ntwo\nthree', 'first', 'second'] if recovery == 'Choose items for each Target' else ['one\ntwo\nthree', 'shared']
+                output, requests, clipboard, _, _ = self.run_saved_prompt(
+                    '{{TASK}}', values, targets=True, per_target=True,
+                    selected_targets=['src.py', 'notes.md'], recovery_answers=[recovery],
+                    mapping_method='Automatically match selections')
+                self.assertTrue(any('-mapping-recovery' in req['arguments'] for req in requests))
+                if recovery == 'Cancel':
+                    self.assertEqual(output, '')
+                    self.assertIsNone(clipboard)
+                else:
+                    self.assertIsNotNone(clipboard)
+                    self.assertIn('`src.py` ->', output)
+                    self.assertIn('`notes.md` ->', output)
+
+    def test_mapping_dialog_dismissals_cancel(self):
+        for response in (-4, -6, -7, 0):
+            self.assertEqual(picker.mapping_recovery_response(response, 2, 1), 'Cancel')
+        self.assertEqual(picker.mapping_recovery_response(2, 2, 1), 'Choose items for each Target')
+        self.assertEqual(picker.mapping_recovery_response(1, 2, 1), 'Change automatic selections')
+
+    def test_source_input_mapping_retries_after_mismatch(self):
+        output, requests, clipboard, _, _ = self.run_saved_prompt(
+            '{{TASK}}', targets=True, per_target=True, input_mode='source',
+            selected_targets=['src.py', 'notes.md'], input_choice=['src.py'],
+            automatic_input_answers=[['src.py', 'notes.md', 'folder'], ['notes.md']],
+            recovery_answers=['Change automatic selections'],
+            mapping_method='Automatically match selections')
+        self.assertTrue(any('-mapping-recovery' in req['arguments'] for req in requests))
+        self.assertIsNotNone(clipboard)
+        self.assertIn('`src.py` -> notes.md', output)
+        self.assertIn('`notes.md` -> notes.md', output)
+
+    def test_single_target_accepts_multiple_items_for_both_roles(self):
+        output, _, clipboard, _, _ = self.run_saved_prompt(
+            '{{TASK}}\n{{REFERENCE_ITEMS}}', 'one\ntwo', targets=True, references=True,
+            per_target=True, reference_per_target=True, selected_targets=['src.py'],
+            selected_references=[['notes.md', 'src.py']])
+        self.assertIn('`src.py` -> one, two', output)
+        self.assertEqual(output.count('Reference only — read-only'), 2)
+        self.assertIsNotNone(clipboard)
+
+    def test_automatic_source_manual_broadcasts_each_component(self):
+        output, _, clipboard, _, _ = self.run_saved_prompt(
+            '{{TASK}}', 'first\nsecond', targets=True, per_target=True,
+            input_mode='source_manual', selected_targets=['src.py', 'notes.md'],
+            input_choice=['src.py'], mapping_method='Automatically match selections')
+        self.assertIn('`src.py` -> Selected item:\nsrc.py\nManual input:\nfirst', output)
+        self.assertIn('`notes.md` -> Selected item:\nsrc.py\nManual input:\nsecond', output)
+        self.assertIsNotNone(clipboard)
+
+    def test_resolved_mapping_preview_preserves_formatted_values(self):
+        references = '- target1 -> ref1, ref2\n- target2 -> ref2'
+        inputs = '- target1 -> `one, two`\n- target2 -> `two`'
+        _, preview = prompt_assembly.sample_assembly('{{REFERENCE_ITEMS}}\n{{USER_INPUT}}', {
+            'targets': 'Yes', 'references': 'Yes', 'requires_user_input': 'Yes',
+            'reference_per_target': 'Yes', 'per_target_user_input': 'Yes',
+            'reference_items': references, 'user_input': inputs, 'input_format': 'backticks'})
+        self.assertTrue(preview.endswith(references + '\n' + inputs))
+
+    def test_editor_uses_only_one_mapping_toggle_per_role(self):
+        source = path.read_text(encoding='utf-8')
+        self.assertIn("Gtk.CheckButton(label='Per-Target Input')", source)
+        self.assertIn("Gtk.CheckButton(label='Per-Target Reference')", source)
+        self.assertNotIn('Allow multiple values per Target', source)
+        self.assertNotIn('Allow multiple References per Target', source)
 
     def test_source_and_manual_are_distinct_at_fallback(self):
         output, _, _, _, _ = self.run_saved_prompt(

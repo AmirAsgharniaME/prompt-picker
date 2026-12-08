@@ -295,8 +295,8 @@ def append_prompt_edit_record_fields(values):
         record['reference_mapping_operator'] = values[52] if len(values) > 52 and values[52] in prompt_assembly.MAPPING_OPERATORS else 'arrow'
         if (record['input_mode'] not in ('manual', 'source', 'source_manual') or
                 record['input_item_source'] not in ITEM_SOURCE_OPTIONS or
-                record['per_target_user_input'] not in ('Yes', 'No') or
-                record['reference_per_target'] not in ('Yes', 'No')):
+                record['per_target_user_input'] not in ('Yes', 'No', 'Multi') or
+                record['reference_per_target'] not in ('Yes', 'No', 'Multi')):
             return None
         if record['reference_item_source'] not in ITEM_SOURCE_OPTIONS:
             return None
@@ -938,6 +938,14 @@ def error_message_request(arguments):
     return title, arguments[index]
 
 
+def mapping_recovery_response(response, choose_response, retry_response):
+    if response == choose_response:
+        return 'Choose items for each Target'
+    if response == retry_response:
+        return 'Change automatic selections'
+    return 'Cancel'
+
+
 def attach_category_order_controls(grid, Gtk, position, count, adding=False):
     """Add a bounded order selector to the category editor."""
     order_combo = Gtk.ComboBoxText()
@@ -1550,6 +1558,23 @@ def run_window(script):
             if self.closing or request['generation'] != str(self.generation):
                 conn.close()
                 return False
+            arguments = request['arguments']
+            if '-mapping-recovery' in arguments:
+                index = arguments.index('-mapping-recovery') + 1
+                if index < len(arguments):
+                    dialog = Gtk.MessageDialog(
+                        transient_for=self, flags=Gtk.DialogFlags.MODAL,
+                        message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.NONE,
+                        text=arguments[index])
+                    dialog.set_title('Automatic matching')
+                    dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
+                    dialog.add_button('Change automatic selections', 1)
+                    dialog.add_button('Choose items for each Target', 2)
+                    dialog.set_default_response(Gtk.ResponseType.CANCEL)
+                    response = dialog.run()
+                    dialog.destroy()
+                    self.reply(conn, mapping_recovery_response(response, 2, 1))
+                    return False
             confirmation = confirmation_request(request['arguments'])
             if confirmation:
                 self.show_worker_confirmation(conn, *confirmation)
@@ -2393,8 +2418,8 @@ def run_window(script):
 
             input_required = Gtk.CheckButton(label='User Input')
             input_required.set_active(record['requires_user_input'] == 'Yes')
-            per_target_input = Gtk.CheckButton(label='Per-Target Input (Map 1:1 to Targets)')
-            per_target_input.set_active(record.get('per_target_user_input', 'No') == 'Yes')
+            per_target_input = Gtk.CheckButton(label='Per-Target Input')
+            per_target_input.set_active(record.get('per_target_user_input', 'No') != 'No')
 
             settings_grid = Gtk.Grid(column_spacing=10, row_spacing=8)
             option_groups = {}
@@ -2474,8 +2499,8 @@ def run_window(script):
                 mapping_combo.append(operator_id, operator_label)
             mapping_combo.set_active_id(record.get('mapping_operator', 'arrow'))
             mapping_row.pack_start(mapping_combo, False, False, 0)
-            per_target_reference = Gtk.CheckButton(label='Per-Target Reference (Map 1:1 to Targets)')
-            per_target_reference.set_active(record.get('reference_per_target', 'No') == 'Yes')
+            per_target_reference = Gtk.CheckButton(label='Per-Target Reference')
+            per_target_reference.set_active(record.get('reference_per_target', 'No') != 'No')
             reference_mapping_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             reference_mapping_row.set_margin_start(20)
             reference_mapping_row.pack_start(Gtk.Label(label='Mapping Operator:', xalign=0), False, False, 0)
@@ -2513,6 +2538,9 @@ def run_window(script):
             input_item_source_combo = attach_item_source(
                 option_groups['input'], Gtk, 0, 'User Input Source:', input_required,
                 record.get('input_item_source', 'tree'), row=0)
+            option_groups['input'].reorder_child(input_mode_row, 1)
+            option_groups['input'].reorder_child(input_item_source_combo.get_parent(), 2)
+            option_groups['input'].reorder_child(input_label_row, 3)
 
             def update_input_mode_controls(*_args):
                 enabled = input_required.get_active()
