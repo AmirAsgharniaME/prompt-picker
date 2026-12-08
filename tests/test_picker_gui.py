@@ -314,6 +314,35 @@ class PickerGuiTests(unittest.TestCase):
         output, _ = self.app.communicate(timeout=8)
         self.assertIn('Selected item:\nFILEPATH.md\nManual input:\nAdditional details', output)
 
+    def test_per_target_input_is_labeled_and_assembled(self):
+        store = self.root / 'config' / 'prompt-picker'
+        store.mkdir(parents=True, exist_ok=True)
+        encode = lambda value: base64.b64encode(value.encode()).decode()
+        fields = [
+            'pair-input', encode('Root Switch Test'), encode('Pair Input'),
+            'Yes', '-', 'No', '-', encode('Apply {{USER_INPUT}}.'), 'Yes',
+            encode('New name'), encode('{{USER_INPUT}}'), 'top', 'top', 'top',
+            'No', 'No', 'bottom', 'tree', 'bottom', 'tree', '-', '-',
+            'default', 'default', 'default', 'default', 'default', 'manual', 'tree', 'Yes',
+        ]
+        (store / 'custom-prompts.tsv').write_text('\t'.join(fields) + '\n')
+        self.restart_picker()
+        self.open_project_prompt_category('alpha')
+        self.type_text('Pair Input')
+        self.keys('Return')
+        self.wait_menu('Select target project items:', 1)
+        self.keys('Return', 'Right', 'Return')
+        dialog = self.wait_dialog('New name — FILEPATH.md')
+        self.xdo('windowactivate', '--sync', dialog)
+        self.xdo('mousemove', '--window', dialog, '300', '250')
+        self.xdo('click', '1')
+        self.type_text('new-name.md')
+        self.keys('ctrl+Return')
+        self.wait_menu('Prompt action:', 1)
+        self.keys('Return')
+        output, _ = self.app.communicate(timeout=8)
+        self.assertIn('- the Markdown file `FILEPATH.md` -> new-name.md', output)
+
     def test_legacy_companion_git_status_survives_editing(self):
         store = self.root / 'config' / 'prompt-picker'
         store.mkdir(parents=True, exist_ok=True)

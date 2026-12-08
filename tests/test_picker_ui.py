@@ -2151,7 +2151,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
                        reference_item_source=None, target_label='', reference_label='',
                        target_format='default', reference_format='default',
                        input_format='default', git_diff_format='default',
-                       git_status_format='default', input_mode=None, input_item_source='tree'):
+                       git_status_format='default', input_mode=None, input_item_source='tree',
+                       per_target=False):
         state = {'created_category': False, 'created_prompt': False}
         encoded_body = base64.b64encode(body.encode()).decode()
         encoded_label = base64.b64encode(input_prompt_label.encode()).decode() or '-'
@@ -2171,6 +2172,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
              git_diff_format, git_status_format))
         if input_mode is not None:
             create_payload += '\t' + input_mode + '\t' + input_item_source
+        if per_target:
+            create_payload += '\t-\tYes'
 
         def choose(request_data, _index):
             title = self.menu_title(request_data)
@@ -2776,6 +2779,91 @@ class PromptDeleteFlowTests(unittest.TestCase):
             return None
         self.run_picker(config.name, inspect)
 
+    def test_per_target_catalog_round_trip_and_disabled_dependencies(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        self.make_empty_prompt_catalog(config)
+        database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
+        self.run_add_prompt(config.name, placement='New Category', category='Pairs',
+                            targets='Yes', requires_user_input='Yes', input_mode='manual',
+                            per_target=True)
+        row = next(line.split('\t') for line in database.read_text().splitlines()
+                   if not line.startswith('#'))
+        self.assertEqual(row[27:30], ['manual', 'tree', 'Yes'])
+        payload = self.prompt_edit_payload(
+            row[0], 'Pairs', 'Added Prompt', 'Body', targets='Yes',
+            requires_user_input='Yes', input_mode='manual') + '\t-\tYes'
+        requests, _ = self.run_prompt_order_flow(config.name, 'Pairs', payload)
+        for request in requests:
+            args = request['arguments']
+            if '-prompt-edit-records' in args:
+                records = picker.decode_prompt_edit_records(args[args.index('-prompt-edit-records') + 1])
+                if records:
+                    self.assertEqual(records[0]['per_target_user_input'], 'Yes')
+        row = next(line.split('\t') for line in database.read_text().splitlines()
+                   if not line.startswith('#'))
+        self.assertEqual(row[29], 'Yes')
+        rename = '\x1cCATEGORY_EDIT\x1c' + '\t'.join((
+            self.encoded('Pairs'), self.encoded('Renamed Pairs'), 'First', '1'))
+        def rename_category(request_data, _index):
+            if self.menu_title(request_data) == 'Prompts:' and 'Pairs' in request_data['items']:
+                return rename
+            return None
+        self.run_picker(config.name, rename_category)
+        row = next(line.split('\t') for line in database.read_text().splitlines()
+                   if not line.startswith('#'))
+        self.assertEqual(row[29], 'Yes')
+        payload = self.prompt_edit_payload(
+            row[0], 'Renamed Pairs', 'Added Prompt', 'Body', targets='No',
+            requires_user_input='Yes', input_mode='manual') + '\t-\tYes'
+        self.run_prompt_order_flow(config.name, 'Renamed Pairs', payload)
+        row = next(line.split('\t') for line in database.read_text().splitlines()
+                   if not line.startswith('#'))
+        self.assertLess(len(row), 30)
+        payload = self.prompt_edit_payload(
+            row[0], 'Renamed Pairs', 'Added Prompt', 'Body', targets='Yes',
+            requires_user_input='No', input_mode='manual') + '\t-\tYes'
+        self.run_prompt_order_flow(config.name, 'Renamed Pairs', payload)
+        row = next(line.split('\t') for line in database.read_text().splitlines()
+                   if not line.startswith('#'))
+        self.assertLess(len(row), 30)
+
+    def test_seed_rename_opts_in_to_per_target_input(self):
+        rows = catalog_prompt_rows(self.script.with_name('default-prompts.tsv').read_text())
+        rename = next(row for row in rows if row[0] == 'git.rename')
+        self.assertEqual(rename[29], 'Yes')
+        self.assertTrue(all(len(row) < 30 for row in rows if row[0] != 'git.rename'))
+        body = base64.b64decode(rename[7]).decode()
+        self.assertEqual(body.count('{{USER_INPUT}}'), 1)
+        self.assertIn('\n{{USER_INPUT}}\n', body)
+        pairs = '\n'.join(prompt_assembly.format_input_pair(
+            target, value, 'backticks', 'New Name') for target, value in
+            (('first.py', 'one.py'), ('second.py', 'two.py')))
+        assembled = prompt_assembly.assemble_prompt(
+            body, requires_user_input=True, user_input=pairs)
+        self.assertIn('- first.py -> `one.py`\n- second.py -> `two.py`', assembled)
+        self.assertNotIn('{{USER_INPUT}}', assembled)
+
+    def test_sync_preserves_per_target_catalog_flag(self):
+        with tempfile.TemporaryDirectory(prefix='picker-pair-sync-') as directory:
+            root = Path(directory)
+            script = root / 'prompt_picker.sh'
+            shutil.copyfile(self.script, script)
+            shutil.copyfile(self.script.with_name('prompt_assembly.py'), root / 'prompt_assembly.py')
+            shutil.copyfile(self.script.with_name('prompt_groups.py'), root / 'prompt_groups.py')
+            store = root / 'config' / 'prompt-picker'
+            store.mkdir(parents=True)
+            row = next(row for row in catalog_prompt_rows(
+                self.script.with_name('default-prompts.tsv').read_text()) if row[0] == 'git.rename')
+            catalog = '\t'.join(row) + '\n'
+            (store / 'custom-prompts.tsv').write_text(catalog)
+            environment = os.environ.copy()
+            environment['XDG_CONFIG_HOME'] = str(root / 'config')
+            result = subprocess.run(['bash', str(script), '--sync-default-prompts'], cwd=root,
+                                    env=environment, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / 'default-prompts.tsv').read_text(), catalog)
+
     def test_legacy_catalog_row_defaults_all_content_formats_without_rewrite(self):
         config = self.make_no_list_config()
         self.addCleanup(config.cleanup)
@@ -2803,6 +2891,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual([state['record'][key] for key in (
             'target_format', 'reference_format', 'input_format',
             'git_diff_format', 'git_status_format')], ['default'] * 5)
+        self.assertEqual(state['record']['per_target_user_input'], 'No')
         self.assertEqual(database.read_text(), legacy + '\n')
 
     def test_target_and_reference_labels_round_trip_through_catalog(self):
@@ -3547,7 +3636,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(seeded.read_bytes(), self.script.with_name('default-prompts.tsv').read_bytes())
         rows = catalog_prompt_rows(seeded.read_text())
         self.assertEqual(len(rows), len(catalog_prompt_rows(self.script.with_name('default-prompts.tsv').read_text())))
-        self.assertTrue(all(len(row) in (19, 20, 21, 22, 23, 24, 25, 26, 27) for row in rows))
+        self.assertTrue(all(len(row) in (19, 20, 21, 22, 23, 24, 25, 26, 27, 30) for row in rows))
         self.assertTrue(all(row[18] == 'bottom' for row in rows))
         self.assertEqual(len({row[0] for row in rows}), len(rows))
         self.assertEqual(len({base64.b64decode(row[1]).decode() for row in rows}), 11)
@@ -4161,7 +4250,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                          input_label='Describe the task:', item_sources=None,
                          target_label='', reference_label='', input_mode='manual',
                          input_source='tree', input_format='default', input_choice=None,
-                         initialize_git=True):
+                         initialize_git=True, per_target=False, selected_targets=None):
         with tempfile.TemporaryDirectory(prefix='picker-runtime-input-') as directory:
             root = Path(directory)
             (root / 'notes.md').write_text('# Project notes\n## Details\n', encoding='utf-8')
@@ -4201,12 +4290,14 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                     record_fields.extend((
                         self.encoded(target_label) or '-',
                         self.encoded(reference_label) or '-'))
-            if input_mode != 'manual' or input_format != 'default':
+            if input_mode != 'manual' or input_format != 'default' or per_target:
                 record_fields = record_fields[:11] + [input_placement or 'bottom',
                     target_placement or 'bottom', source_placement or 'bottom',
                     'No', 'No', 'bottom', 'tree', 'bottom', 'tree', '-', '-',
                     'default', 'default', input_format, 'default', 'default',
                     input_mode, input_source]
+            if per_target:
+                record_fields.append('Yes')
             record = '\t'.join(record_fields)
             database = config / 'custom-prompts.tsv'
             database.write_text(record + '\n', encoding='utf-8')
@@ -4224,6 +4315,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             stopped = threading.Event()
             requests = []
             errors = []
+            input_answers = iter(user_input if isinstance(user_input, list) else [user_input])
             def serve():
                 while not stopped.is_set():
                     try:
@@ -4243,9 +4335,14 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                                            if title == 'Select User Input project items:' and
                                            input_choice and input_choice in item),
                                           request_data['items'][0])
+                            if title == 'Select target project items:' and selected_targets:
+                                answer = '\n'.join(next(item for item in request_data['items']
+                                                        if name in item) for name in selected_targets)
                         elif title in ((input_label.strip() or 'Enter your input:'),
-                                       'Manual input — ' + (input_label.strip() or 'Enter your input:')):
-                            answer = user_input
+                                       'Manual input — ' + (input_label.strip() or 'Enter your input:')) or (
+                                           per_target and ' — ' in title and
+                                           (title.startswith(input_label) or title.startswith('Manual input — '))):
+                            answer = next(input_answers, None)
                         elif title == 'Prompt action:':
                             answer = 'Generate prompt'
                         else:
@@ -4298,6 +4395,74 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                 self.assertIn('`' + expected + '`', output)
                 self.assertFalse(any('Describe the task:' in request['arguments']
                                      for request in requests))
+
+    def test_per_target_inputs_pair_single_and_multiple_targets(self):
+        for targets, values in ((['src.py'], ['new.py']),
+                                (['src.py', 'notes.md'], ['new.py', 'new.md'])):
+            with self.subTest(targets=targets):
+                output, requests, clipboard, _, _ = self.run_saved_prompt(
+                    '{{TASK}}', values, targets=True, per_target=True,
+                    selected_targets=targets, input_format='backticks')
+                for target, value in zip(targets, values):
+                    self.assertIn(f'`{target}` -> `{value}`', output)
+                self.assertEqual(output.count(' -> '), len(targets))
+                self.assertIsNotNone(clipboard)
+                self.assertEqual(sum(' — ' in request['arguments'][request['arguments'].index('-p') + 1]
+                                     for request in requests), len(targets))
+
+    def test_per_target_cancel_or_empty_does_not_generate(self):
+        for values in (['first', None], ['first', '']):
+            with self.subTest(values=values):
+                output, requests, clipboard, _, _ = self.run_saved_prompt(
+                    '{{TASK}}', values, targets=True, per_target=True,
+                    selected_targets=['src.py', 'notes.md'])
+                self.assertEqual(output, '')
+                self.assertIsNone(clipboard)
+                self.assertFalse(any('Prompt action:' in request['arguments'] for request in requests))
+
+    def test_per_target_source_modes_collect_for_each_target(self):
+        for mode, values in (('source', None), ('source_manual', ['first', 'second'])):
+            with self.subTest(mode=mode):
+                output, requests, clipboard, _, _ = self.run_saved_prompt(
+                    '{{TASK}}', values, targets=True, per_target=True,
+                    selected_targets=['src.py', 'notes.md'], input_mode=mode)
+                self.assertEqual(output.count(' -> '), 2)
+                self.assertIsNotNone(clipboard)
+                source_menus = [request for request in requests if any(
+                    title.startswith('Select User Input for ') for title in request['arguments'])]
+                self.assertEqual(len(source_menus), 2)
+                if mode == 'source_manual':
+                    self.assertIn('Manual input:\nfirst', output)
+                    self.assertIn('Manual input:\nsecond', output)
+
+    def test_per_target_flag_without_targets_uses_global_input(self):
+        output, _, clipboard, _, _ = self.run_saved_prompt(
+            '{{TASK}}', 'global value', per_target=True)
+        self.assertIn('global value', output)
+        self.assertNotIn('Target:', output)
+        self.assertIsNotNone(clipboard)
+
+    def test_per_target_preview_and_validation(self):
+        _, preview = prompt_assembly.sample_assembly('{{USER_INPUT}}', {
+            'targets': 'Yes', 'requires_user_input': 'Yes', 'per_target_user_input': 'Yes',
+            'input_format': 'backticks', 'input_prompt_label': 'New Name'})
+        self.assertIn('- item1 -> `sample_val_1`\n- item2 -> `sample_val_2`', preview)
+        self.assertNotIn('{{USER_INPUT}}', preview)
+        for label in ('', '  ', 'Enter your input:', 'New Name'):
+            self.assertEqual(prompt_assembly.format_input_pair('file', 'name', 'backticks', label),
+                             '- file -> `name`')
+        self.assertEqual(prompt_assembly.format_input_pair('file', 'name', 'raw'),
+                         '- file -> name')
+        _, fallback = prompt_assembly.sample_assembly('Body', {
+            'targets': 'Yes', 'requires_user_input': 'Yes', 'per_target_user_input': 'Yes',
+            'input_format': 'backticks', 'input_placement': 'bottom'})
+        self.assertTrue(fallback.endswith('- item1 -> `sample_val_1`\n- item2 -> `sample_val_2`'))
+        for target, value in (('', 'name'), ('target', ''), ('target', '  ')):
+            with self.assertRaises(ValueError):
+                prompt_assembly.format_input_pair(target, value)
+        _, disabled = prompt_assembly.sample_assembly('{{USER_INPUT}}', {
+            'targets': 'No', 'requires_user_input': 'Yes', 'per_target_user_input': 'Yes'})
+        self.assertEqual(disabled, '{{USER_INPUT}}')
 
     def test_source_and_manual_are_distinct_at_fallback(self):
         output, _, _, _, _ = self.run_saved_prompt(

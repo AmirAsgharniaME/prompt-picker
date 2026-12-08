@@ -277,6 +277,13 @@ def user_input_selection(candidates):
     return '\n'.join(values)
 
 
+def format_input_pair(target, user_input, content_format='default', input_label=''):
+    """Render one target and its required input as a distinct pair."""
+    if not target.strip() or not user_input.strip() or content_format not in CONTENT_FORMATS:
+        raise ValueError('Each target requires a non-empty input')
+    return f'- {target} -> {_wrap_content(user_input, content_format)}'
+
+
 def _join_descriptions(descriptions):
     if len(descriptions) < 2:
         return ''.join(descriptions)
@@ -554,6 +561,17 @@ def sample_assembly(body, context):
         input_preview = _wrap_content('Selected item:\n' + DEFAULT_INPUT_PLACEHOLDER +
                                       '\nManual input:\n' + DEFAULT_INPUT_PLACEHOLDER,
                                       formats['input_format'])
+    if targets and requires_input and context.get('per_target_user_input') == 'Yes':
+        pairs = []
+        for index in (1, 2):
+            example_input = f'sample_val_{index}'
+            if context.get('input_mode') == 'source_manual':
+                example_input = (f'Selected item:\nExample item {index}\n'
+                                 f'Manual input:\nsample_val_{index}')
+            pairs.append(format_input_pair(
+                _wrap_content(f'item{index}', formats['target_format']),
+                example_input, formats['input_format'], context.get('input_prompt_label', '')))
+        input_preview = '\n'.join(pairs)
     diff_preview = _wrap_content(GIT_DIFF_PLACEHOLDER, formats['git_diff_format'])
     status_preview = _wrap_content(GIT_STATUS_PLACEHOLDER, formats['git_status_format'])
 
@@ -670,6 +688,15 @@ def sample_assembly(body, context):
 
 
 def _cli():
+    if sys.argv[1:] == ['--format-input-pair']:
+        try:
+            fields = sys.stdin.buffer.read().split(b'\0')
+            if len(fields) not in (4, 5) or fields[-1]:
+                return 2
+            sys.stdout.write(format_input_pair(*(field.decode('utf-8') for field in fields[:-1])))
+        except (ValueError, UnicodeDecodeError):
+            return 2
+        return 0
     if sys.argv[1:] == ['--user-input-selection']:
         try:
             sys.stdout.write(user_input_selection(json.load(sys.stdin)))
