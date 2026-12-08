@@ -253,6 +253,30 @@ def _candidate_description(locator, content_format='default'):
     return ''
 
 
+def user_input_selection(candidates):
+    """Resolve selected project items without assigning them another context role."""
+    if not isinstance(candidates, list) or not candidates:
+        raise ValueError('No User Input items selected')
+    values = []
+    for candidate in candidates:
+        locator = _candidate_locator(candidate)
+        kind = locator.get('kind')
+        if kind == 'branch':
+            value = locator.get('name')
+        elif kind == 'heading':
+            heading = locator.get('heading')
+            path = locator.get('parent_file') or locator.get('path')
+            value = f'{heading} ({path})' if heading and path else None
+        elif kind in ('file', 'directory'):
+            value = locator.get('path')
+        else:
+            value = None
+        if not isinstance(value, str) or not value:
+            raise ValueError('Invalid User Input item')
+        values.append(value)
+    return '\n'.join(values)
+
+
 def _join_descriptions(descriptions):
     if len(descriptions) < 2:
         return ''.join(descriptions)
@@ -413,17 +437,19 @@ def assemble_prompt(body, context_block='', has_sections=False,
         input_token = placeholder or DEFAULT_INPUT_PLACEHOLDER
         explicit_target = bool(target and TARGET_ITEMS_PLACEHOLDER in body)
         explicit_reference = bool(reference and REFERENCE_ITEMS_PLACEHOLDER in body)
-        explicit_input = bool(
-            requires_user_input and input_token in body and
-            not ((input_token == TARGET_ITEMS_PLACEHOLDER and explicit_target) or
-                 (input_token == REFERENCE_ITEMS_PLACEHOLDER and explicit_reference)))
+        input_tokens = tuple(dict.fromkeys((input_token, DEFAULT_INPUT_PLACEHOLDER)))
+        placed_input_tokens = [token for token in input_tokens if token in body and
+                               not (token == TARGET_ITEMS_PLACEHOLDER and explicit_target) and
+                               not (token == REFERENCE_ITEMS_PLACEHOLDER and explicit_reference)]
+        explicit_input = bool(requires_user_input and placed_input_tokens)
         replacements = {}
         if explicit_target:
             replacements[TARGET_ITEMS_PLACEHOLDER] = target
         if explicit_reference:
             replacements[REFERENCE_ITEMS_PLACEHOLDER] = reference
         if explicit_input:
-            replacements[input_token] = _wrap_content(user_input, input_format)
+            for token in placed_input_tokens:
+                replacements[token] = _wrap_content(user_input, input_format)
         (git_replacements, explicit_git_diff, explicit_git_status,
          git_diff_block, git_status_block) = _git_context_replacements(
             body, git_diff, git_status, git_diff_format, git_status_format)
@@ -466,8 +492,11 @@ def assemble_prompt(body, context_block='', has_sections=False,
     if requires_user_input:
         token = placeholder or DEFAULT_INPUT_PLACEHOLDER
         label = sanitize_input_label(input_label)
-        if token in result:
-            result = result.replace(token, _wrap_content(user_input, input_format))
+        input_tokens = tuple(dict.fromkeys((token, DEFAULT_INPUT_PLACEHOLDER)))
+        if any(input_token in result for input_token in input_tokens):
+            result = _replace_context_tokens(result, {
+                input_token: _wrap_content(user_input, input_format)
+                for input_token in input_tokens})
         elif user_input:
             input_section = f'## User Input — {label}\n{_wrap_content(user_input, input_format)}'
             if input_placement == 'top':
@@ -502,7 +531,7 @@ def assemble_prompt(body, context_block='', has_sections=False,
 def needs_placeholder_warning(body, requires_user_input, placeholder):
     """Return whether enabled runtime input has no replacement token in the body."""
     token = placeholder or DEFAULT_INPUT_PLACEHOLDER
-    return bool(requires_user_input and token not in body)
+    return bool(requires_user_input and token not in body and DEFAULT_INPUT_PLACEHOLDER not in body)
 
 
 def sample_assembly(body, context):
@@ -521,6 +550,10 @@ def sample_assembly(body, context):
     target_preview = _wrap_content(TARGET_ITEMS_PLACEHOLDER, formats['target_format'])
     reference_preview = _wrap_content(REFERENCE_ITEMS_PLACEHOLDER, formats['reference_format'])
     input_preview = _wrap_content(DEFAULT_INPUT_PLACEHOLDER, formats['input_format'])
+    if context.get('input_mode') == 'source_manual':
+        input_preview = _wrap_content('Selected item:\n' + DEFAULT_INPUT_PLACEHOLDER +
+                                      '\nManual input:\n' + DEFAULT_INPUT_PLACEHOLDER,
+                                      formats['input_format'])
     diff_preview = _wrap_content(GIT_DIFF_PLACEHOLDER, formats['git_diff_format'])
     status_preview = _wrap_content(GIT_STATUS_PLACEHOLDER, formats['git_status_format'])
 
@@ -637,6 +670,12 @@ def sample_assembly(body, context):
 
 
 def _cli():
+    if sys.argv[1:] == ['--user-input-selection']:
+        try:
+            sys.stdout.write(user_input_selection(json.load(sys.stdin)))
+        except (ValueError, TypeError, AttributeError):
+            return 2
+        return 0
     if len(sys.argv) == 3 and sys.argv[1] in (
             '--git-diff', '--last-commit-diff', '--git-status'):
         capture = {

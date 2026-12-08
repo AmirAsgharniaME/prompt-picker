@@ -147,7 +147,7 @@ def menu_stream_client():
 
 def append_prompt_edit_record_fields(values):
     """Decode a packed set of raw edit records from the Bash worker."""
-    if len(values) not in (19, 25, 27, 31, 33, 37, 38, 39, 40, 41, 42, 47):
+    if len(values) not in (19, 25, 27, 31, 33, 37, 38, 39, 40, 41, 42, 47, 49):
         return None
     try:
         row, kind, prompt_id, category, name = values[:5]
@@ -174,7 +174,7 @@ def append_prompt_edit_record_fields(values):
             'input_format': 'default', 'git_diff_format': 'default',
             'git_status_format': 'default',
         }
-        if len(values) in (33, 37, 38, 39, 40, 41, 42, 47):
+        if len(values) in (33, 37, 38, 39, 40, 41, 42, 47, 49):
             (record['requires_user_input'], record['input_prompt_label'],
              record['input_placeholder'], record['default_requires_user_input'],
              record['default_input_prompt_label'], record['default_input_placeholder'],
@@ -237,7 +237,7 @@ def append_prompt_edit_record_fields(values):
                 record.get('default_git_status_placement', 'bottom') not in ('top', 'bottom') or
                 record.get('git_diff_placement', 'bottom') not in ('top', 'bottom')):
             return None
-        if len(values) == 47:
+        if len(values) >= 47:
             (record['target_format'], record['reference_format'], record['input_format'],
              record['git_diff_format'], record['git_status_format']) = values[42:47]
         if any(record[key] not in dict(CONTENT_FORMAT_OPTIONS) for key in
@@ -250,6 +250,11 @@ def append_prompt_edit_record_fields(values):
             (values[39] if len(values) > 39 else '') or record['item_source'])
         record['target_label'] = values[40] if len(values) > 40 else ''
         record['reference_label'] = values[41] if len(values) > 41 else ''
+        record['input_mode'] = values[47] if len(values) > 47 else 'manual'
+        record['input_item_source'] = values[48] if len(values) > 48 else 'tree'
+        if (record['input_mode'] not in ('manual', 'source', 'source_manual') or
+                record['input_item_source'] not in ITEM_SOURCE_OPTIONS):
+            return None
         if record['reference_item_source'] not in ITEM_SOURCE_OPTIONS:
             return None
         record['source_placement'] = record['reference_placement']
@@ -262,7 +267,7 @@ def append_prompt_edit_record_fields(values):
 def decode_prompt_edit_records(records_text):
     """Decode packed edit rows, retaining support for the original row format."""
     version = records_text[:records_text.find(':') + 1]
-    if version not in ('v1:', 'v2:', 'v3:', 'v4:', 'v5:', 'v6:', 'v7:', 'v8:', 'v9:', 'v10:', 'v11:'):
+    if version not in ('v1:', 'v2:', 'v3:', 'v4:', 'v5:', 'v6:', 'v7:', 'v8:', 'v9:', 'v10:', 'v11:', 'v12:'):
         return [record for record in
                 (decode_prompt_edit_record(line) for line in records_text.splitlines())
                 if record]
@@ -275,7 +280,7 @@ def decode_prompt_edit_records(records_text):
         fields.pop()
     width = {'v1:': 19, 'v2:': 25, 'v3:': 27, 'v4:': 31,
              'v5:': 33, 'v6:': 37, 'v7:': 38, 'v8:': 39, 'v9:': 40,
-             'v10:': 42, 'v11:': 47}[version]
+             'v10:': 42, 'v11:': 47, 'v12:': 49}[version]
     if not fields or len(fields) % width:
         return []
     records = []
@@ -853,6 +858,8 @@ def prompt_creation_action_payload(fields):
                          for value in fields[21:23])
     if len(fields) > 27:
         encoded += tuple(fields[23:28])
+    if len(fields) > 29:
+        encoded += tuple(fields[28:30])
     return '\x1cCREATE_PROMPT\x1c' + '\t'.join(encoded)
 
 
@@ -2357,6 +2364,15 @@ def run_window(script):
             input_label_row.pack_start(input_label_title, False, False, 0)
             input_label_row.pack_start(input_label_entry, False, False, 0)
             option_groups['input'].pack_start(input_label_row, False, False, 0)
+            input_mode_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            input_mode_row.pack_start(Gtk.Label(label='User Input Mode:', xalign=0), False, False, 0)
+            input_mode_combo = Gtk.ComboBoxText()
+            for mode_id, mode_label in (('manual', 'Manual'), ('source', 'Source'),
+                                        ('source_manual', 'Source + Manual')):
+                input_mode_combo.append(mode_id, mode_label)
+            input_mode_combo.set_active_id(record.get('input_mode', 'manual'))
+            input_mode_row.pack_start(input_mode_combo, False, False, 0)
+            option_groups['input'].pack_start(input_mode_row, False, False, 0)
             input_placeholder_entry = Gtk.Entry()
             input_placeholder_entry.set_text(record['input_placeholder'])
             input_placeholder_row = Gtk.Box(
@@ -2382,6 +2398,19 @@ def run_window(script):
             reference_item_source_combo = attach_item_source(
                 option_groups['reference'], Gtk, 0, 'Reference Source:', references_check,
                 record.get('reference_item_source', saved_item_source), row=0)
+            input_item_source_combo = attach_item_source(
+                option_groups['input'], Gtk, 0, 'User Input Source:', input_required,
+                record.get('input_item_source', 'tree'), row=0)
+
+            def update_input_mode_controls(*_args):
+                enabled = input_required.get_active()
+                input_mode_combo.set_sensitive(enabled)
+                input_item_source_combo.get_parent().set_sensitive(
+                    enabled and input_mode_combo.get_active_id() != 'manual')
+
+            input_required.connect('toggled', update_input_mode_controls)
+            input_mode_combo.connect('changed', update_input_mode_controls)
+            update_input_mode_controls()
 
             def add_role_label(group_key, title, placeholder, value, enabled):
                 entry = Gtk.Entry()
@@ -2553,6 +2582,7 @@ def run_window(script):
                     'references': 'Yes' if references_check.get_active() else 'No',
                     'reference_source': '-',
                     'requires_user_input': 'Yes' if input_required.get_active() else 'No',
+                    'input_mode': input_mode_combo.get_active_id(),
                     'input_prompt_label': input_label_entry.get_text(),
                     'input_placeholder': input_placeholder_entry.get_text(),
                     'target_label': target_label_entry.get_text(),
@@ -2604,10 +2634,12 @@ def run_window(script):
                                     body_text, token, active_components[key], selector, status)
                             context[key] = placement_options[selector.get_active()]
                         else:
+                            input_token = input_placeholder_entry.get_text() or DEFAULT_INPUT_PLACEHOLDER
+                            if DEFAULT_INPUT_PLACEHOLDER in body_text:
+                                input_token = DEFAULT_INPUT_PLACEHOLDER
                             update_fallback_selector(
                                 body_text,
-                                input_placeholder_entry.get_text() or DEFAULT_INPUT_PLACEHOLDER
-                                if key == 'input_placement' else token,
+                                input_token if key == 'input_placement' else token,
                                 active_components[key], selector, status)
                 _guidance_text, assembled_text = prompt_assembly.sample_assembly(
                     body_text, context)
@@ -2633,6 +2665,7 @@ def run_window(script):
                 selector.connect('changed', refresh_edit_preview)
             for selector in format_controls.values():
                 selector.connect('changed', refresh_edit_preview)
+            input_mode_combo.connect('changed', refresh_edit_preview)
 
             error_label = Gtk.Label(xalign=0)
             error_label.set_line_wrap(True)
@@ -2737,9 +2770,12 @@ def run_window(script):
                         *(format_controls[key].get_active_id() or 'default'
                           for key in ('target_format', 'reference_format', 'input_format',
                                       'git_diff_format', 'git_status_format')),
+                        input_mode_combo.get_active_id(), input_item_source_combo.get_active_id(),
                     ])
                     self.repeat_rewind = 1
                 else:
+                    fields.extend((input_mode_combo.get_active_id(),
+                                   input_item_source_combo.get_active_id()))
                     value = prompt_edit_action_payload(fields)
                     self.repeat_rewind = 2 if category_value != record['category'] else 1
                 value += '\t' + (group_combo.get_active_id() or '-')

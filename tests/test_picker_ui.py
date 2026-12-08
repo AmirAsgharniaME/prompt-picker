@@ -1898,7 +1898,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
                             reference_item_source=None, target_label='', reference_label='',
                             targets='No', references='No', target_format='default',
                             reference_format='default', input_format='default',
-                            git_diff_format='default', git_status_format='default'):
+                            git_diff_format='default', git_status_format='default',
+                            input_mode=None, input_item_source='tree'):
         fields = (
             'custom', prompt_id, self.encoded(category), self.encoded(name),
             targets, '-', references, '-', self.encoded(body), 'Save',
@@ -1909,6 +1910,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
         ) + (reference_item_source or item_source, target_label, reference_label,
              target_format, reference_format, input_format, git_diff_format,
              git_status_format)
+        if input_mode is not None:
+            fields += (input_mode, input_item_source)
         return picker.prompt_edit_action_payload(fields)
 
     def test_edit_reference_label_survives_when_target_label_is_empty(self):
@@ -2148,7 +2151,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                        reference_item_source=None, target_label='', reference_label='',
                        target_format='default', reference_format='default',
                        input_format='default', git_diff_format='default',
-                       git_status_format='default'):
+                       git_status_format='default', input_mode=None, input_item_source='tree'):
         state = {'created_category': False, 'created_prompt': False}
         encoded_body = base64.b64encode(body.encode()).decode()
         encoded_label = base64.b64encode(input_prompt_label.encode()).decode() or '-'
@@ -2166,6 +2169,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
              base64.b64encode(reference_label.encode()).decode() or '-') +
             (target_format, reference_format, input_format,
              git_diff_format, git_status_format))
+        if input_mode is not None:
+            create_payload += '\t' + input_mode + '\t' + input_item_source
 
         def choose(request_data, _index):
             title = self.menu_title(request_data)
@@ -2737,6 +2742,39 @@ class PromptDeleteFlowTests(unittest.TestCase):
         renamed = next(line.split('\t') for line in database.read_text().splitlines()
                        if not line.startswith('#CATEGORY\t'))
         self.assertEqual(renamed[22:27], updated[22:27])
+
+    def test_input_source_mode_round_trips_through_create_and_edit(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        self.make_empty_prompt_catalog(config)
+        database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
+        self.run_add_prompt(config.name, placement='New Category', category='Input Modes',
+                            requires_user_input='Yes', input_mode='source',
+                            input_item_source='markdown')
+        row = next(row for row in database.read_text().splitlines()
+                   if not row.startswith('#')).split('\t')
+        self.assertEqual(row[27:29], ['source', 'markdown'])
+        payload = self.prompt_edit_payload(
+            row[0], 'Input Modes', 'Added Prompt', 'Body', requires_user_input='Yes',
+            input_mode='source_manual', input_item_source='git_branches')
+        self.run_prompt_order_flow(config.name, 'Input Modes', payload)
+        row = next(row for row in database.read_text().splitlines()
+                   if not row.startswith('#')).split('\t')
+        self.assertEqual(row[27:29], ['source_manual', 'git_branches'])
+        state = {'seen': False}
+        def inspect(request_data, _index):
+            title = self.menu_title(request_data)
+            if title == 'Prompts:' and not state['seen']:
+                state['seen'] = True
+                return 'Input Modes'
+            if title == 'Input Modes:':
+                args = request_data['arguments']
+                record = picker.decode_prompt_edit_records(
+                    args[args.index('-prompt-edit-records') + 1])[0]
+                self.assertEqual((record['input_mode'], record['input_item_source']),
+                                 ('source_manual', 'git_branches'))
+            return None
+        self.run_picker(config.name, inspect)
 
     def test_legacy_catalog_row_defaults_all_content_formats_without_rewrite(self):
         config = self.make_no_list_config()
@@ -4121,11 +4159,19 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                          targets=False, references=False, input_placement='bottom',
                          target_placement=None, source_placement=None,
                          input_label='Describe the task:', item_sources=None,
-                         target_label='', reference_label=''):
+                         target_label='', reference_label='', input_mode='manual',
+                         input_source='tree', input_format='default', input_choice=None,
+                         initialize_git=True):
         with tempfile.TemporaryDirectory(prefix='picker-runtime-input-') as directory:
             root = Path(directory)
             (root / 'notes.md').write_text('# Project notes\n## Details\n', encoding='utf-8')
             (root / 'src.py').write_text('target content', encoding='utf-8')
+            (root / 'folder').mkdir()
+            if initialize_git and input_source in ('git_changed', 'git_branches'):
+                subprocess.run(['git', 'init', '-q', '-b', 'test-branch', str(root)], check=True)
+                subprocess.run(['git', '-C', str(root), 'config', 'user.email', 'test@example.com'], check=True)
+                subprocess.run(['git', '-C', str(root), 'config', 'user.name', 'Test'], check=True)
+                subprocess.run(['git', '-C', str(root), 'commit', '-q', '--allow-empty', '-m', 'initial'], check=True)
             shutil.copyfile(self.script, root / 'prompt_picker.sh')
             shutil.copyfile(self.script.with_name('picker_ui.py'), root / 'picker_ui.py')
             shutil.copyfile(self.script.with_name('project_candidate_scanner.py'),
@@ -4155,6 +4201,12 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                     record_fields.extend((
                         self.encoded(target_label) or '-',
                         self.encoded(reference_label) or '-'))
+            if input_mode != 'manual' or input_format != 'default':
+                record_fields = record_fields[:11] + [input_placement or 'bottom',
+                    target_placement or 'bottom', source_placement or 'bottom',
+                    'No', 'No', 'bottom', 'tree', 'bottom', 'tree', '-', '-',
+                    'default', 'default', input_format, 'default', 'default',
+                    input_mode, input_source]
             record = '\t'.join(record_fields)
             database = config / 'custom-prompts.tsv'
             database.write_text(record + '\n', encoding='utf-8')
@@ -4187,8 +4239,12 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                         title = args[args.index('-p') + 1]
                         if (title.startswith('Select ') and
                                 title.endswith(' project items:')):
-                            answer = request_data['items'][0]
-                        elif title == (input_label.strip() or 'Enter your input:'):
+                            answer = next((item for item in request_data['items']
+                                           if title == 'Select User Input project items:' and
+                                           input_choice and input_choice in item),
+                                          request_data['items'][0])
+                        elif title in ((input_label.strip() or 'Enter your input:'),
+                                       'Manual input — ' + (input_label.strip() or 'Enter your input:')):
                             answer = user_input
                         elif title == 'Prompt action:':
                             answer = 'Generate prompt'
@@ -4228,6 +4284,59 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             return (process.stdout, requests,
                     clipboard_log.read_text(encoding='utf-8') if clipboard_log.exists() else None,
                     database.read_text(encoding='utf-8'), record)
+
+    def test_source_modes_use_existing_candidates(self):
+        for source, choice, expected in (
+                ('tree', 'folder', 'folder'), ('tree', 'src.py', 'src.py'),
+                ('markdown', 'Details', 'Details (notes.md)'),
+                ('git_changed', 'src.py', 'src.py'),
+                ('git_branches', 'test-branch', 'test-branch')):
+            with self.subTest(source=source, choice=choice):
+                output, requests, _, _, _ = self.run_saved_prompt(
+                    '{{USER_INPUT}}', placeholder='{{USER_INPUT}}', input_mode='source',
+                    input_source=source, input_choice=choice, input_format='backticks')
+                self.assertIn('`' + expected + '`', output)
+                self.assertFalse(any('Describe the task:' in request['arguments']
+                                     for request in requests))
+
+    def test_source_and_manual_are_distinct_at_fallback(self):
+        output, _, _, _, _ = self.run_saved_prompt(
+            'Body', 'Manual details', input_mode='source_manual',
+            input_choice='folder', input_placement='top')
+        self.assertIn('Selected item:\nfolder\nManual input:\nManual details', output)
+        self.assertLess(output.index('Selected item:'), output.index('Body'))
+
+    def test_invalid_user_input_selection_is_rejected(self):
+        for candidates in ([], [{'item': {'prompt_reference': {'kind': 'unknown'}}}],
+                           [{'item': {'prompt_reference': {'kind': 'file', 'path': ''}}}]):
+            with self.subTest(candidates=candidates), self.assertRaises(ValueError):
+                prompt_assembly.user_input_selection(candidates)
+
+    def test_unavailable_branch_source_stops_without_clipboard_output(self):
+        output, requests, clipboard, _, _ = self.run_saved_prompt(
+            '{{USER_INPUT}}', placeholder='{{USER_INPUT}}', input_mode='source',
+            input_source='git_branches', initialize_git=False)
+        self.assertEqual(output, '')
+        self.assertIsNone(clipboard)
+        self.assertFalse(any('Prompt action:' in request['arguments'] for request in requests))
+
+    def test_mode_preview_uses_formatted_canonical_token(self):
+        for mode in ('manual', 'source', 'source_manual'):
+            with self.subTest(mode=mode):
+                _, preview = prompt_assembly.sample_assembly('{{USER_INPUT}}', {
+                    'requires_user_input': 'Yes', 'input_mode': mode,
+                    'input_format': 'double_quotes'})
+                if mode == 'source_manual':
+                    self.assertEqual(preview, '"Selected item:\n{{USER_INPUT}}\n'
+                                              'Manual input:\n{{USER_INPUT}}"')
+                else:
+                    self.assertEqual(preview, '"{{USER_INPUT}}"')
+
+    def test_custom_placeholder_also_replaces_canonical_token(self):
+        result = prompt_assembly.assemble_prompt(
+            '{{USER_INPUT}} {{TASK}}', requires_user_input=True, placeholder='{{TASK}}',
+            user_input='value', target_references='', reference_items='')
+        self.assertEqual(result, 'value value')
 
     def test_saved_prompt_filters_candidates_independently_and_supports_shared_legacy_source(self):
         for sources in (('tree', 'markdown'), ('markdown', 'tree'), ('markdown',)):

@@ -284,6 +284,36 @@ class PickerGuiTests(unittest.TestCase):
         self.assertIn('Apply First line\nSecond line.',
                       self.clipboard_log.read_text(encoding='utf-8'))
 
+    def test_user_input_source_and_manual_selection(self):
+        store = self.root / 'config' / 'prompt-picker'
+        store.mkdir(parents=True, exist_ok=True)
+        encode = lambda value: base64.b64encode(value.encode()).decode()
+        fields = [
+            'source-input', encode('Root Switch Test'), encode('Source Input'),
+            'No', '-', 'No', '-', encode('Apply {{USER_INPUT}}.'), 'Yes',
+            encode('Task details'), encode('{{USER_INPUT}}'), 'top', 'top', 'top',
+            'No', 'No', 'bottom', 'tree', 'bottom', 'tree', '-', '-',
+            'default', 'default', 'default', 'default', 'default',
+            'source_manual', 'markdown',
+        ]
+        (store / 'custom-prompts.tsv').write_text('\t'.join(fields) + '\n')
+        self.restart_picker()
+        self.open_project_prompt_category('alpha')
+        self.type_text('Source Input')
+        self.keys('Return')
+        self.wait_menu('Select User Input project items:', 1)
+        self.keys('Return', 'Right', 'Return')
+        dialog = self.wait_dialog('Manual input — Task details')
+        self.xdo('windowactivate', '--sync', dialog)
+        self.xdo('mousemove', '--window', dialog, '300', '250')
+        self.xdo('click', '1')
+        self.type_text('Additional details')
+        self.keys('ctrl+Return')
+        self.wait_menu('Prompt action:', 1)
+        self.keys('Return')
+        output, _ = self.app.communicate(timeout=8)
+        self.assertIn('Selected item:\nFILEPATH.md\nManual input:\nAdditional details', output)
+
     def test_legacy_companion_git_status_survives_editing(self):
         store = self.root / 'config' / 'prompt-picker'
         store.mkdir(parents=True, exist_ok=True)
