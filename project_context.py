@@ -21,6 +21,27 @@ TERMINAL_PREFIXES = (
 )
 
 
+def _process_record(path):
+    try:
+        stat = Path(path, 'stat').read_text(encoding='utf-8')
+        close = stat.rfind(')')
+        if close < 0:
+            return None
+        fields = stat[close + 1:].split()
+        if len(fields) < 2:
+            return None
+        parent_pid = int(fields[1])
+        tty_number = int(fields[4]) if len(fields) > 4 else 0
+        comm = stat[stat.find('(') + 1:close]
+        try:
+            executable = os.path.basename(os.readlink(Path(path, 'exe')))
+        except OSError:
+            executable = comm
+        return (parent_pid, comm, executable, tty_number)
+    except (OSError, ValueError):
+        return None
+
+
 def _process_table(proc_root):
     """Return process parent/name records from a proc-style directory."""
     records = {}
@@ -31,28 +52,10 @@ def _process_table(proc_root):
 
     with entries:
         for entry in entries:
-            if not entry.name.isdigit():
-                continue
-            try:
-                stat = Path(entry.path, 'stat').read_text(encoding='utf-8')
-                close = stat.rfind(')')
-                if close < 0:
-                    continue
-                pid = int(entry.name)
-                fields = stat[close + 1:].split()
-                if len(fields) < 2:
-                    continue
-                parent_pid = int(fields[1])
-                tty_number = int(fields[4]) if len(fields) > 4 else 0
-                comm = stat[stat.find('(') + 1:close]
-                try:
-                    executable = os.path.basename(os.readlink(
-                        Path(entry.path, 'exe')))
-                except OSError:
-                    executable = comm
-                records[pid] = (parent_pid, comm, executable, tty_number)
-            except (OSError, ValueError):
-                continue
+            if entry.name.isdigit():
+                record = _process_record(entry.path)
+                if record is not None:
+                    records[int(entry.name)] = record
     return records
 
 
@@ -101,14 +104,9 @@ def resolve_active_cwd(window_pid, proc_root='/proc', window_title=None):
     if pid <= 0:
         return None
 
-    records = _process_table(proc_root)
-    active = records.get(pid)
+    active = _process_record(Path(proc_root, str(pid)))
     if active is None:
         return None
-
-    parent_map = {}
-    for child_pid, (parent_pid, _comm, _executable, _tty_number) in records.items():
-        parent_map.setdefault(parent_pid, []).append(child_pid)
 
     comm = active[1].casefold()
     executable = active[2].casefold()
@@ -119,6 +117,12 @@ def resolve_active_cwd(window_pid, proc_root='/proc', window_title=None):
         return _read_process_cwd(pid, proc_root)
 
     if is_terminal:
+        records = _process_table(proc_root)
+        if pid not in records:
+            return None
+        parent_map = {}
+        for child_pid, (parent_pid, _comm, _executable, _tty_number) in records.items():
+            parent_map.setdefault(parent_pid, []).append(child_pid)
         shells_by_tty = {}
         pending = [(pid, 0)]
         visited = set()

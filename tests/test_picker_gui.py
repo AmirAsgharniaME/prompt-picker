@@ -72,7 +72,8 @@ class PickerGuiTests(unittest.TestCase):
         env.update(PATH=str(bindir) + ':' + env['PATH'],
                    TEST_ACTIVE_PID=str(active_process.pid), TEST_ACTIVE_TITLE='test terminal',
                    PICKER_TEST_MODE='1',
-                   PICKER_DEBUG='1', XDG_CONFIG_HOME=str(self.root / 'config'),
+                   PICKER_DEBUG='1', PICKER_STARTUP_TRACE='1',
+                   XDG_CONFIG_HOME=str(self.root / 'config'),
                    PICKER_CLIPBOARD_LOG=str(self.clipboard_log))
         self.app_environment = env.copy()
         self.app = subprocess.Popen(['bash', str(ROOT / 'prompt_picker.sh')],
@@ -91,7 +92,7 @@ class PickerGuiTests(unittest.TestCase):
         self.xdo('windowactivate', '--sync', self.win)
         self.wait_menu('MENU 0 Prompts:', 1)
         window_title = self.xdo('getwindowname', self.win).stdout.strip()
-        self.assertIn(self.active_project_name, window_title)
+        self.assertIn(self.active_project_name, window_title, self.log_path.read_text())
 
     def cleanup_picker(self):
         if self.app.poll() is None:
@@ -453,6 +454,18 @@ class PickerGuiTests(unittest.TestCase):
         self.keys('Escape')
         output, _ = self.app.communicate(timeout=5)
         self.assertEqual(output, '')
+
+    def test_first_window_frame_contains_the_populated_category_model(self):
+        self.wait_menu('first category frame painted after', 1)
+        log = self.log_path.read_text()
+        ready = log.index('initial category rows ready:')
+        shown = log.index('window shown with initial category rows')
+        painted = log.index('first category frame painted after')
+        self.assertLess(ready, shown)
+        self.assertLess(shown, painted)
+        self.assertRegex(log, r'initial category rows ready: [1-9][0-9]*')
+        self.keys('Return')
+        self.wait_menu('MENU 1 ', 1)
 
     def test_each_invocation_refreshes_active_project_title_and_root(self):
         self.assertEqual(self.xdo('getwindowname', self.win).stdout.strip(),

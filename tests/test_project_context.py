@@ -39,8 +39,10 @@ class ProjectContextTests(unittest.TestCase):
             cwd.mkdir()
             self._write_process(proc_root, 20, 'editor', 1, cwd)
 
-            self.assertEqual(project_context.resolve_active_cwd(20, proc_root),
-                             str(cwd.resolve()))
+            with patch.object(project_context, '_process_table') as process_table:
+                self.assertEqual(project_context.resolve_active_cwd(20, proc_root),
+                                 str(cwd.resolve()))
+                process_table.assert_not_called()
 
     def test_terminal_context_uses_deepest_child_shell_cwd(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -95,6 +97,21 @@ class ProjectContextTests(unittest.TestCase):
                          'Prompt Picker — my-project')
         self.assertEqual(picker_ui.project_context_title(None),
                          'Prompt Picker — Context unavailable')
+
+    def test_launch_context_uses_captured_window_and_fallback(self):
+        environment = {'PICKER_ACTIVE_PID': '42', 'PICKER_ACTIVE_TITLE': 'terminal',
+                       'PICKER_LAUNCH_CWD': '/launch'}
+        with patch.object(project_context, 'resolve_window_project_root',
+                          return_value='/project') as resolve:
+            self.assertEqual(picker_ui.resolve_launch_context(environment), '/project')
+        resolve.assert_called_once_with('42', '/launch', window_title='terminal')
+
+    def test_launch_context_falls_back_if_resolution_fails(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            with patch.object(project_context, 'resolve_window_project_root',
+                              side_effect=OSError('unavailable')):
+                self.assertEqual(picker_ui.resolve_launch_context(
+                    {'PICKER_LAUNCH_CWD': cwd}), str(Path(cwd).resolve()))
 
     @staticmethod
     def _write_process(proc_root, pid, comm, parent_pid, cwd, tty_number=0):

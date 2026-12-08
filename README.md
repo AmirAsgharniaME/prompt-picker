@@ -53,7 +53,9 @@ The repository is a flattened, standalone utility with its launcher and Python m
 
 Each shortcut invocation starts a GTK window with a newly captured active-window context, so switching terminals starts the next picker with that terminal's project root. During a picker session, the Bash worker keeps one Python menu client open and the GTK window saves each request with its response. Every category uses the same indexed prompt menu and resolves the chosen row to its saved prompt ID before execution. Back restores a saved menu directly. The bottom action bar includes **Sync to Repo**, which reports when the catalog is already current or confirms that the entire catalog across all categories will be exported, then reports the result in the window. Prompt and category edit data travels as packed records, preserving tabs and newlines in prompt text across the Bash/GTK boundary.
 
-The worker also keeps serialized custom-prompt records in memory between menu requests and checks their file signature before reuse, so external changes are picked up while repeated menu reads avoid reopening unchanged records. Prompt writes continue to use a temporary file and atomic rename.
+The worker loads the catalog before the window is shown, so its initial category list is ready at presentation. The worker reuses repeated category and input metadata decoding during each validated load, keeps serialized custom-prompt records in memory between menu requests, and checks their file signature before reuse, so external changes are picked up. Prompt writes continue to use a temporary file and atomic rename.
+
+Active-window details are captured before GTK starts; project-root resolution runs alongside GTK initialization. The title updates and the catalog worker starts when that resolution finishes. Set `PICKER_STARTUP_TRACE=1` when launching from a terminal to log timestamps for startup milestones to standard error.
 
 ## Prerequisites
 

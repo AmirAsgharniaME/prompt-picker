@@ -5,10 +5,14 @@
 
 SCRIPT_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")" || exit 1
 SCRIPT_DIR="$(dirname -- "$SCRIPT_PATH")"
-CONTENT_FORMAT_IDS=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import prompt_assembly; print(" ".join(prompt_assembly.CONTENT_FORMATS))' "$SCRIPT_DIR") || exit 1
 
 is_content_format() {
     [[ " $CONTENT_FORMAT_IDS " == *" $1 "* ]]
+}
+
+startup_trace() {
+    [[ -n "${PICKER_STARTUP_TRACE:-}" ]] || return 0
+    printf 'prompt-picker startup %s %s\n' "$(date +%s.%N)" "$1" >&2
 }
 
 migrate_category_order() {
@@ -152,12 +156,14 @@ PY
 }
 
 if [[ "${1:-}" == "--sync-default-prompts" ]]; then
+    CONTENT_FORMAT_IDS=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import prompt_assembly; print(" ".join(prompt_assembly.CONTENT_FORMATS))' "$SCRIPT_DIR") || exit 1
     sync_default_prompts || exit 1
     exit 0
 fi
 
 # Capture the active window on every external launch, before opening GTK.
 if [[ "${1:-}" != "--worker" ]]; then
+    startup_trace 'shell started'
     PICKER_ACTIVE_WIN=$(xdotool getactivewindow 2>/dev/null || true)
     PICKER_ACTIVE_TITLE=""
     PICKER_ACTIVE_PID=""
@@ -165,16 +171,13 @@ if [[ "${1:-}" != "--worker" ]]; then
         PICKER_ACTIVE_TITLE=$(xdotool getwindowname "$PICKER_ACTIVE_WIN" 2>/dev/null || true)
         PICKER_ACTIVE_PID=$(xdotool getwindowpid "$PICKER_ACTIVE_WIN" 2>/dev/null || true)
     fi
-    PICKER_PROJECT_ROOT=$(python3 "$SCRIPT_DIR/project_context.py" \
-        --window-pid "$PICKER_ACTIVE_PID" --window-title "$PICKER_ACTIVE_TITLE" \
-        --fallback-cwd "$PWD" 2>/dev/null || true)
-    if [[ -z "$PICKER_PROJECT_ROOT" ]]; then
-        PICKER_PROJECT_ROOT=$(pwd -P 2>/dev/null || true)
-    fi
-    export PICKER_ACTIVE_WIN PICKER_ACTIVE_TITLE PICKER_ACTIVE_PID PICKER_PROJECT_ROOT
+    startup_trace 'window captured'
+    PICKER_LAUNCH_CWD="$PWD"
+    export PICKER_ACTIVE_WIN PICKER_ACTIVE_TITLE PICKER_ACTIVE_PID PICKER_LAUNCH_CWD
     exec python3 "$SCRIPT_DIR/picker_ui.py" "$SCRIPT_PATH"
 fi
 shift
+CONTENT_FORMAT_IDS=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import prompt_assembly; print(" ".join(prompt_assembly.CONTENT_FORMATS))' "$SCRIPT_DIR") || exit 1
 ACTIVE_WIN="${PICKER_ACTIVE_WIN:-}"
 PICKER_PROJECT_ROOT="${PICKER_PROJECT_ROOT:-$PWD}"
 if [[ -n "$PICKER_PROJECT_ROOT" && -d "$PICKER_PROJECT_ROOT" ]]; then
@@ -694,6 +697,7 @@ load_custom_prompts() {
     local id category64 name64 targets target_source references reference_source body64 reference_source_suffix
     local requires_user_input input_prompt_label64 input_placeholder64 input_placement
     local target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 target_format reference_format input_format git_diff_format git_status_format input_mode input_item_source per_target_user_input mapping_operator extra category name
+    local -A decoded_categories=() validated_encodings=()
     CUSTOM_IDS=(); CUSTOM_CATEGORIES=(); CUSTOM_NAMES=(); CUSTOM_RECORDS=(); GROUP_RECORDS=(); MEMBER_RECORDS=()
     custom_prompt_storage || return 1
     local CUSTOM_PROMPT_DB="${CUSTOM_PROMPT_READ_OVERRIDE:-$CUSTOM_PROMPT_DB}"
@@ -785,13 +789,23 @@ load_custom_prompts() {
                 return 1
             }
         done
-        category=$(printf '%s' "$category64" | base64 -d) && name=$(printf '%s' "$name64" | base64 -d) || { report_prompt_error "Invalid saved prompt name or category."; return 1; }
-        { [[ "$input_prompt_label64" == - ]] ||
-            printf '%s' "$input_prompt_label64" | base64 -d >/dev/null 2>&1; } &&
-            printf '%s' "$input_placeholder64" | base64 -d >/dev/null 2>&1 || {
-            report_prompt_error "Invalid saved prompt input metadata."
-            return 1
-        }
+        if [[ ! ${decoded_categories[$category64]+present} ]]; then
+            category=$(printf '%s' "$category64" | base64 -d) || { report_prompt_error "Invalid saved prompt name or category."; return 1; }
+            decoded_categories[$category64]="$category"
+        fi
+        category="${decoded_categories[$category64]}"
+        name=$(printf '%s' "$name64" | base64 -d) || { report_prompt_error "Invalid saved prompt name or category."; return 1; }
+        local -a input_encodings=("$input_placeholder64")
+        [[ "$input_prompt_label64" == - ]] || input_encodings+=("$input_prompt_label64")
+        for extra in "${input_encodings[@]}"; do
+            if [[ ! ${validated_encodings[$extra]+present} ]]; then
+                printf '%s' "$extra" | base64 -d >/dev/null 2>&1 || {
+                    report_prompt_error "Invalid saved prompt input metadata."
+                    return 1
+                }
+                validated_encodings[$extra]=1
+            fi
+        done
         [[ -n "$category" && -n "$name" && "$category$name" != *$'\n'* ]] || { report_prompt_error "Invalid saved prompt name or category."; return 1; }
         reference_source_suffix=""
         reference_source_suffix=$'\t'"$reference_item_source"$'\t'"$target_label64"$'\t'"$reference_label64"$'\t'"$target_format"$'\t'"$reference_format"$'\t'"$input_format"$'\t'"$git_diff_format"$'\t'"$git_status_format"
@@ -1964,8 +1978,10 @@ show_prompts_menu() {
     local -a menu_options=() category_record_fields=()
 
     while true; do
+        startup_trace 'category data preparation started'
         load_custom_prompts || return 0
         list_prompt_categories || return 0
+        startup_trace 'category data preparation complete'
         menu_options=("${PROMPT_CATEGORIES[@]}" "Add Category")
         category_records=""; category_record_fields=()
         for category_index in "${!PROMPT_CATEGORIES[@]}"; do

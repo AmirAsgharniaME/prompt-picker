@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import prompt_assembly
@@ -24,6 +25,22 @@ PROMPT_TOKEN_SPECS = (
     ('Status', prompt_assembly.GIT_STATUS_PLACEHOLDER, 'Insert {{GIT_STATUS}} at cursor'),
 )
 CONTENT_FORMAT_OPTIONS = prompt_assembly.CONTENT_FORMAT_OPTIONS
+
+
+def startup_trace(stage):
+    if os.environ.get('PICKER_STARTUP_TRACE'):
+        print(f'prompt-picker startup {time.time():.6f} {stage}', file=sys.stderr, flush=True)
+
+
+def resolve_launch_context(environment):
+    import project_context
+    fallback = environment.get('PICKER_LAUNCH_CWD')
+    try:
+        return project_context.resolve_window_project_root(
+            environment.get('PICKER_ACTIVE_PID'), fallback,
+            window_title=environment.get('PICKER_ACTIVE_TITLE'))
+    except (OSError, RuntimeError):
+        return os.path.realpath(fallback) if fallback and os.path.isdir(fallback) else None
 
 
 def project_context_title(project_root):
@@ -979,13 +996,28 @@ def run_sync_to_repo_action(script, confirm_sync, export_catalog, notify,
 
 
 def run_window(script):
+    startup_trace('python imports complete')
+    context = {}
+    context_ready = threading.Event()
+
+    def resolve_context():
+        try:
+            context['root'] = resolve_launch_context(os.environ)
+        finally:
+            context_ready.set()
+            startup_trace('context resolved')
+
+    threading.Thread(target=resolve_context, daemon=True).start()
     import gi
     gi.require_version('Gtk', '3.0')
     gi.require_version('Gdk', '3.0')
     from gi.repository import Gdk, GLib, Gtk
+    startup_trace('gtk imports complete')
 
     class PickerWindow(Gtk.Window):
         def __init__(self):
+            self.created_at = time.perf_counter_ns()
+            startup_trace('window creation started')
             project_root = os.environ.get('PICKER_PROJECT_ROOT', '')
             super().__init__(title=project_context_title(project_root))
             self.script = script
@@ -1127,11 +1159,30 @@ def run_window(script):
             action_bar.pack_end(buttons, False, False, 0)
             box.pack_start(action_bar, False, False, 0)
             threading.Thread(target=self.serve, daemon=True).start()
-            self.show_all()
+            box.show_all()
             self.selection_panel.hide()
             self.done_button.hide()
-            self.entry.grab_focus()
+            threading.Thread(target=self.wait_for_context, daemon=True).start()
+
+        def first_frame_painted(self, clock):
+            elapsed = (time.perf_counter_ns() - self.created_at) // 1000
+            startup_trace(f'first category frame painted after {elapsed} us')
+            clock.disconnect(self.first_frame_handler)
+
+        def wait_for_context(self):
+            context_ready.wait()
+            GLib.idle_add(self.context_resolved)
+
+        def context_resolved(self):
+            if self.closing:
+                return False
+            project_root = context.get('root') or ''
+            startup_trace('resolved project root: ' + project_root)
+            os.environ['PICKER_PROJECT_ROOT'] = project_root
+            self.set_title(project_context_title(project_root))
             self.start_worker(0)
+            startup_trace('worker started')
+            return False
 
         def sync_to_repo(self, *_args):
             def confirm_sync():
@@ -1220,6 +1271,7 @@ def run_window(script):
                 with conn.makefile('rb') as stream:
                     line = stream.readline()
                 request = json.loads(line)
+                startup_trace('menu request received')
                 GLib.idle_add(self.receive_menu, conn, request)
             except (OSError, ValueError):
                 conn.close()
@@ -1653,6 +1705,15 @@ def run_window(script):
             custom_value = prior_value if self.custom and prior_value not in request['items'] else ''
             self.entry.set_text('' if self.multi else (custom_value or ''))
             self.populate(prior_value)
+            if index == 0 and not self.get_visible():
+                startup_trace(f'initial category rows ready: {len(self.model)}')
+                self.show()
+                self.set_title(project_context_title(context.get('root')))
+                startup_trace('window shown with initial category rows')
+                if os.environ.get('PICKER_STARTUP_TRACE'):
+                    clock = self.get_frame_clock()
+                    if clock:
+                        self.first_frame_handler = clock.connect('after-paint', self.first_frame_painted)
             self.update_selection_summary()
             self.update_buttons()
             if self.multi:
@@ -1683,6 +1744,8 @@ def run_window(script):
                                      self.request['items'], int(model[row][1]),
                                      by_index=self.by_index, multi=self.multi))
             text = self.entry.get_text().casefold()
+            startup_trace('menu row population started')
+            self.view.set_model(None)
             self.model.clear()
             match_row = None
             rows = grouped_prompt_rows(self.request['items'], self.prompt_edit_records_by_row,
@@ -1721,6 +1784,8 @@ def run_window(script):
                             else index if self.multi else value)
                 if preferred == identity:
                     match_row = row
+            self.view.set_model(self.model)
+            startup_trace(f'menu row population complete: {len(self.model)}')
             self.view.columns_autosize()
             selection = self.view.get_selection()
             if match_row is not None:
