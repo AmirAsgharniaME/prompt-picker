@@ -277,11 +277,16 @@ def user_input_selection(candidates):
     return '\n'.join(values)
 
 
-def format_input_pair(target, user_input, content_format='default', input_label=''):
+MAPPING_OPERATORS = {'arrow': '->', 'maps_to': 'maps to', 'corresponds_to': 'corresponds to',
+                     'syncs_with': 'syncs with', 'based_on': 'based on'}
+
+
+def format_input_pair(target, user_input, content_format='default', input_label='', mapping_operator='arrow'):
     """Render one target and its required input as a distinct pair."""
     if not target.strip() or not user_input.strip() or content_format not in CONTENT_FORMATS:
         raise ValueError('Each target requires a non-empty input')
-    return f'- {target} -> {_wrap_content(user_input, content_format)}'
+    operator = MAPPING_OPERATORS.get(mapping_operator, MAPPING_OPERATORS['arrow'])
+    return f'- {target} {operator} {_wrap_content(user_input, content_format)}'
 
 
 def _join_descriptions(descriptions):
@@ -570,7 +575,8 @@ def sample_assembly(body, context):
                                  f'Manual input:\nsample_val_{index}')
             pairs.append(format_input_pair(
                 _wrap_content(f'item{index}', formats['target_format']),
-                example_input, formats['input_format'], context.get('input_prompt_label', '')))
+                example_input, formats['input_format'], context.get('input_prompt_label', ''),
+                context.get('mapping_operator', 'arrow')))
         input_preview = '\n'.join(pairs)
     diff_preview = _wrap_content(GIT_DIFF_PLACEHOLDER, formats['git_diff_format'])
     status_preview = _wrap_content(GIT_STATUS_PLACEHOLDER, formats['git_status_format'])
@@ -691,7 +697,7 @@ def _cli():
     if sys.argv[1:] == ['--format-input-pair']:
         try:
             fields = sys.stdin.buffer.read().split(b'\0')
-            if len(fields) not in (4, 5) or fields[-1]:
+            if len(fields) not in (4, 5, 6) or fields[-1]:
                 return 2
             sys.stdout.write(format_input_pair(*(field.decode('utf-8') for field in fields[:-1])))
         except (ValueError, UnicodeDecodeError):

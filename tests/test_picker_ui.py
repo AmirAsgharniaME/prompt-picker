@@ -2152,7 +2152,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                        target_format='default', reference_format='default',
                        input_format='default', git_diff_format='default',
                        git_status_format='default', input_mode=None, input_item_source='tree',
-                       per_target=False):
+                       per_target=False, mapping_operator=None):
         state = {'created_category': False, 'created_prompt': False}
         encoded_body = base64.b64encode(body.encode()).decode()
         encoded_label = base64.b64encode(input_prompt_label.encode()).decode() or '-'
@@ -2174,6 +2174,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
             create_payload += '\t' + input_mode + '\t' + input_item_source
         if per_target:
             create_payload += '\t-\tYes'
+            if mapping_operator is not None:
+                create_payload += '\t' + mapping_operator
 
         def choose(request_data, _index):
             title = self.menu_title(request_data)
@@ -2786,13 +2788,14 @@ class PromptDeleteFlowTests(unittest.TestCase):
         database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
         self.run_add_prompt(config.name, placement='New Category', category='Pairs',
                             targets='Yes', requires_user_input='Yes', input_mode='manual',
-                            per_target=True)
+                            per_target=True, mapping_operator='maps_to')
         row = next(line.split('\t') for line in database.read_text().splitlines()
                    if not line.startswith('#'))
         self.assertEqual(row[27:30], ['manual', 'tree', 'Yes'])
+        self.assertEqual(row[30], 'maps_to')
         payload = self.prompt_edit_payload(
             row[0], 'Pairs', 'Added Prompt', 'Body', targets='Yes',
-            requires_user_input='Yes', input_mode='manual') + '\t-\tYes'
+            requires_user_input='Yes', input_mode='manual') + '\t-\tYes\tsyncs_with'
         requests, _ = self.run_prompt_order_flow(config.name, 'Pairs', payload)
         for request in requests:
             args = request['arguments']
@@ -2803,6 +2806,13 @@ class PromptDeleteFlowTests(unittest.TestCase):
         row = next(line.split('\t') for line in database.read_text().splitlines()
                    if not line.startswith('#'))
         self.assertEqual(row[29], 'Yes')
+        self.assertEqual(row[30], 'syncs_with')
+        requests, _ = self.run_prompt_order_flow(config.name, 'Pairs', None)
+        decoded = [picker.decode_prompt_edit_records(request['arguments'][
+            request['arguments'].index('-prompt-edit-records') + 1])
+            for request in requests if '-prompt-edit-records' in request['arguments']]
+        self.assertTrue(any(records and records[0]['mapping_operator'] == 'syncs_with'
+                            for records in decoded))
         rename = '\x1cCATEGORY_EDIT\x1c' + '\t'.join((
             self.encoded('Pairs'), self.encoded('Renamed Pairs'), 'First', '1'))
         def rename_category(request_data, _index):
@@ -2813,6 +2823,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         row = next(line.split('\t') for line in database.read_text().splitlines()
                    if not line.startswith('#'))
         self.assertEqual(row[29], 'Yes')
+        self.assertEqual(row[30], 'syncs_with')
         payload = self.prompt_edit_payload(
             row[0], 'Renamed Pairs', 'Added Prompt', 'Body', targets='No',
             requires_user_input='Yes', input_mode='manual') + '\t-\tYes'
@@ -4250,7 +4261,8 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                          input_label='Describe the task:', item_sources=None,
                          target_label='', reference_label='', input_mode='manual',
                          input_source='tree', input_format='default', input_choice=None,
-                         initialize_git=True, per_target=False, selected_targets=None):
+                         initialize_git=True, per_target=False, selected_targets=None,
+                         mapping_operator=None):
         with tempfile.TemporaryDirectory(prefix='picker-runtime-input-') as directory:
             root = Path(directory)
             (root / 'notes.md').write_text('# Project notes\n## Details\n', encoding='utf-8')
@@ -4298,6 +4310,8 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                     input_mode, input_source]
             if per_target:
                 record_fields.append('Yes')
+                if mapping_operator is not None:
+                    record_fields.append(mapping_operator)
             record = '\t'.join(record_fields)
             database = config / 'custom-prompts.tsv'
             database.write_text(record + '\n', encoding='utf-8')
@@ -4434,6 +4448,30 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                 if mode == 'source_manual':
                     self.assertIn('Manual input:\nfirst', output)
                     self.assertIn('Manual input:\nsecond', output)
+
+    def test_mapping_operators_in_runtime_and_preview(self):
+        for operator, label in prompt_assembly.MAPPING_OPERATORS.items():
+            for mode in ('manual', 'source', 'source_manual'):
+                with self.subTest(operator=operator, mode=mode):
+                    output, _, clipboard, _, _ = self.run_saved_prompt(
+                        '{{TASK}}', ['value'] if mode != 'source' else None,
+                        targets=True, per_target=True, selected_targets=['src.py'],
+                        input_mode=mode, mapping_operator=operator, input_format='backticks')
+                    self.assertIn('`src.py` ' + label + ' ', output)
+                    self.assertNotIn('Target:', output)
+                    self.assertNotIn('User Input:', output)
+                    self.assertIsNotNone(clipboard)
+                    _, preview = prompt_assembly.sample_assembly('{{USER_INPUT}}', {
+                        'targets': 'Yes', 'requires_user_input': 'Yes',
+                        'per_target_user_input': 'Yes', 'input_mode': mode,
+                        'mapping_operator': operator})
+                    self.assertIn('- item1 ' + label + ' ', preview)
+                    self.assertNotIn('{{USER_INPUT}}', preview)
+        for operator in ('', 'invalid'):
+            output, _, _, _, _ = self.run_saved_prompt(
+                '{{TASK}}', ['value'], targets=True, per_target=True,
+                selected_targets=['src.py'], mapping_operator=operator)
+            self.assertIn(' -> ', output)
 
     def test_per_target_flag_without_targets_uses_global_input(self):
         output, _, clipboard, _, _ = self.run_saved_prompt(
