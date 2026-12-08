@@ -118,8 +118,8 @@ for number, row in enumerate(text.splitlines(), 1):
         continue
     if row.startswith(('#GROUP\t', '#MEMBER\t')):
         continue
-    if row and len(row.split('\t')) not in (17, 18, 19, 20, 22, 27, 29, 30, 31):
-        print(f'Invalid prompt catalog row {number}: expected a supported field count (17–31).', file=sys.stderr)
+    if row and len(row.split('\t')) not in (17, 18, 19, 20, 22, 27, 29, 30, 31, 33):
+        print(f'Invalid prompt catalog row {number}: expected a supported field count (17–33).', file=sys.stderr)
         raise SystemExit(1)
     if row:
         fields = row.split('\t')
@@ -697,6 +697,7 @@ load_custom_prompts() {
     local id category64 name64 targets target_source references reference_source body64 reference_source_suffix
     local requires_user_input input_prompt_label64 input_placeholder64 input_placement
     local target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 target_format reference_format input_format git_diff_format git_status_format input_mode input_item_source per_target_user_input mapping_operator extra category name
+    local reference_per_target reference_mapping_operator
     local -A decoded_categories=() validated_encodings=()
     CUSTOM_IDS=(); CUSTOM_CATEGORIES=(); CUSTOM_NAMES=(); CUSTOM_RECORDS=(); GROUP_RECORDS=(); MEMBER_RECORDS=()
     custom_prompt_storage || return 1
@@ -720,7 +721,7 @@ load_custom_prompts() {
     [[ -n "$CUSTOM_PROMPT_CACHE_CONTENTS" ]] || return 0
     while IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
         requires_user_input input_prompt_label64 input_placeholder64 input_placement \
-        target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 target_format reference_format input_format git_diff_format git_status_format input_mode input_item_source per_target_user_input mapping_operator extra; do
+        target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 target_format reference_format input_format git_diff_format git_status_format input_mode input_item_source per_target_user_input mapping_operator reference_per_target reference_mapping_operator extra; do
         [[ "$id" == '#CATEGORY' ]] && continue
         if [[ "$id" == '#GROUP' ]]; then
             GROUP_RECORDS+=("$id"$'\t'"$category64"$'\t'"$name64"$'\t'"$targets")
@@ -755,6 +756,8 @@ load_custom_prompts() {
         input_mode="${input_mode:-manual}"
         input_item_source="${input_item_source:-tree}"
         per_target_user_input="${per_target_user_input:-No}"
+        reference_per_target="${reference_per_target:-No}"
+        case "$reference_mapping_operator" in arrow|maps_to|corresponds_to|syncs_with|based_on) ;; *) reference_mapping_operator=arrow ;; esac
         case "$mapping_operator" in arrow|maps_to|corresponds_to|syncs_with|based_on) ;; *) mapping_operator=arrow ;; esac
         [[ -n "$git_diff_placement" ]] || git_diff_placement=bottom
         [[ -n "$id" && -n "$category64" && -n "$name64" && -n "$body64" && -z "$extra" &&
@@ -766,7 +769,8 @@ load_custom_prompts() {
             ( "$git_status" == Yes || "$git_status" == No || "$git_status" == Companion || "$git_status" == Both ) &&
             ( "$git_status_placement" == bottom || "$git_status_placement" == top ) &&
             ( "$git_diff_placement" == bottom || "$git_diff_placement" == top ) &&
-            ( "$per_target_user_input" == Yes || "$per_target_user_input" == No ) ]] || {
+            ( "$per_target_user_input" == Yes || "$per_target_user_input" == No ) &&
+            ( "$reference_per_target" == Yes || "$reference_per_target" == No ) ]] || {
             report_prompt_error "Invalid saved prompt record."
             return 1
         }
@@ -809,11 +813,12 @@ load_custom_prompts() {
         [[ -n "$category" && -n "$name" && "$category$name" != *$'\n'* ]] || { report_prompt_error "Invalid saved prompt name or category."; return 1; }
         reference_source_suffix=""
         reference_source_suffix=$'\t'"$reference_item_source"$'\t'"$target_label64"$'\t'"$reference_label64"$'\t'"$target_format"$'\t'"$reference_format"$'\t'"$input_format"$'\t'"$git_diff_format"$'\t'"$git_status_format"
-        if [[ "$input_mode" != manual || "$input_item_source" != tree || "$per_target_user_input" == Yes || "$mapping_operator" != arrow ]]; then
+        if [[ "$input_mode" != manual || "$input_item_source" != tree || "$per_target_user_input" == Yes || "$mapping_operator" != arrow || "$reference_per_target" == Yes || "$reference_mapping_operator" != arrow ]]; then
             reference_source_suffix+=$'\t'"$input_mode"$'\t'"$input_item_source"
         fi
-        [[ "$per_target_user_input" != Yes && "$mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$per_target_user_input"
-        [[ "$mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$mapping_operator"
+        [[ "$per_target_user_input" != Yes && "$mapping_operator" == arrow && "$reference_per_target" == No && "$reference_mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$per_target_user_input"
+        [[ "$mapping_operator" == arrow && "$reference_per_target" == No && "$reference_mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$mapping_operator"
+        [[ "$reference_per_target" == No && "$reference_mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$reference_per_target"$'\t'"$reference_mapping_operator"
         [[ "$target_label64" == - ]] || printf '%s' "$target_label64" | base64 -d >/dev/null 2>&1 || { report_prompt_error "Invalid Target label encoding."; return 1; }
         [[ "$reference_label64" == - ]] || printf '%s' "$reference_label64" | base64 -d >/dev/null 2>&1 || { report_prompt_error "Invalid Reference label encoding."; return 1; }
         CUSTOM_IDS+=("$id"); CUSTOM_CATEGORIES+=("$category"); CUSTOM_NAMES+=("$name")
@@ -1192,6 +1197,7 @@ save_prompt_edit() {
     local input_format="${30:-default}" git_diff_format="${31:-default}"
     local git_status_format="${32:-default}"
     local input_mode="${33:-manual}" input_item_source="${34:-tree}" per_target_user_input="${35:-No}" mapping_operator="${36:-arrow}"
+    local reference_per_target="${37:-No}" reference_mapping_operator="${38:-arrow}"
     local category name body input_prompt_label input_placeholder target_label64 reference_label64 record existing_id temporary lock_fd index
     local identifier id_temp found_id found_category reference_source_suffix=""
     category=$(printf '%s' "$category64" | base64 -d 2>/dev/null) || { report_prompt_error "Invalid prompt category encoding."; return 1; }
@@ -1273,6 +1279,9 @@ save_prompt_edit() {
     [[ "$per_target_user_input" == Yes || "$per_target_user_input" == No ]] || { report_prompt_error "Invalid per-target input setting."; return 1; }
     [[ "$targets" == Yes && "$requires_user_input" == Yes ]] || per_target_user_input=No
     case "$mapping_operator" in arrow|maps_to|corresponds_to|syncs_with|based_on) ;; *) mapping_operator=arrow ;; esac
+    [[ "$reference_per_target" == Yes || "$reference_per_target" == No ]] || { report_prompt_error "Invalid per-target reference setting."; return 1; }
+    [[ "$targets" == Yes && "$references" == Yes ]] || reference_per_target=No
+    case "$reference_mapping_operator" in arrow|maps_to|corresponds_to|syncs_with|based_on) ;; *) reference_mapping_operator=arrow ;; esac
     local content_format
     for content_format in "$target_format" "$reference_format" "$input_format" "$git_diff_format" "$git_status_format"; do
         is_content_format "$content_format" || {
@@ -1287,11 +1296,12 @@ save_prompt_edit() {
     [[ "$reference_item_source" == "$item_source" ]] || reference_source_suffix=$'\t'"$reference_item_source"
     [[ -n "$reference_source_suffix" ]] || reference_source_suffix=$'\t'"$reference_item_source"
     reference_source_suffix+=$'\t'"$target_label64"$'\t'"$reference_label64"$'\t'"$target_format"$'\t'"$reference_format"$'\t'"$input_format"$'\t'"$git_diff_format"$'\t'"$git_status_format"
-    if [[ "$input_mode" != manual || "$input_item_source" != tree || "$per_target_user_input" == Yes || "$mapping_operator" != arrow ]]; then
+    if [[ "$input_mode" != manual || "$input_item_source" != tree || "$per_target_user_input" == Yes || "$mapping_operator" != arrow || "$reference_per_target" == Yes || "$reference_mapping_operator" != arrow ]]; then
         reference_source_suffix+=$'\t'"$input_mode"$'\t'"$input_item_source"
     fi
-    [[ "$per_target_user_input" != Yes && "$mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$per_target_user_input"
-    [[ "$mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$mapping_operator"
+    [[ "$per_target_user_input" != Yes && "$mapping_operator" == arrow && "$reference_per_target" == No && "$reference_mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$per_target_user_input"
+    [[ "$mapping_operator" == arrow && "$reference_per_target" == No && "$reference_mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$mapping_operator"
+    [[ "$reference_per_target" == No && "$reference_mapping_operator" == arrow ]] || reference_source_suffix+=$'\t'"$reference_per_target"$'\t'"$reference_mapping_operator"
     [[ -n "$(trim_input "$category")" && -n "$(trim_input "$name")" && "$category$name" != *[[:cntrl:]]* ]] || {
         report_prompt_error "Prompt Name and Category must be non-empty single-line values."
         return 1
@@ -1457,6 +1467,7 @@ rename_prompt_category() {
     local index record id category64 name64 targets target_source references reference_source body64
     local requires_user_input input_prompt_label64 input_placeholder64 input_placement
     local target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 target_format reference_format input_format git_diff_format git_status_format input_mode input_item_source per_target_user_input mapping_operator
+    local reference_per_target reference_mapping_operator
     local existing existing_clean new_category_clean new_category64 temporary lock_fd found=0
     custom_prompt_storage || return 1
     if [[ "$new_category" =~ ^[0-9]+\.[[:space:]]*(.*)$ ]]; then new_category="${BASH_REMATCH[1]}"; fi
@@ -1484,7 +1495,7 @@ rename_prompt_category() {
     for record in "${CUSTOM_RECORDS[@]}"; do
         IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
             requires_user_input input_prompt_label64 input_placeholder64 input_placement \
-            target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 target_format reference_format input_format git_diff_format git_status_format input_mode input_item_source per_target_user_input mapping_operator <<< "$record"
+            target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 target_format reference_format input_format git_diff_format git_status_format input_mode input_item_source per_target_user_input mapping_operator reference_per_target reference_mapping_operator <<< "$record"
         [[ -n "$item_source" ]] || item_source=tree
         [[ -n "$git_diff_placement" ]] || git_diff_placement=bottom
         target_format="${target_format:-default}"; reference_format="${reference_format:-default}"
@@ -1497,11 +1508,12 @@ rename_prompt_category() {
         [[ -n "$reference_item_source" && "$reference_item_source" != "$item_source" ]] && rename_suffix=$'\t'"$reference_item_source"
         [[ -n "$rename_suffix" ]] || rename_suffix=$'\t'"${reference_item_source:-$item_source}"
         rename_suffix+=$'\t'"${target_label64:--}"$'\t'"${reference_label64:--}"$'\t'"$target_format"$'\t'"$reference_format"$'\t'"$input_format"$'\t'"$git_diff_format"$'\t'"$git_status_format"
-        if [[ "${input_mode:-manual}" != manual || "${input_item_source:-tree}" != tree || "${per_target_user_input:-No}" == Yes || "${mapping_operator:-arrow}" != arrow ]]; then
+        if [[ "${input_mode:-manual}" != manual || "${input_item_source:-tree}" != tree || "${per_target_user_input:-No}" == Yes || "${mapping_operator:-arrow}" != arrow || "${reference_per_target:-No}" == Yes || "${reference_mapping_operator:-arrow}" != arrow ]]; then
             rename_suffix+=$'\t'"${input_mode:-manual}"$'\t'"${input_item_source:-tree}"
         fi
-        [[ "${per_target_user_input:-No}" != Yes && "${mapping_operator:-arrow}" == arrow ]] || rename_suffix+=$'\t'"${per_target_user_input:-No}"
-        [[ "${mapping_operator:-arrow}" == arrow ]] || rename_suffix+=$'\t'"$mapping_operator"
+        [[ "${per_target_user_input:-No}" != Yes && "${mapping_operator:-arrow}" == arrow && "${reference_per_target:-No}" == No && "${reference_mapping_operator:-arrow}" == arrow ]] || rename_suffix+=$'\t'"${per_target_user_input:-No}"
+        [[ "${mapping_operator:-arrow}" == arrow && "${reference_per_target:-No}" == No && "${reference_mapping_operator:-arrow}" == arrow ]] || rename_suffix+=$'\t'"${mapping_operator:-arrow}"
+        [[ "${reference_per_target:-No}" == No && "${reference_mapping_operator:-arrow}" == arrow ]] || rename_suffix+=$'\t'"${reference_per_target:-No}"$'\t'"${reference_mapping_operator:-arrow}"
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s%s\n' \
             "$id" "$category64" "$name64" "$targets" "$target_source" "$references" "$reference_source" "$body64" \
             "$requires_user_input" "$input_prompt_label64" "$input_placeholder64" "$input_placement" \
@@ -1605,6 +1617,7 @@ run_prompt_with_settings() {
     local input_format="${24:-default}" git_diff_format="${25:-default}"
     local git_status_format="${26:-default}"
     local input_mode="${27:-manual}" input_item_source="${28:-tree}" per_target_user_input="${29:-No}" mapping_operator="${30:-arrow}" selected_input=""
+    local reference_per_target="${31:-No}" reference_mapping_operator="${32:-arrow}" reference_id reference_description
     local target_id target_description pair_values="" pair_value pair_label
     local runtime_input_label=""
     local git_status_enabled=No
@@ -1632,11 +1645,27 @@ run_prompt_with_settings() {
         [[ -n "$target_headings" ]] && target_has_sections=Yes
     fi
     if [[ "$references" == Yes ]]; then
-        select_custom_entities references "$reference_item_source" "${reference_label:-reference}" || return 0
-        reference_headings="$CUSTOM_SELECTED_HEADINGS"
-        reference_items="$CUSTOM_SELECTED_ITEM_IDS"
-        reference_block=$(make_sync_entities_block "$reference_items" reference "$reference_format")
-        [[ -n "$reference_headings" ]] && reference_has_sections=Yes
+        if [[ "$targets" == Yes && "$reference_per_target" == Yes ]]; then
+            [[ -n "$target_items" ]] || { report_prompt_error "No targets selected."; return 0; }
+            while IFS= read -r target_id; do
+                [[ -n "$target_id" ]] || continue
+                pair_label=$(catalog_selection_json "$target_id" | python3 "$SCRIPT_DIR/prompt_assembly.py" --user-input-selection) || return 0
+                select_custom_entities references "$reference_item_source" "${reference_label:-Reference} for $pair_label" || return 0
+                reference_id="$CUSTOM_SELECTED_ITEM_IDS"
+                [[ -n "$reference_id" && "$reference_id" != *$'\n'* ]] || { report_prompt_error "Select exactly one Reference for each Target."; PROMPT_RUN_CANCELLED=Yes; return 0; }
+                target_description=$(make_catalog_entity_block target "$target_id" No "$target_format") || return 0
+                reference_description=$(make_catalog_entity_block reference "$reference_id" No "$reference_format") || return 0
+                pair_value=$(printf '%s\0' "$target_description" "$reference_description" default '' "$reference_mapping_operator" | python3 "$SCRIPT_DIR/prompt_assembly.py" --format-input-pair) || return 0
+                reference_block+="${reference_block:+$'\n'}$pair_value"
+                [[ -z "$CUSTOM_SELECTED_HEADINGS" ]] || reference_has_sections=Yes
+            done <<< "$target_items"
+        else
+            select_custom_entities references "$reference_item_source" "${reference_label:-reference}" || return 0
+            reference_headings="$CUSTOM_SELECTED_HEADINGS"
+            reference_items="$CUSTOM_SELECTED_ITEM_IDS"
+            reference_block=$(make_sync_entities_block "$reference_items" reference "$reference_format")
+            [[ -n "$reference_headings" ]] && reference_has_sections=Yes
+        fi
     fi
     if [[ "$git_diff_enabled" == Yes ]]; then
         git_diff64=$(python3 "$SCRIPT_DIR/prompt_assembly.py" --git-diff \
@@ -1765,6 +1794,7 @@ run_saved_prompt() {
     local selected_id="$1" id category64 name64 targets target_source references reference_source body64
     local requires_user_input input_prompt_label64 input_placeholder64 input_placement
     local target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 target_format reference_format input_format git_diff_format git_status_format input_mode input_item_source per_target_user_input mapping_operator
+    local reference_per_target reference_mapping_operator
     local input_prompt_label input_placeholder body target_label64 reference_label64 target_label reference_label index selected=-1
     load_custom_prompts || return 0
     for index in "${!CUSTOM_IDS[@]}"; do [[ "${CUSTOM_IDS[index]}" == "$selected_id" ]] && selected="$index" && break; done
@@ -1774,7 +1804,7 @@ run_saved_prompt() {
     fi
     IFS=$'\t' read -r id category64 name64 targets target_source references reference_source body64 \
         requires_user_input input_prompt_label64 input_placeholder64 input_placement \
-        target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 target_format reference_format input_format git_diff_format git_status_format input_mode input_item_source per_target_user_input mapping_operator \
+        target_placement reference_placement git_diff git_status git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 target_format reference_format input_format git_diff_format git_status_format input_mode input_item_source per_target_user_input mapping_operator reference_per_target reference_mapping_operator \
         <<< "${CUSTOM_RECORDS[selected]}"
     body=$(decode_prompt_body "$body64" && printf '\034') || { report_prompt_error "Invalid custom prompt body."; return 0; }
     body="${body%$'\034'}"
@@ -1792,7 +1822,7 @@ run_saved_prompt() {
         "${git_diff_placement:-bottom}" "${reference_item_source:-$item_source}" \
         "$(printf '%s' "${target_label64:--}" | base64 -d)" "$(printf '%s' "${reference_label64:--}" | base64 -d)" \
         "${target_format:-default}" "${reference_format:-default}" "${input_format:-default}" \
-        "${git_diff_format:-default}" "${git_status_format:-default}" "${input_mode:-manual}" "${input_item_source:-tree}" "${per_target_user_input:-No}" "${mapping_operator:-arrow}"
+        "${git_diff_format:-default}" "${git_status_format:-default}" "${input_mode:-manual}" "${input_item_source:-tree}" "${per_target_user_input:-No}" "${mapping_operator:-arrow}" "${reference_per_target:-No}" "${reference_mapping_operator:-arrow}"
 }
 
 show_prompt_submenu() {
@@ -1834,7 +1864,7 @@ show_prompt_submenu() {
             IFS=$'\t' read -r custom_id custom_category64 custom_name64 custom_targets custom_target_source \
                 custom_references custom_reference_source custom_body64 custom_requires custom_label64 \
                 custom_placeholder64 custom_placement custom_target_placement custom_reference_placement \
-                custom_git_diff custom_git_status custom_git_status_placement item_source git_diff_placement reference_item_source custom_target_label64 custom_reference_label64 custom_target_format custom_reference_format custom_input_format custom_git_diff_format custom_git_status_format custom_input_mode custom_input_item_source custom_per_target_user_input custom_mapping_operator <<< "${CUSTOM_RECORDS[custom_index]}"
+                custom_git_diff custom_git_status custom_git_status_placement item_source git_diff_placement reference_item_source custom_target_label64 custom_reference_label64 custom_target_format custom_reference_format custom_input_format custom_git_diff_format custom_git_status_format custom_input_mode custom_input_item_source custom_per_target_user_input custom_mapping_operator custom_reference_per_target custom_reference_mapping_operator <<< "${CUSTOM_RECORDS[custom_index]}"
             custom_body=$(decode_prompt_body "$custom_body64" && printf '\034') || return 1
             custom_body="${custom_body%$'\034'}"
             if [[ "$custom_label64" == - ]]; then
@@ -1863,7 +1893,7 @@ show_prompt_submenu() {
                 "$custom_target_label" "$custom_reference_label" \
                 "${custom_target_format:-default}" "${custom_reference_format:-default}" \
                 "${custom_input_format:-default}" "${custom_git_diff_format:-default}" \
-                "${custom_git_status_format:-default}" "${custom_input_mode:-manual}" "${custom_input_item_source:-tree}" "${custom_per_target_user_input:-No}" "${custom_mapping_operator:-arrow}"
+                "${custom_git_status_format:-default}" "${custom_input_mode:-manual}" "${custom_input_item_source:-tree}" "${custom_per_target_user_input:-No}" "${custom_mapping_operator:-arrow}" "${custom_reference_per_target:-No}" "${custom_reference_mapping_operator:-arrow}"
         done
         category_has_groups=0
         for group_row in "${GROUP_RECORDS[@]}"; do
@@ -1876,7 +1906,7 @@ show_prompt_submenu() {
             menu_ids+=("")
         fi
         ((${#PROMPT_EDIT_RECORD_FIELDS[@]})) &&
-            edit_records="v14:$(printf '%s\0' "${PROMPT_EDIT_RECORD_FIELDS[@]}" | base64 -w 0)"
+            edit_records="v15:$(printf '%s\0' "${PROMPT_EDIT_RECORD_FIELDS[@]}" | base64 -w 0)"
         selected=$(printf '%s\n' "${menu_entries[@]}" | rofi -dmenu -i -no-custom -format i \
             -prompt-actions "$action_rows" -prompt-edit-records "$edit_records" \
             -group-metadata "$(group_metadata)" \
@@ -1888,7 +1918,7 @@ show_prompt_submenu() {
             IFS=$'\t' read -r edit_kind edit_id category64 name64 targets target_source references reference_source \
                 body64 disposition order_mode order_position requires_user_input input_prompt_label64 \
                 input_placeholder64 input_placement target_placement reference_placement git_diff git_status \
-                git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 target_format reference_format input_format git_diff_format git_status_format input_mode input_item_source group_choice per_target_user_input mapping_operator <<< "$edit_payload"
+                git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 target_format reference_format input_format git_diff_format git_status_format input_mode input_item_source group_choice per_target_user_input mapping_operator reference_per_target reference_mapping_operator <<< "$edit_payload"
             if [[ -n "$input_mode" && -z "$input_item_source" && -z "$group_choice" ]]; then
                 group_choice="$input_mode"
                 input_mode=manual
@@ -1929,7 +1959,7 @@ show_prompt_submenu() {
                 "$target_label" "$reference_label" "$group_choice" \
                 "${target_format:-default}" "${reference_format:-default}" \
                 "${input_format:-default}" "${git_diff_format:-default}" \
-                "${git_status_format:-default}" "${input_mode:-manual}" "${input_item_source:-tree}" "${per_target_user_input:-No}" "${mapping_operator:-arrow}"; then
+                "${git_status_format:-default}" "${input_mode:-manual}" "${input_item_source:-tree}" "${per_target_user_input:-No}" "${mapping_operator:-arrow}" "${reference_per_target:-No}" "${reference_mapping_operator:-arrow}"; then
                 new_category=$(printf '%s' "$category64" | base64 -d)
                 [[ "$new_category" == "$old_category" ]] || { printf '\034CATEGORY_CHANGED\n'; return 0; }
             fi
@@ -2027,7 +2057,7 @@ show_prompts_menu() {
                 create_order_position create_requires_input create_input_label64 \
                 create_input_placeholder64 create_input_placement create_target_placement \
                 create_reference_placement create_git_diff create_git_status \
-                create_git_status_placement create_item_source create_git_diff_placement create_reference_item_source create_target_label64 create_reference_label64 create_target_format create_reference_format create_input_format create_git_diff_format create_git_status_format create_input_mode create_input_item_source create_extra create_per_target_user_input create_mapping_operator <<< "$create_payload"
+                create_git_status_placement create_item_source create_git_diff_placement create_reference_item_source create_target_label64 create_reference_label64 create_target_format create_reference_format create_input_format create_git_diff_format create_git_status_format create_input_mode create_input_item_source create_extra create_per_target_user_input create_mapping_operator create_reference_per_target create_reference_mapping_operator <<< "$create_payload"
             if [[ -n "$create_input_mode" && -z "$create_input_item_source" && -z "$create_extra" ]]; then
                 create_extra="$create_input_mode"
                 create_input_mode=manual
@@ -2069,7 +2099,7 @@ show_prompts_menu() {
                 "$(printf '%s' "${create_target_label64:--}" | base64 -d)" "$(printf '%s' "${create_reference_label64:--}" | base64 -d)" "$create_extra" \
                 "${create_target_format:-default}" "${create_reference_format:-default}" \
                 "${create_input_format:-default}" "${create_git_diff_format:-default}" \
-                "${create_git_status_format:-default}" "${create_input_mode:-manual}" "${create_input_item_source:-tree}" "${create_per_target_user_input:-No}" "${create_mapping_operator:-arrow}"; then
+                "${create_git_status_format:-default}" "${create_input_mode:-manual}" "${create_input_item_source:-tree}" "${create_per_target_user_input:-No}" "${create_mapping_operator:-arrow}" "${create_reference_per_target:-No}" "${create_reference_mapping_operator:-arrow}"; then
                 rofi -error-message "${PROMPT_LAST_ERROR:-Prompt creation failed.}" \
                     -p "Prompt Not Saved:" </dev/null >/dev/null || true
             fi

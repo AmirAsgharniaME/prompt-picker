@@ -59,6 +59,26 @@ ITEM_SOURCE_OPTIONS = {
 }
 
 
+def connect_per_target_controls(feature, targets, per_target, mapping_row):
+    def refresh(*_args):
+        per_target.set_sensitive(feature.get_active())
+        mapping_row.set_sensitive(feature.get_active() and per_target.get_active())
+
+    def enable_target(*_args):
+        if per_target.get_active() and feature.get_active():
+            targets.set_active(True)
+        refresh()
+
+    def clear_mapping(*_args):
+        if not targets.get_active():
+            per_target.set_active(False)
+
+    feature.connect('toggled', enable_target)
+    per_target.connect('toggled', enable_target)
+    targets.connect('toggled', clear_mapping)
+    refresh()
+
+
 def attach_item_source(grid, Gtk, column, label, check, saved_source, row=5):
     control_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
     caption = Gtk.Label(label=label, xalign=0)
@@ -164,7 +184,7 @@ def menu_stream_client():
 
 def append_prompt_edit_record_fields(values):
     """Decode a packed set of raw edit records from the Bash worker."""
-    if len(values) not in (19, 25, 27, 31, 33, 37, 38, 39, 40, 41, 42, 47, 49, 50, 51):
+    if len(values) not in (19, 25, 27, 31, 33, 37, 38, 39, 40, 41, 42, 47, 49, 50, 51, 53):
         return None
     try:
         row, kind, prompt_id, category, name = values[:5]
@@ -191,7 +211,7 @@ def append_prompt_edit_record_fields(values):
             'input_format': 'default', 'git_diff_format': 'default',
             'git_status_format': 'default',
         }
-        if len(values) in (33, 37, 38, 39, 40, 41, 42, 47, 49, 50, 51):
+        if len(values) in (33, 37, 38, 39, 40, 41, 42, 47, 49, 50, 51, 53):
             (record['requires_user_input'], record['input_prompt_label'],
              record['input_placeholder'], record['default_requires_user_input'],
              record['default_input_prompt_label'], record['default_input_placeholder'],
@@ -271,9 +291,12 @@ def append_prompt_edit_record_fields(values):
         record['input_item_source'] = values[48] if len(values) > 48 else 'tree'
         record['per_target_user_input'] = values[49] if len(values) > 49 else 'No'
         record['mapping_operator'] = values[50] if len(values) > 50 and values[50] in prompt_assembly.MAPPING_OPERATORS else 'arrow'
+        record['reference_per_target'] = values[51] if len(values) > 51 else 'No'
+        record['reference_mapping_operator'] = values[52] if len(values) > 52 and values[52] in prompt_assembly.MAPPING_OPERATORS else 'arrow'
         if (record['input_mode'] not in ('manual', 'source', 'source_manual') or
                 record['input_item_source'] not in ITEM_SOURCE_OPTIONS or
-                record['per_target_user_input'] not in ('Yes', 'No')):
+                record['per_target_user_input'] not in ('Yes', 'No') or
+                record['reference_per_target'] not in ('Yes', 'No')):
             return None
         if record['reference_item_source'] not in ITEM_SOURCE_OPTIONS:
             return None
@@ -287,7 +310,7 @@ def append_prompt_edit_record_fields(values):
 def decode_prompt_edit_records(records_text):
     """Decode packed edit rows, retaining support for the original row format."""
     version = records_text[:records_text.find(':') + 1]
-    if version not in ('v1:', 'v2:', 'v3:', 'v4:', 'v5:', 'v6:', 'v7:', 'v8:', 'v9:', 'v10:', 'v11:', 'v12:', 'v13:', 'v14:'):
+    if version not in ('v1:', 'v2:', 'v3:', 'v4:', 'v5:', 'v6:', 'v7:', 'v8:', 'v9:', 'v10:', 'v11:', 'v12:', 'v13:', 'v14:', 'v15:'):
         return [record for record in
                 (decode_prompt_edit_record(line) for line in records_text.splitlines())
                 if record]
@@ -300,7 +323,7 @@ def decode_prompt_edit_records(records_text):
         fields.pop()
     width = {'v1:': 19, 'v2:': 25, 'v3:': 27, 'v4:': 31,
              'v5:': 33, 'v6:': 37, 'v7:': 38, 'v8:': 39, 'v9:': 40,
-             'v10:': 42, 'v11:': 47, 'v12:': 49, 'v13:': 50, 'v14:': 51}[version]
+             'v10:': 42, 'v11:': 47, 'v12:': 49, 'v13:': 50, 'v14:': 51, 'v15:': 53}[version]
     if not fields or len(fields) % width:
         return []
     records = []
@@ -2443,15 +2466,26 @@ def run_window(script):
             input_mode_combo.set_active_id(record.get('input_mode', 'manual'))
             input_mode_row.pack_start(input_mode_combo, False, False, 0)
             option_groups['input'].pack_start(input_mode_row, False, False, 0)
-            option_groups['input'].pack_start(per_target_input, False, False, 0)
             mapping_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            mapping_row.set_margin_start(20)
             mapping_row.pack_start(Gtk.Label(label='Mapping Operator:', xalign=0), False, False, 0)
             mapping_combo = Gtk.ComboBoxText()
             for operator_id, operator_label in prompt_assembly.MAPPING_OPERATORS.items():
                 mapping_combo.append(operator_id, operator_label)
             mapping_combo.set_active_id(record.get('mapping_operator', 'arrow'))
             mapping_row.pack_start(mapping_combo, False, False, 0)
-            option_groups['input'].pack_start(mapping_row, False, False, 0)
+            per_target_reference = Gtk.CheckButton(label='Per-Target Reference (Map 1:1 to Targets)')
+            per_target_reference.set_active(record.get('reference_per_target', 'No') == 'Yes')
+            reference_mapping_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            reference_mapping_row.set_margin_start(20)
+            reference_mapping_row.pack_start(Gtk.Label(label='Mapping Operator:', xalign=0), False, False, 0)
+            reference_mapping_combo = Gtk.ComboBoxText()
+            for operator_id, operator_label in prompt_assembly.MAPPING_OPERATORS.items():
+                reference_mapping_combo.append(operator_id, operator_label)
+            reference_mapping_combo.set_active_id(record.get('reference_mapping_operator', 'arrow'))
+            reference_mapping_row.pack_start(reference_mapping_combo, False, False, 0)
+            connect_per_target_controls(references_check, targets_check,
+                                        per_target_reference, reference_mapping_row)
             input_placeholder_entry = Gtk.Entry()
             input_placeholder_entry.set_text(record['input_placeholder'])
             input_placeholder_row = Gtk.Box(
@@ -2459,7 +2493,6 @@ def run_window(script):
             input_placeholder_row.pack_start(
                 Gtk.Label(label='Input Placeholder Token:', xalign=0), False, False, 0)
             input_placeholder_row.pack_start(input_placeholder_entry, False, False, 0)
-            option_groups['input'].pack_start(input_placeholder_row, False, False, 0)
             input_label_entry.set_sensitive(input_required.get_active())
             input_placeholder_entry.set_sensitive(input_required.get_active())
             input_placeholder_row.set_no_show_all(True)
@@ -2484,16 +2517,14 @@ def run_window(script):
             def update_input_mode_controls(*_args):
                 enabled = input_required.get_active()
                 input_mode_combo.set_sensitive(enabled)
-                per_target_input.set_sensitive(enabled and targets_check.get_active())
-                mapping_row.set_sensitive(enabled and targets_check.get_active() and per_target_input.get_active())
                 input_item_source_combo.get_parent().set_sensitive(
                     enabled and input_mode_combo.get_active_id() != 'manual')
 
             input_required.connect('toggled', update_input_mode_controls)
-            targets_check.connect('toggled', update_input_mode_controls)
-            per_target_input.connect('toggled', update_input_mode_controls)
             input_mode_combo.connect('changed', update_input_mode_controls)
             update_input_mode_controls()
+            connect_per_target_controls(input_required, targets_check,
+                                        per_target_input, mapping_row)
 
             def add_role_label(group_key, title, placeholder, value, enabled):
                 entry = Gtk.Entry()
@@ -2513,6 +2544,11 @@ def run_window(script):
             reference_label_entry = add_role_label(
                 'reference', 'Reference Label:', 'e.g. Reference file...',
                 record.get('reference_label', ''), references_check.get_active())
+            option_groups['reference'].pack_start(per_target_reference, False, False, 0)
+            option_groups['reference'].pack_start(reference_mapping_row, False, False, 0)
+            option_groups['input'].pack_start(input_placeholder_row, False, False, 0)
+            option_groups['input'].pack_start(per_target_input, False, False, 0)
+            option_groups['input'].pack_start(mapping_row, False, False, 0)
             targets_check.connect('toggled', lambda check: target_label_entry.set_sensitive(
                 check.get_active()))
             references_check.connect('toggled', lambda check: reference_label_entry.set_sensitive(
@@ -2667,6 +2703,8 @@ def run_window(script):
                     'requires_user_input': 'Yes' if input_required.get_active() else 'No',
                     'input_mode': input_mode_combo.get_active_id(),
                     'mapping_operator': mapping_combo.get_active_id() or 'arrow',
+                    'reference_per_target': 'Yes' if per_target_reference.get_active() and targets_check.get_active() and references_check.get_active() else 'No',
+                    'reference_mapping_operator': reference_mapping_combo.get_active_id() or 'arrow',
                     'per_target_user_input': ('Yes' if per_target_input.get_active() and
                                               targets_check.get_active() and input_required.get_active() else 'No'),
                     'input_prompt_label': input_label_entry.get_text(),
@@ -2743,7 +2781,7 @@ def run_window(script):
             preview_view.connect('key-press-event', confirm_edit_on_ctrl_enter)
             for widget in (targets_check, references_check, git_diff_check,
                            git_status_check,
-                           input_required, per_target_input, input_label_entry, input_placeholder_entry,
+                           input_required, per_target_input, per_target_reference, input_label_entry, input_placeholder_entry,
                            target_label_entry, reference_label_entry):
                 widget.connect('changed' if isinstance(widget, (Gtk.ComboBox, Gtk.Entry))
                                else 'toggled', refresh_edit_preview)
@@ -2753,6 +2791,7 @@ def run_window(script):
                 selector.connect('changed', refresh_edit_preview)
             input_mode_combo.connect('changed', refresh_edit_preview)
             mapping_combo.connect('changed', refresh_edit_preview)
+            reference_mapping_combo.connect('changed', refresh_edit_preview)
 
             error_label = Gtk.Label(xalign=0)
             error_label.set_line_wrap(True)
@@ -2869,6 +2908,8 @@ def run_window(script):
                 value += '\t' + ('Yes' if per_target_input.get_active() and
                                   targets_check.get_active() and input_required.get_active() else 'No')
                 value += '\t' + (mapping_combo.get_active_id() or 'arrow')
+                value += '\t' + ('Yes' if per_target_reference.get_active() and targets_check.get_active() and references_check.get_active() else 'No')
+                value += '\t' + (reference_mapping_combo.get_active_id() or 'arrow')
                 dialog.destroy()
                 if self.pending:
                     conn, self.pending = self.pending, None

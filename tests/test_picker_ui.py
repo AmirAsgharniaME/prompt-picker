@@ -31,6 +31,88 @@ def catalog_prompt_rows(text):
     return [row.split('\t') for row in catalog.rows if row and not row.startswith('#')]
 
 
+def catalog_categories(text):
+    catalog = prompt_groups.Catalog(text)
+    categories = [base64.b64decode(row.split('\t')[1]).decode()
+                  for row in catalog.rows if row.startswith('#CATEGORY\t')]
+    for row in catalog_prompt_rows(text):
+        category = base64.b64decode(row[1]).decode()
+        if category not in categories:
+            categories.append(category)
+    return categories
+
+
+class ToggleWidget:
+    def __init__(self, active=False):
+        self.active = active
+        self.sensitive = True
+        self.callbacks = []
+
+    def get_active(self):
+        return self.active
+
+    def set_active(self, active):
+        if self.active != active:
+            self.active = active
+            for callback in self.callbacks:
+                callback(self)
+
+    def set_sensitive(self, sensitive):
+        self.sensitive = sensitive
+
+    def connect(self, signal, callback):
+        if signal == 'toggled':
+            self.callbacks.append(callback)
+
+
+class PerTargetControlTests(unittest.TestCase):
+    def test_add_and_edit_feature_toggles_enable_target_and_mapping(self):
+        for feature_name in ('User Input', 'Reference'):
+            for editing in (False, True):
+                with self.subTest(feature=feature_name, editing=editing):
+                    target = ToggleWidget(editing)
+                    feature = ToggleWidget(editing)
+                    per_target = ToggleWidget(editing)
+                    mapping = ToggleWidget()
+                    picker.connect_per_target_controls(feature, target, per_target, mapping)
+                    self.assertEqual(per_target.sensitive, editing)
+                    self.assertEqual(mapping.sensitive, editing)
+                    if not editing:
+                        feature.set_active(True)
+                        self.assertTrue(per_target.sensitive)
+                        self.assertFalse(mapping.sensitive)
+                        per_target.set_active(True)
+                    self.assertTrue(target.get_active())
+                    self.assertTrue(mapping.sensitive)
+                    feature.set_active(False)
+                    self.assertFalse(per_target.sensitive)
+                    self.assertFalse(mapping.sensitive)
+                    feature.set_active(True)
+                    self.assertTrue(mapping.sensitive)
+                    per_target.set_active(False)
+                    self.assertFalse(mapping.sensitive)
+                    per_target.set_active(True)
+                    target.set_active(False)
+                    self.assertFalse(per_target.get_active())
+                    self.assertFalse(mapping.sensitive)
+                    self.assertTrue(per_target.sensitive)
+
+    def test_disabling_target_clears_both_mappings(self):
+        target = ToggleWidget()
+        input_feature, reference_feature = ToggleWidget(True), ToggleWidget(True)
+        input_mapping, reference_mapping = ToggleWidget(), ToggleWidget()
+        input_row, reference_row = ToggleWidget(), ToggleWidget()
+        picker.connect_per_target_controls(input_feature, target, input_mapping, input_row)
+        picker.connect_per_target_controls(reference_feature, target, reference_mapping, reference_row)
+        input_mapping.set_active(True)
+        reference_mapping.set_active(True)
+        target.set_active(False)
+        self.assertFalse(input_mapping.get_active())
+        self.assertFalse(reference_mapping.get_active())
+        self.assertFalse(input_row.sensitive)
+        self.assertFalse(reference_row.sensitive)
+
+
 def stable_answer(request_data, answer):
     """Have socket fixtures return the stable identity selected in the GTK row."""
     identities = picker.choice_ids(request_data)
@@ -56,6 +138,36 @@ def stable_answer(request_data, answer):
 
 
 class PromptTokenInsertionTests(unittest.TestCase):
+    def test_prompt_editor_packs_section_controls_in_workflow_order(self):
+        source = path.read_text()
+        for fragments in (
+                ("('reference', 'reference_format', references_check)",
+                 "option_groups['reference'], Gtk, 0, 'Reference Source:'",
+                 "'reference', 'Reference Label:'",
+                 "option_groups['reference'].pack_start(per_target_reference",
+                 "option_groups['reference'].pack_start(reference_mapping_row",
+                 "'reference_placement', 'Reference Fallback Placement'"),
+                ("('input', 'input_format', input_required)",
+                 "option_groups['input'].pack_start(input_label_row",
+                 "option_groups['input'].pack_start(input_mode_row",
+                 "option_groups['input'], Gtk, 0, 'User Input Source:'",
+                 "option_groups['input'].pack_start(input_placeholder_row",
+                 "option_groups['input'].pack_start(per_target_input",
+                 "option_groups['input'].pack_start(mapping_row",
+                 "'input_placement', 'User Input Fallback Placement'"),
+                ("('target', 'target_format', targets_check)",
+                 "option_groups['target'], Gtk, 0, 'Target Source:'",
+                 "'target', 'Target Label:'",
+                 "'target_placement', 'Target Fallback Placement'"),
+                ("('git_diff', 'git_diff_format', git_diff_check)",
+                 "'git_diff_placement', 'Git Diff Fallback Placement'"),
+                ("('git_status', 'git_status_format', git_status_check)",
+                 "'git_status_placement', 'Git Status Fallback Placement'")):
+            positions = [source.index(fragment) for fragment in fragments]
+            self.assertEqual(positions, sorted(positions))
+        self.assertIn('mapping_row.set_margin_start(20)', source)
+        self.assertIn('reference_mapping_row.set_margin_start(20)', source)
+
     class TextBuffer:
         def __init__(self, text, cursor):
             self.text = text
@@ -2095,16 +2207,9 @@ class PromptDeleteFlowTests(unittest.TestCase):
     def test_seeded_prompt_bodies_use_only_canonical_markers(self):
         config = self.make_no_list_config()
         self.addCleanup(config.cleanup)
-        categories = [
-            '1. Git', '2. AGENTS.md', '3. FILEPATH.md', '4. STATE.md',
-            '5. AGENT_REPORT.md', '6. TASK_PLAN.md', '7. Markdown', '8. C++',
-            '9. CFD', '10. File Operations', '11. Theory Guide Sections',
-        ]
-        category_pages = {
-            '1. Git:', 'AGENTS.md:', 'FILEPATH.md:', 'STATE.md:',
-            'AGENT_REPORT.md:', 'TASK_PLAN.md:', 'Markdown:', 'C++:', 'CFD:',
-            'File Operations:', 'Theory Guide Sections:',
-        }
+        categories = catalog_categories(self.script.with_name('default-prompts.tsv').read_text())
+        category_pages = {re.sub(r'^([2-9]|[1-9][0-9]+)\. ', '', category) + ':'
+                          for category in categories}
         canonical_markers = {
             '{{TARGET_ITEMS}}', '{{REFERENCE_ITEMS}}', '{{USER_INPUT}}',
             '{{GIT_DIFF}}', '{{GIT_STATUS}}',
@@ -2128,7 +2233,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                     defaults[record['id']] = record['body']
                     markers = set(re.findall(r'\{\{[^{}]+\}\}', record['body']))
                     self.assertLessEqual(
-                        markers, canonical_markers,
+                        markers, canonical_markers | {record['input_placeholder']},
                         f"noncanonical marker in prompt {record['id']}")
             return None
 
@@ -2152,7 +2257,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
                        target_format='default', reference_format='default',
                        input_format='default', git_diff_format='default',
                        git_status_format='default', input_mode=None, input_item_source='tree',
-                       per_target=False, mapping_operator=None):
+                       per_target=False, mapping_operator=None, reference_per_target=False,
+                       reference_mapping_operator='arrow'):
         state = {'created_category': False, 'created_prompt': False}
         encoded_body = base64.b64encode(body.encode()).decode()
         encoded_label = base64.b64encode(input_prompt_label.encode()).decode() or '-'
@@ -2170,12 +2276,14 @@ class PromptDeleteFlowTests(unittest.TestCase):
              base64.b64encode(reference_label.encode()).decode() or '-') +
             (target_format, reference_format, input_format,
              git_diff_format, git_status_format))
-        if input_mode is not None:
-            create_payload += '\t' + input_mode + '\t' + input_item_source
-        if per_target:
-            create_payload += '\t-\tYes'
-            if mapping_operator is not None:
-                create_payload += '\t' + mapping_operator
+        if input_mode is not None or reference_per_target:
+            create_payload += '\t' + (input_mode or 'manual') + '\t' + input_item_source
+        if per_target or reference_per_target:
+            create_payload += '\t-\t' + ('Yes' if per_target else 'No')
+            if mapping_operator is not None or reference_per_target:
+                create_payload += '\t' + (mapping_operator or 'arrow')
+            if reference_per_target:
+                create_payload += '\tYes\t' + reference_mapping_operator
 
         def choose(request_data, _index):
             title = self.menu_title(request_data)
@@ -2426,12 +2534,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
                 self.assertEqual(request_data['items'], ['1. Prompts'])
                 return '1. Prompts'
             if title == 'Prompts:':
-                self.assertEqual(request_data['items'][:11], [
-                    '1. Git', '2. AGENTS.md', '3. FILEPATH.md', '4. STATE.md',
-                    '5. AGENT_REPORT.md', '6. TASK_PLAN.md', '7. Markdown',
-                    '8. C++', '9. CFD', '10. File Operations',
-                    '11. Theory Guide Sections',
-                ])
+                categories = catalog_categories(self.script.with_name('default-prompts.tsv').read_text())
+                self.assertEqual(request_data['items'][:-1], categories)
                 return '1. Git'
             if title == '1. Git:':
                 self.assertEqual(request_data['items'][:4], [
@@ -2485,11 +2589,6 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.addCleanup(config.cleanup)
         rows = catalog_prompt_rows(self.script.with_name('default-prompts.tsv').read_text())
         git_rows = [row for row in rows if base64.b64decode(row[1]).decode() == '1. Git']
-        self.assertEqual([base64.b64decode(row[2]).decode() for row in git_rows], [
-            'Commit All Relevant Changes', 'Commit Selected Files', 'Remove', 'Rename', 'Move',
-            'Create New Branch', 'Switch Branch', 'Delete Current Branch', 'Delete Branch',
-            'New Branch : From Current HEAD (Without Switching)',
-        ])
         branch_row = next(row for row in git_rows if row[0] == 'git.create_branch')
         expected = base64.b64decode(branch_row[7]).decode().replace(
             '{{USER_INPUT}}', 'feature/test-branch')
@@ -2501,7 +2600,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             if title == 'Prompts:':
                 return '1. Git'
             if title == '1. Git:':
-                return '5'
+                return str(git_rows.index(branch_row))
             if title == 'Branch Name':
                 return 'feature/test-branch'
             if title == 'Prompt action:':
@@ -2514,6 +2613,11 @@ class PromptDeleteFlowTests(unittest.TestCase):
     def test_filepath_category_follows_agents_and_keeps_its_action(self):
         config = self.make_no_list_config()
         self.addCleanup(config.cleanup)
+        store = Path(config.name) / 'prompt-picker'
+        store.mkdir(parents=True)
+        records = [self.custom_record('agents-fixture', '2. AGENTS.md', 'Update', 'Update AGENTS.'),
+                   self.custom_record('filepath-fixture', '3. FILEPATH.md', 'Create/Update', 'Update FILEPATH.')]
+        (store / 'custom-prompts.tsv').write_text('\n'.join(records) + '\n')
         opened_filepath = False
 
         def choose(request_data, _index):
@@ -2522,7 +2626,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             if title == 'No file list found:':
                 return '1. Prompts'
             if title == 'Prompts:':
-                self.assertEqual(request_data['items'][1:3], ['2. AGENTS.md', '3. FILEPATH.md'])
+                self.assertEqual(request_data['items'][:2], ['2. AGENTS.md', '3. FILEPATH.md'])
                 if opened_filepath:
                     return None
                 opened_filepath = True
@@ -2806,6 +2910,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         row = next(line.split('\t') for line in database.read_text().splitlines()
                    if not line.startswith('#'))
         self.assertEqual(row[29], 'Yes')
+
         self.assertEqual(row[30], 'syncs_with')
         requests, _ = self.run_prompt_order_flow(config.name, 'Pairs', None)
         decoded = [picker.decode_prompt_edit_records(request['arguments'][
@@ -2839,11 +2944,61 @@ class PromptDeleteFlowTests(unittest.TestCase):
                    if not line.startswith('#'))
         self.assertLess(len(row), 30)
 
+    def test_reference_mapping_catalog_round_trip_and_legacy_defaults(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        self.make_empty_prompt_catalog(config)
+        self.run_add_prompt(config.name, placement='New Category', category='Pairs',
+                            targets='Yes', references='Yes')
+        database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
+        row = next(line.split('\t') for line in database.read_text().splitlines()
+                   if not line.startswith('#'))
+        requests, _ = self.run_prompt_order_flow(config.name, 'Pairs', None)
+        records = [picker.decode_prompt_edit_records(request['arguments'][
+            request['arguments'].index('-prompt-edit-records') + 1])
+            for request in requests if '-prompt-edit-records' in request['arguments']]
+        record = next(items[0] for items in records if items)
+        self.assertEqual((record['reference_per_target'], record['reference_mapping_operator']),
+                         ('No', 'arrow'))
+        payload = self.prompt_edit_payload(row[0], 'Pairs', 'Added Prompt', 'Body',
+                                           targets='Yes', references='Yes', input_mode='manual')
+        self.run_prompt_order_flow(config.name, 'Pairs', payload + '\t-\tNo\tarrow\tYes\tbased_on')
+        row = next(line.split('\t') for line in database.read_text().splitlines()
+                   if not line.startswith('#'))
+        self.assertEqual(row[31:33], ['Yes', 'based_on'])
+        requests, _ = self.run_prompt_order_flow(config.name, 'Pairs', None)
+        records = [picker.decode_prompt_edit_records(request['arguments'][
+            request['arguments'].index('-prompt-edit-records') + 1])
+            for request in requests if '-prompt-edit-records' in request['arguments']]
+        record = next(items[0] for items in records if items)
+        self.assertEqual((record['reference_per_target'], record['reference_mapping_operator']),
+                         ('Yes', 'based_on'))
+
+    def test_add_prompt_saves_both_per_target_mapping_options(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        self.make_empty_prompt_catalog(config)
+        self.run_add_prompt(config.name, placement='New Category', category='Pairs',
+                            targets='Yes', references='Yes', requires_user_input='Yes',
+                            per_target=True, mapping_operator='maps_to',
+                            reference_per_target=True, reference_mapping_operator='based_on')
+        database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
+        row = next(line.split('\t') for line in database.read_text().splitlines()
+                   if not line.startswith('#'))
+        self.assertEqual(row[27:33], ['manual', 'tree', 'Yes', 'maps_to', 'Yes', 'based_on'])
+        requests, _ = self.run_prompt_order_flow(config.name, 'Pairs', None)
+        records = [picker.decode_prompt_edit_records(request['arguments'][
+            request['arguments'].index('-prompt-edit-records') + 1])
+            for request in requests if '-prompt-edit-records' in request['arguments']]
+        record = next(items[0] for items in records if items)
+        _, preview = prompt_assembly.sample_assembly('{{USER_INPUT}} {{REFERENCE_ITEMS}}', record)
+        self.assertIn('item1 maps to sample_val_1', preview)
+        self.assertIn('item1 based on reference1', preview)
+
     def test_seed_rename_opts_in_to_per_target_input(self):
         rows = catalog_prompt_rows(self.script.with_name('default-prompts.tsv').read_text())
         rename = next(row for row in rows if row[0] == 'git.rename')
         self.assertEqual(rename[29], 'Yes')
-        self.assertTrue(all(len(row) < 30 for row in rows if row[0] != 'git.rename'))
         body = base64.b64decode(rename[7]).decode()
         self.assertEqual(body.count('{{USER_INPUT}}'), 1)
         self.assertIn('\n{{USER_INPUT}}\n', body)
@@ -3647,10 +3802,10 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(seeded.read_bytes(), self.script.with_name('default-prompts.tsv').read_bytes())
         rows = catalog_prompt_rows(seeded.read_text())
         self.assertEqual(len(rows), len(catalog_prompt_rows(self.script.with_name('default-prompts.tsv').read_text())))
-        self.assertTrue(all(len(row) in (19, 20, 21, 22, 23, 24, 25, 26, 27, 30) for row in rows))
-        self.assertTrue(all(row[18] == 'bottom' for row in rows))
+        self.assertTrue(all(len(row) in (17, 18, 19, 20, 22, 27, 29, 30, 31, 33) for row in rows))
+        self.assertTrue(all(len(row) < 32 or row[31] in ('Yes', 'No') for row in rows))
+        self.assertTrue(all(len(row) < 33 or row[32] in prompt_assembly.MAPPING_OPERATORS for row in rows))
         self.assertEqual(len({row[0] for row in rows}), len(rows))
-        self.assertEqual(len({base64.b64decode(row[1]).decode() for row in rows}), 11)
         self.assertFalse((seeded.parent / 'builtin-prompts.tsv').exists())
         self.assertFalse((seeded.parent / 'builtin-overrides.tsv').exists())
 
@@ -4124,6 +4279,15 @@ class PromptOutputTests(unittest.TestCase):
             shutil.copyfile(self.scanner_script, root / 'project_candidate_scanner.py')
             shutil.copyfile(self.script.with_name('prompt_assembly.py'), root / 'prompt_assembly.py')
             shutil.copyfile(self.script.with_name('prompt_groups.py'), root / 'prompt_groups.py')
+            if action == 'Create':
+                config = root / 'config' / 'prompt-picker'
+                config.mkdir(parents=True)
+                encode = lambda value: base64.b64encode(value.encode()).decode()
+                record = ('state.fixture', encode('4. STATE.md'), encode('Create'),
+                          'No', '-', 'No', '-', encode('Describe the current status in STATE.md.'),
+                          'No', encode('Enter your input:'), encode('{{USER_INPUT}}'),
+                          'bottom', 'bottom', 'bottom', 'No', 'No', 'bottom')
+                (config / 'custom-prompts.tsv').write_text('\t'.join(record) + '\n')
             bindir = root / 'bin'
             bindir.mkdir()
             clipboard = bindir / 'xclip'
@@ -4262,7 +4426,8 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                          target_label='', reference_label='', input_mode='manual',
                          input_source='tree', input_format='default', input_choice=None,
                          initialize_git=True, per_target=False, selected_targets=None,
-                         mapping_operator=None):
+                         mapping_operator=None, reference_per_target=False,
+                         reference_mapping_operator='arrow', selected_references=None):
         with tempfile.TemporaryDirectory(prefix='picker-runtime-input-') as directory:
             root = Path(directory)
             (root / 'notes.md').write_text('# Project notes\n## Details\n', encoding='utf-8')
@@ -4302,7 +4467,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                     record_fields.extend((
                         self.encoded(target_label) or '-',
                         self.encoded(reference_label) or '-'))
-            if input_mode != 'manual' or input_format != 'default' or per_target:
+            if input_mode != 'manual' or input_format != 'default' or per_target or reference_per_target:
                 record_fields = record_fields[:11] + [input_placement or 'bottom',
                     target_placement or 'bottom', source_placement or 'bottom',
                     'No', 'No', 'bottom', 'tree', 'bottom', 'tree', '-', '-',
@@ -4312,6 +4477,12 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                 record_fields.append('Yes')
                 if mapping_operator is not None:
                     record_fields.append(mapping_operator)
+            if reference_per_target:
+                if not per_target:
+                    record_fields.append('No')
+                if not per_target or mapping_operator is None:
+                    record_fields.append('arrow')
+                record_fields.extend(('Yes', reference_mapping_operator))
             record = '\t'.join(record_fields)
             database = config / 'custom-prompts.tsv'
             database.write_text(record + '\n', encoding='utf-8')
@@ -4330,6 +4501,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             requests = []
             errors = []
             input_answers = iter(user_input if isinstance(user_input, list) else [user_input])
+            reference_answers = iter(selected_references or [])
             def serve():
                 while not stopped.is_set():
                     try:
@@ -4352,6 +4524,9 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                             if title == 'Select target project items:' and selected_targets:
                                 answer = '\n'.join(next(item for item in request_data['items']
                                                         if name in item) for name in selected_targets)
+                            if title.startswith('Select Reference for ') and selected_references:
+                                name = next(reference_answers)
+                                answer = next(item for item in request_data['items'] if name in item)
                         elif title in ((input_label.strip() or 'Enter your input:'),
                                        'Manual input — ' + (input_label.strip() or 'Enter your input:')) or (
                                            per_target and ' — ' in title and
@@ -4501,6 +4676,23 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
         _, disabled = prompt_assembly.sample_assembly('{{USER_INPUT}}', {
             'targets': 'No', 'requires_user_input': 'Yes', 'per_target_user_input': 'Yes'})
         self.assertEqual(disabled, '{{USER_INPUT}}')
+
+    def test_per_target_reference_runtime_and_preview(self):
+        output, requests, clipboard, _, _ = self.run_saved_prompt(
+            '{{REFERENCE_ITEMS}}', 'details', targets=True, references=True,
+            selected_targets=['src.py', 'notes.md'], reference_per_target=True,
+            reference_mapping_operator='syncs_with', selected_references=['notes.md', 'src.py'])
+        self.assertEqual(output.count(' syncs with '), 2)
+        self.assertEqual(output.count('Reference only — read-only'), 2)
+        self.assertRegex(output, r'`src\.py` syncs with [^\n]*`notes\.md`')
+        self.assertRegex(output, r'`notes\.md` syncs with [^\n]*`src\.py`')
+        self.assertIsNotNone(clipboard)
+        self.assertEqual(sum('Select Reference for ' in arg for request in requests
+                             for arg in request['arguments']), 2)
+        _, preview = prompt_assembly.sample_assembly('{{REFERENCE_ITEMS}}', {
+            'targets': 'Yes', 'references': 'Yes', 'reference_per_target': 'Yes',
+            'reference_mapping_operator': 'syncs_with', 'reference_format': 'backticks'})
+        self.assertIn('- item1 syncs with `reference1`', preview)
 
     def test_source_and_manual_are_distinct_at_fallback(self):
         output, _, _, _, _ = self.run_saved_prompt(

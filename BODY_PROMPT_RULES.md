@@ -31,7 +31,7 @@ The five canonical markers are also available as editor toolbar insertions. Put 
 
 Git has one special case: when both Git Diff and Git Status are enabled, but the body contains only one of their two markers, both blocks are inserted at that marker, Status first and Diff second. When both markers occur, each receives its own block. When neither occurs, each uses its own fallback placement.
 
-## 3. Target Items and Per-Target Inputs
+## 3. Target Items and Per-Target Mappings
 
 Target selection is rendered as concise type-and-project-relative-path descriptions. Depending on the candidate, the description identifies a directory, file, Markdown file, Markdown section and its containing file, or Git branch. Multiple target descriptions are joined as a readable list. References are rendered one per line with explicit read-only instructions. Selected Markdown sections can add guidance to locate the heading in its parent Markdown file and observe the selected range boundaries.
 
@@ -42,6 +42,10 @@ When Per-Target Input is enabled together with Targets and User Input, the runti
 The configured operator IDs render as follows: `arrow` → `->`, `maps_to` → `maps to`, `corresponds_to` → `corresponds to`, `syncs_with` → `syncs with`, and `based_on` → `based on`. Invalid or missing operator values fall back to `->`. The operator is chosen in the UI and is not a Prompt Body token or a general assembly delimiter. Pair rows are assembled as the User Input value; the normal input content format is not applied a second time to the complete mapping list.
 
 Write instructions in terms of the meaning of each pair: the value supplied for the corresponding target, such as its requested name, destination, reference, or other per-item instruction. Do not require a literal arrow or a particular operator phrase. The runtime may render any supported operator, and the body should remain valid for all of them.
+
+When Per-Target Reference is enabled with Targets and References, the picker collects exactly one Reference for each Target from the configured Reference Source. The Reference marker or fallback contains a Markdown list mapping each Target to its corresponding read-only Reference, in Target-selection order. Its independently configured operator uses the same IDs and fallback as Per-Target Input. The Target and Reference content formats apply to their respective descriptions. The Target marker or fallback still supplies the selected Targets separately.
+
+The editor preview shows two example mappings for either per-target option. Per-Target Input and Per-Target Reference may both be enabled; write the body so that each mapping is interpreted according to its own role, and keep References read-only.
 
 ## 4. Formats, Delimiters, and Escaping
 
@@ -66,7 +70,7 @@ These format settings apply to generated context values, not as a transformation
 - If context should sit outside the body, omit its marker and choose its Top or Bottom fallback in the prompt editor. Do not assume all context is automatically appended after the body.
 - State what the model should do with targets, references, user input, status, or diffs. Markers supply content; they do not define the task by themselves.
 - Treat Reference content as read-only. Target content identifies items to act on; the actual scope can include files, directories, Markdown headings, or branches according to the selected source.
-- For per-target input, tell the model to apply each value to its corresponding target. Refer to the semantic roles of the pair, not a literal `->` or another fixed operator.
+- For per-target input or references, tell the model how to use each value with its corresponding target. Refer to the semantic roles of the pair, not a literal `->` or another fixed operator.
 - Keep instructions compatible with every selected content format. A value may be raw, quoted, backtick-wrapped, or fenced according to the saved setting.
 - Use only the exact supported markers. A misspelled or invented token remains ordinary body text; values not placed by a marker may appear at their configured fallback instead.
 - Do not assume a user-input label, target label, reference label, or mapping operator is itself a body marker. These are settings used to label prompts or generated context.

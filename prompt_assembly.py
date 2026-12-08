@@ -561,6 +561,11 @@ def sample_assembly(body, context):
 
     target_preview = _wrap_content(TARGET_ITEMS_PLACEHOLDER, formats['target_format'])
     reference_preview = _wrap_content(REFERENCE_ITEMS_PLACEHOLDER, formats['reference_format'])
+    if targets and references and context.get('reference_per_target') == 'Yes':
+        reference_preview = '\n'.join(format_input_pair(
+            _wrap_content(f'item{index}', formats['target_format']),
+            f'reference{index}', formats['reference_format'], '',
+            context.get('reference_mapping_operator', 'arrow')) for index in (1, 2))
     input_preview = _wrap_content(DEFAULT_INPUT_PLACEHOLDER, formats['input_format'])
     if context.get('input_mode') == 'source_manual':
         input_preview = _wrap_content('Selected item:\n' + DEFAULT_INPUT_PLACEHOLDER +
