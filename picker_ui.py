@@ -567,6 +567,22 @@ def menu_row_value(items, row_index, by_index=False, multi=False):
     return str(row_index) if by_index else items[row_index]
 
 
+def restore_action_row(previous_rows, identity, new_rows, renamed=None):
+    """Restore an action row by identity, then its nearest surviving neighbor."""
+    if renamed in new_rows:
+        return new_rows[renamed]
+    if identity in new_rows:
+        return new_rows[identity]
+    if identity not in previous_rows:
+        return None
+    old_index = previous_rows.index(identity)
+    for distance in range(1, len(previous_rows)):
+        for index in (old_index + distance, old_index - distance):
+            if 0 <= index < len(previous_rows) and previous_rows[index] in new_rows:
+                return new_rows[previous_rows[index]]
+    return None
+
+
 def decode_prompt_edit_record(record):
     """Decode one shell-provided prompt descriptor for the Edit dialog."""
     fields = record.split('\t')
@@ -1065,6 +1081,8 @@ def run_window(script):
             self.worker_current = -1
             self.worker_request = None
             self.repeat_rewind = 0
+            self.action_restore = None
+            self.action_identity = None
             self.queued_prompt_action = None
             self.prompt_action_rows = set()
             self.prompt_action_press = None
@@ -1585,6 +1603,9 @@ def run_window(script):
                 return False
             if self.repeat_rewind:
                 index = max(0, self.requests - self.repeat_rewind)
+                if index > 0 and '-category-edit-records' in arguments:
+                    self.remember_action_selection(category=self.group_category)
+                    index = 0
                 self.requests = index + 1
                 self.repeat_rewind = 0
             else:
@@ -1698,6 +1719,18 @@ def run_window(script):
                         record['row'] not in self.prompt_edit_records_by_row):
                     self.category_action_records_by_row[record['row']] = record
                     self.category_action_records[record['category']] = record
+            restored_row = None
+            restoring_action = False
+            if self.action_restore and self.action_restore['index'] == index:
+                restoring_action = True
+                new_rows = {('category', record['category']): row
+                            for row, record in self.category_action_records_by_row.items()}
+                new_rows.update({(record['kind'], record['id']): row
+                                 for row, record in self.prompt_edit_records_by_row.items()})
+                restored_row = restore_action_row(
+                    self.action_restore['rows'], self.action_restore['identity'], new_rows,
+                    self.action_restore['renamed'])
+                self.action_restore = None
             self.category_edit_categories = []
             if '-category-edit-categories' in args:
                 try:
@@ -1752,7 +1785,11 @@ def run_window(script):
             self.model.clear()
             custom_value = prior_value if self.custom and prior_value not in request['items'] else ''
             self.entry.set_text('' if self.multi else (custom_value or ''))
-            self.populate(prior_value)
+            preferred = None if restoring_action else prior_value
+            if restored_row is not None:
+                preferred = (str(restored_row) if self.by_index else
+                             request['items'][restored_row])
+            self.populate(preferred)
             if index == 0 and not self.get_visible():
                 startup_trace(f'initial category rows ready: {len(self.model)}')
                 self.show()
@@ -1838,10 +1875,12 @@ def run_window(script):
             selection = self.view.get_selection()
             if match_row is not None:
                 selection.select_iter(match_row)
+                self.view.set_cursor(self.model.get_path(match_row))
             elif len(self.model):
                 for row in self.model:
                     if row[1] >= 0:
                         selection.select_iter(row.iter)
+                        self.view.set_cursor(self.model.get_path(row.iter))
                         break
 
         def filter_changed(self, _entry):
@@ -1938,6 +1977,7 @@ def run_window(script):
             return True
 
         def show_prompt_action(self, action, identity):
+            self.action_identity = identity
             if identity[0] == 'group':
                 group = self.groups.get(identity[1])
                 if not group or group[0] != self.group_category:
@@ -2183,6 +2223,7 @@ def run_window(script):
                     position=order_position.get_value_as_int())
                 dialog.destroy()
                 if payload is not None:
+                    self.remember_action_selection(('category', name))
                     self.reply_prompt_menu_action(payload)
                 return
 
@@ -2258,6 +2299,8 @@ def run_window(script):
         def reply_prompt_menu_action(self, value):
             if not self.pending:
                 return
+            if self.action_restore is None:
+                self.remember_action_selection()
             if self.current < self.worker_current:
                 step = self.history.prepare(self.current, self.request)
                 self.queued_prompt_action = {
@@ -2269,6 +2312,30 @@ def run_window(script):
             self.repeat_rewind = 1
             conn, self.pending = self.pending, None
             self.reply(conn, value)
+
+        def remember_action_selection(self, renamed=None, category=None):
+            identity = self.action_identity
+            index = self.current
+            if category is not None:
+                identity = ('category', category)
+                index = 0
+                if self.current != 0 and self.history.steps:
+                    request = self.history.steps[0]['request']
+                    args = request['arguments']
+                    records = decode_category_edit_records(
+                        args[args.index('-category-edit-records') + 1])
+                    rows = [ ('category', record['category']) for record in
+                            sorted(records, key=lambda record: record['row']) ]
+                    self.action_restore = {'index': index, 'identity': identity,
+                                           'rows': rows, 'renamed': renamed}
+                    return
+            rows_by_index = {row: ('category', record['category'])
+                             for row, record in self.category_action_records_by_row.items()}
+            rows_by_index.update({row: (record['kind'], record['id'])
+                                  for row, record in self.prompt_edit_records_by_row.items()})
+            self.action_restore = {'index': index, 'identity': identity,
+                                   'rows': [rows_by_index[row] for row in sorted(rows_by_index)],
+                                   'renamed': renamed}
 
         def edit_prompt_dialog(self, record):
             self.prompt_editor_dialog(record, create=False)
@@ -2940,6 +3007,10 @@ def run_window(script):
                 value += '\t' + (reference_mapping_combo.get_active_id() or 'arrow')
                 dialog.destroy()
                 if self.pending:
+                    if create or category_value != record['category']:
+                        self.remember_action_selection(category=record['category'])
+                    else:
+                        self.remember_action_selection()
                     conn, self.pending = self.pending, None
                     self.reply(conn, value)
                 return
@@ -3132,7 +3203,7 @@ def run_window(script):
                     direction = 1 if event.keyval == Gdk.KEY_Down else -1
                     index = wrapped_index(index, len(model), direction)
                     path = Gtk.TreePath.new_from_indices([index])
-                    self.view.get_selection().select_path(path)
+                    self.view.set_cursor(path)
                     self.view.scroll_to_cell(path, None, False, 0, 0)
                 return True
             return False

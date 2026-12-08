@@ -179,6 +179,15 @@ class PickerGuiTests(unittest.TestCase):
         self.fail(f'dialog did not appear: {title or "modal dialog"}; '
                   f'visible windows: {sorted(seen)}\n{self.log_path.read_text()}')
 
+    def save_dialog(self, dialog):
+        time.sleep(.5)
+        self.xdo('windowmove', dialog, '100', '50')
+        geometry = self.xdo('getwindowgeometry', '--shell', dialog).stdout
+        values = dict(line.split('=', 1) for line in geometry.splitlines() if '=' in line)
+        self.xdo('mousemove', '--window', dialog, str(int(values['WIDTH']) - 45),
+                 str(int(values['HEIGHT']) - 25))
+        self.xdo('click', '1')
+
     def custom_prompt_record(self, prompt_id, category, name, body):
         encode = lambda value: base64.b64encode(value.encode()).decode()
         return '\t'.join((prompt_id, encode(category), encode(name), 'No', '-',
@@ -591,6 +600,57 @@ class PickerGuiTests(unittest.TestCase):
         output, _ = self.app.communicate(timeout=5)
         self.assertEqual(output, '')
 
+    def test_category_save_restores_selection_after_rename(self):
+        store = self.root / 'config' / 'prompt-picker'
+        store.mkdir(parents=True, exist_ok=True)
+        (store / 'custom-prompts.tsv').write_text('\n'.join([
+            self.custom_prompt_record('first', 'First Category', 'First', 'first body'),
+            self.custom_prompt_record('second', 'Work Category', 'Second', 'second body'),
+        ]) + '\n')
+        self.restart_picker()
+        self.type_text('Work Category')
+        self.click_prompt_action('Edit')
+        dialog = self.wait_dialog('Edit Category: Work Category')
+        count = self.menu_count('MENU 0 Prompts:')
+        self.save_dialog(dialog)
+        self.wait_menu('MENU 0 Prompts:', count + 1)
+        self.keys('Return')
+        self.wait_menu('MENU 1 Work Category:', 1)
+        self.back_to_project_picker()
+        self.type_text('Work Category')
+        self.click_prompt_action('Edit')
+        dialog = self.wait_dialog('Edit Category: Work Category')
+        self.keys('ctrl+a')
+        self.type_text('Renamed Category')
+        count = self.menu_count('MENU 0 Prompts:')
+        self.save_dialog(dialog)
+        self.wait_menu('MENU 0 Prompts:', count + 1)
+        self.keys('Return')
+        self.wait_menu('MENU 1 Renamed Category:', 1)
+
+    def test_prompt_save_restores_edited_prompt_selection(self):
+        store = self.root / 'config' / 'prompt-picker'
+        store.mkdir(parents=True, exist_ok=True)
+        (store / 'custom-prompts.tsv').write_text('\n'.join([
+            self.custom_prompt_record('first', 'Work Category', 'First Prompt', 'first body'),
+            self.custom_prompt_record('second', 'Work Category', 'Second Prompt', 'second body'),
+        ]) + '\n')
+        self.restart_picker()
+        self.keys('Return')
+        self.wait_menu('MENU 1 Work Category:', 1)
+        self.type_text('Second Prompt')
+        self.click_prompt_action('Edit')
+        dialog = self.wait_dialog('Edit Prompt: Second Prompt')
+        time.sleep(.5)
+        self.xdo('windowmove', dialog, '100', '50')
+        self.xdo('mousemove', '--window', dialog, '420', '650')
+        self.xdo('click', '1')
+        self.keys('ctrl+Return')
+        self.wait_menu('MENU 1 Work Category:', 2)
+        self.keys('Return')
+        self.wait_menu('MENU 2 Generate prompt:', 1)
+        self.assertIn('second body', self.log_path.read_text())
+
     def test_category_add_prompt_opens_scoped_editor_and_cancel_preserves_storage(self):
         store = self.root / 'config' / 'prompt-picker'
         store.mkdir(parents=True, exist_ok=True)
@@ -622,7 +682,8 @@ class PickerGuiTests(unittest.TestCase):
         database = store / 'custom-prompts.tsv'
         seed = self.custom_prompt_record(
             'gui-create-seed', 'GUI Create Category', 'Existing Prompt', 'existing body')
-        database.write_text(seed + '\n')
+        database.write_text(self.custom_prompt_record(
+            'gui-first', 'First Category', 'First Prompt', 'first body') + '\n' + seed + '\n')
 
         self.restart_picker()
         self.type_text('GUI Create Category')
@@ -649,6 +710,8 @@ class PickerGuiTests(unittest.TestCase):
         category_order = [row[0] for row in records
                           if base64.b64decode(row[1]).decode() == 'GUI Create Category']
         self.assertEqual(category_order, ['gui-create-seed', created[0]])
+        self.keys('Return')
+        self.wait_menu('MENU 1 GUI Create Category:', 1)
 
     def test_add_prompt_with_git_diff_and_status_saves_and_runs_after_reopening_category(self):
         project = self.root / 'alpha'

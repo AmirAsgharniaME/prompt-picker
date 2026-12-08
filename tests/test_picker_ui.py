@@ -4056,6 +4056,33 @@ class PromptDeleteFlowTests(unittest.TestCase):
 
 
 class PickerHistoryTests(unittest.TestCase):
+    def test_category_save_keeps_identity_when_unchanged_or_reordered(self):
+        rows = [('category', 'First'), ('category', 'Work'), ('category', 'Last')]
+        self.assertEqual(picker.restore_action_row(rows, rows[1], dict(zip(rows, range(3)))), 1)
+        self.assertEqual(picker.restore_action_row(rows, rows[1], {rows[1]: 0, rows[0]: 1}), 0)
+
+    def test_category_rename_prefers_new_identity_and_handles_failed_save(self):
+        rows = [('category', 'First'), ('category', 'Work')]
+        renamed = ('category', 'Renamed')
+        self.assertEqual(picker.restore_action_row(rows, rows[1], {rows[0]: 0, renamed: 1}, renamed), 1)
+        self.assertEqual(picker.restore_action_row(rows, rows[1], {rows[0]: 0, rows[1]: 1}, renamed), 1)
+
+    def test_prompt_creation_restores_category_for_enter(self):
+        rows = [('category', 'First'), ('category', 'Work')]
+        selected = picker.restore_action_row(rows, rows[1], {rows[0]: 0, rows[1]: 1})
+        self.assertEqual(picker.menu_row_value(['First', 'Work', 'Add Category'], selected), 'Work')
+
+    def test_prompt_edit_restores_id_after_reorder_and_rename(self):
+        rows = [('custom', 'first-id'), ('custom', 'edited-id'), ('custom', 'last-id')]
+        self.assertEqual(picker.restore_action_row(rows, rows[1],
+                                                  {rows[2]: 0, rows[0]: 1, rows[1]: 2}), 2)
+
+    def test_deleted_selection_uses_nearest_surviving_neighbor(self):
+        rows = [('custom', 'a'), ('custom', 'b'), ('custom', 'c')]
+        self.assertEqual(picker.restore_action_row(rows, rows[1], {rows[0]: 0, rows[2]: 1}), 1)
+        self.assertEqual(picker.restore_action_row(rows, rows[2], {rows[0]: 0, rows[1]: 1}), 1)
+        self.assertIsNone(picker.restore_action_row(rows, rows[1], {}))
+
     def test_changing_inventory_discards_dependent_stages(self):
         history = picker.History()
         inventories = request('alpha', 'beta')
