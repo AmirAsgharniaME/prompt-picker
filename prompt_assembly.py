@@ -171,8 +171,12 @@ def sanitize_input_label(label):
     return label or DEFAULT_INPUT_PROMPT_LABEL.rstrip(':?').rstrip()
 
 
-CONTENT_FORMATS = ('default', 'raw', 'backticks', 'double_quotes',
-                   'single_quotes', 'fenced_code_block')
+CONTENT_FORMAT_OPTIONS = (
+    ('default', 'Default'), ('raw', 'Raw'), ('backticks', 'Backticks'),
+    ('double_quotes', 'Double quotes'), ('single_quotes', 'Single quotes'),
+    ('fenced_code_block', 'Fenced code block'),
+)
+CONTENT_FORMATS = tuple(value for value, _label in CONTENT_FORMAT_OPTIONS)
 
 
 def _wrap_content(value, content_format):
@@ -183,8 +187,11 @@ def _wrap_content(value, content_format):
     if content_format in ('default', 'raw'):
         return value
     if content_format == 'backticks':
-        value = value.replace('\\', '\\\\').replace('`', '\\`')
-        return '`' + value + '`'
+        longest = max((len(run) for run in re.findall(r'`+', value)), default=0)
+        delimiter = '`' * (longest + 1)
+        padding = ' ' if value.startswith('`') or value.endswith('`') or (
+            value.startswith(' ') and value.endswith(' ') and value.strip(' ')) else ''
+        return delimiter + padding + value + padding + delimiter
     if content_format == 'double_quotes':
         return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
     if content_format == 'single_quotes':
@@ -258,9 +265,10 @@ def _format_candidate_value(value, content_format):
     if content_format == 'default':
         return _inline_code(value)
     if content_format in ('double_quotes', 'single_quotes'):
-        value = str(value).replace('\\', '\\\\').replace('\r', '\\r')
-        value = value.replace('\n', '\\n').replace('\t', '\\t')
-    return _wrap_content(value, content_format)
+        return (_wrap_content(value, content_format).replace('\r', '\\r')
+                .replace('\n', '\\n').replace('\t', '\\t'))
+    wrapped = _wrap_content(value, content_format)
+    return '\n' + wrapped + '\n' if content_format == 'fenced_code_block' else wrapped
 
 
 def format_candidate_context(candidates, role, include_section_guidance=False,
@@ -300,8 +308,6 @@ def format_candidate_context(candidates, role, include_section_guidance=False,
         note = (TARGET_SECTION_RANGE_NOTE if role == 'target'
                 else REFERENCE_SECTION_RANGE_NOTE)
         output += ('\n\n' if output else '') + note
-    if content_format == 'fenced_code_block' and output:
-        output = _wrap_content(output, content_format)
     return output
 
 
@@ -395,6 +401,10 @@ def assemble_prompt(body, context_block='', has_sections=False,
     if target_references is not None or reference_block is not None:
         target = target_references or ''
         reference = reference_block or ''
+        if target and target_format == 'fenced_code_block' and not target.endswith('\n'):
+            target += '\n'
+        if reference and reference_format == 'fenced_code_block' and not reference.endswith('\n'):
+            reference += '\n'
         if target_has_sections and target:
             target += '\n\n' + TARGET_SECTION_RANGE_NOTE
         if reference_sections and reference:
@@ -597,8 +607,12 @@ def sample_assembly(body, context):
         input_format=formats['input_format'],
         git_diff_format=formats['git_diff_format'],
         git_status_format=formats['git_status_format'])
-    assembled = assembled.replace(target_marker, target_preview)
-    assembled = assembled.replace(reference_marker, reference_preview)
+    assembled = assembled.replace(
+        target_marker, '\n' + target_preview + '\n'
+        if formats['target_format'] == 'fenced_code_block' else target_preview)
+    assembled = assembled.replace(
+        reference_marker, '\n' + reference_preview + '\n'
+        if formats['reference_format'] == 'fenced_code_block' else reference_preview)
     assembled = assembled.replace(
         input_marker, (input_preview if not input_value else
                        _wrap_content(input_value, formats['input_format'])))

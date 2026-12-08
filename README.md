@@ -9,7 +9,7 @@
 
 ## Key Features
 
-- **Per-section content formats:** Add Prompt and Edit Prompt can independently select **Default**, **Raw**, **Backticks**, **Double quotes**, **Single quotes**, or **Fenced code block** for Target, Reference, User Input, Git Diff, and Git Status. Path formats wrap selected paths or heading values while leaving their explanatory descriptions readable. Git sections keep their headings, and fenced blocks use a fence longer than any backtick run in the content. The same assembly rules drive preview and generated output; settings persist with each prompt.
+- **Per-section content formats:** Add Prompt and Edit Prompt can independently select **Default**, **Raw**, **Backticks**, **Double quotes**, **Single quotes**, or **Fenced code block** for Target, Reference, User Input, Git Diff, and Git Status. Path formats wrap selected paths or heading values while leaving their explanatory descriptions readable. Backtick delimiters and fenced blocks grow to accommodate backticks in the content; candidate fences occupy separate lines. The same assembly rules drive preview and generated output; settings persist with each prompt.
 
 - **Active project context:** on each shortcut invocation, before GTK opens, the launcher captures the active X11 window ID, title, and PID. `project_context.py` reads its CWD from `/proc`, matches shared terminal-server children to the captured terminal title, resolves the containing Git root, and shows that folder name in the picker title. If active-window lookup fails, it uses the launch directory.
 - **Direct prompt launch:** the first screen is the **Prompts** category list. The picker never asks the user to choose a project or `FILEPATH.md` inventory.

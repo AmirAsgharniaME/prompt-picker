@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import prompt_assembly
+import prompt_groups
 
 path = Path(__file__).resolve().parents[1] / 'picker_ui.py'
 spec = importlib.util.spec_from_file_location('picker_ui', path)
@@ -23,6 +24,11 @@ spec.loader.exec_module(picker)
 
 def request(*items):
     return {'arguments': ['-dmenu'], 'items': list(items)}
+
+
+def catalog_prompt_rows(text):
+    catalog = prompt_groups.Catalog(text)
+    return [row.split('\t') for row in catalog.rows if row and not row.startswith('#')]
 
 
 def stable_answer(request_data, answer):
@@ -87,7 +93,7 @@ class PromptTokenInsertionTests(unittest.TestCase):
             self.assertIn(f"Gtk.CheckButton(label='{caption}')", source)
         self.assertIn("label='Content format:'", source)
         self.assertIn('selector.set_sensitive(enabled.get_active())', source)
-        self.assertIn("('fenced_code_block', 'Fenced code block')", source)
+        self.assertIn(('fenced_code_block', 'Fenced code block'), picker.CONTENT_FORMAT_OPTIONS)
         self.assertNotIn('Also include Git Status', source)
         self.assertIn('input_label_entry.set_width_chars(36)', source)
         self.assertIn("Gtk.Label(label='User Input Label:', xalign=0)", source)
@@ -473,7 +479,51 @@ class PromptAssemblyTests(unittest.TestCase):
             "the file 'src/my `file`.py'")
         self.assertEqual(prompt_assembly.format_candidate_context(
             candidates, 'target', content_format='backticks'),
-            'the file `src/my \\`file\\`.py`')
+            'the file ``src/my `file`.py``')
+
+    def test_fenced_candidate_format_wraps_each_value_without_wrapping_prose(self):
+        candidates = [{'item': {'prompt_reference': {
+            'kind': 'file', 'path': 'src/a.py'}}},
+                      {'item': {'prompt_reference': {
+                          'kind': 'file', 'path': 'src/b.py'}}}]
+        self.assertEqual(prompt_assembly.format_candidate_context(
+            candidates, 'target', content_format='fenced_code_block'),
+            'the file \n```\nsrc/a.py\n```\n and the file \n```\nsrc/b.py\n```\n')
+
+    def test_backtick_spans_choose_safe_delimiters_and_padding(self):
+        for value, expected in (('foo `bar` baz', '``foo `bar` baz``'),
+                                ('`edge`', '`` `edge` ``'),
+                                ('a``b\\c', '```a``b\\c```'),
+                                (' padded ', '`  padded  `')):
+            with self.subTest(value=value):
+                self.assertEqual(prompt_assembly._wrap_content(value, 'backticks'), expected)
+
+    def test_fenced_reference_heading_keeps_prose_outside_fences(self):
+        candidates = [{'kind': 'heading', 'path': 'guide.md',
+                       'heading': 'A ``` section', 'parent_file': 'guide.md'}]
+        output = prompt_assembly.format_candidate_context(
+            candidates, 'reference', content_format='fenced_code_block')
+        self.assertIn('\n````\nA ``` section\n````\n', output)
+        self.assertIn('\n in the Markdown file \n```\nguide.md\n```\n', output)
+        self.assertIn('Reference only', output)
+
+    def test_fenced_target_remains_isolated_after_shell_strips_trailing_newline(self):
+        target = prompt_assembly.format_candidate_context(
+            [{'kind': 'file', 'path': 'a.py'}], 'target',
+            content_format='fenced_code_block').rstrip('\n')
+        result = prompt_assembly.assemble_prompt(
+            'Before {{TARGET_ITEMS}} after', target_references=target,
+            target_format='fenced_code_block')
+        self.assertEqual(result, 'Before the file \n```\na.py\n```\n after')
+
+    def test_quoted_candidate_paths_escape_backslashes_once(self):
+        candidates = [{'item': {'prompt_reference': {
+            'kind': 'file', 'path': 'src/a\\b.py'}}}]
+        for content_format, quote in (('double_quotes', '"'), ('single_quotes', "'")):
+            with self.subTest(content_format=content_format):
+                self.assertEqual(prompt_assembly.format_candidate_context(
+                    candidates, 'target', content_format=content_format),
+                    'the file ' + quote + 'src/a\\\\b.py' + quote)
 
     def test_all_five_section_formats_are_independent_in_assembly(self):
         target = prompt_assembly.format_candidate_context(
@@ -567,6 +617,9 @@ class PromptAssemblyTests(unittest.TestCase):
                                          prompt_assembly._wrap_content(mock, content_format))
                     else:
                         expected_text = prompt_assembly._wrap_content(mock, content_format)
+                        if (content_format == 'fenced_code_block' and
+                                enabled_key in ('targets', 'references')):
+                            expected_text = '\n' + expected_text + '\n'
                     self.assertEqual(preview, expected_text)
                     if previous is not None and content_format != 'raw':
                         self.assertNotEqual(preview, previous)
@@ -2007,13 +2060,10 @@ class PromptDeleteFlowTests(unittest.TestCase):
                             connection.sendall((json.dumps(response) + '\n').encode())
                         except BaseException as exc:
                             errors.append(exc)
-                            try:
-                                connection.sendall(b'{"cancel":true}\n')
-                            except OSError:
-                                pass
+                            process.kill()
+                            return
 
             thread = threading.Thread(target=serve, daemon=True)
-            thread.start()
             environment = os.environ.copy()
             environment.update(PICKER_TEST_MODE='1', PICKER_ACTIVE_WIN='',
                                PICKER_SOCKET=socket_path, PICKER_GENERATION='delete-test',
@@ -2022,14 +2072,22 @@ class PromptDeleteFlowTests(unittest.TestCase):
             if project_root is not None:
                 environment['PICKER_PROJECT_ROOT'] = str(project_root)
             try:
-                process = subprocess.run(['bash', str(script_copy), '--worker'], cwd=root,
-                                         env=environment, capture_output=True, text=True,
-                                         timeout=10)
+                process = subprocess.Popen(['bash', str(script_copy), '--worker'], cwd=root,
+                                           env=environment, stdout=subprocess.PIPE,
+                                           stderr=subprocess.PIPE, text=True)
+                thread.start()
+                try:
+                    stdout, stderr = process.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+                    raise
             finally:
                 stopped.set()
                 server.close()
                 thread.join(timeout=1)
             self.assertFalse(errors, errors)
+            process.stdout, process.stderr = stdout, stderr
             self.assertEqual(process.returncode, 0, process.stderr)
             return requests, process
 
@@ -2076,7 +2134,8 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.run_picker(config.name, choose)
 
         self.assertEqual(visited_categories, category_pages)
-        self.assertEqual(len(defaults), sum(not row.startswith('#CATEGORY\t') for row in self.script.with_name('default-prompts.tsv').read_text().splitlines()))
+        self.assertEqual(len(defaults), len(catalog_prompt_rows(
+            self.script.with_name('default-prompts.tsv').read_text())))
 
     def run_add_prompt(self, config_home, *, placement, category, name='Added Prompt',
                        body='Added body', targets='No', target_source='-',
@@ -2282,9 +2341,13 @@ class PromptDeleteFlowTests(unittest.TestCase):
 
         _requests, _process = self.run_picker(config.name, choose)
         self.assertEqual(state['items'][0], '1. Switch Branch')
-        rows = [line.split('\t') for line in (store / 'custom-prompts.tsv').read_text().splitlines() if not line.startswith('#CATEGORY\t')]
+        saved_text = (store / 'custom-prompts.tsv').read_text()
+        seed_text = self.script.with_name('default-prompts.tsv').read_text()
+        rows = catalog_prompt_rows(saved_text)
         self.assertEqual(rows[0][0], 'git.switch_branch')
-        self.assertEqual(len(rows), sum(not row.startswith('#CATEGORY\t') for row in self.script.with_name('default-prompts.tsv').read_text().splitlines()))
+        self.assertEqual(len(rows), len(catalog_prompt_rows(seed_text)))
+        self.assertEqual([row for row in saved_text.splitlines() if row.startswith(('#GROUP\t', '#MEMBER\t'))],
+                         [row for row in seed_text.splitlines() if row.startswith(('#GROUP\t', '#MEMBER\t'))])
         self.assertFalse((store / 'builtin-prompts.tsv').exists())
         self.assertFalse((store / 'builtin-overrides.tsv').exists())
 
@@ -2364,7 +2427,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
                 return '1. Git'
             if title == '1. Git:':
                 self.assertEqual(request_data['items'][:4], [
-                    '1. Commit All Changes', '2. Commit Selected Files',
+                    '1. Commit All Relevant Changes', '2. Commit Selected Files',
                     '3. Remove', '4. Rename',
                 ])
                 self.assertIn('-prompt-actions', request_data['arguments'])
@@ -2375,8 +2438,10 @@ class PromptDeleteFlowTests(unittest.TestCase):
             return None
 
         requests, process = self.run_picker(config.name, choose)
-        self.assertIn('Analyze Changes:', process.stdout)
-        self.assertIn('Do NOT edit or format any project source files', process.stdout)
+        rows = catalog_prompt_rows(self.script.with_name('default-prompts.tsv').read_text())
+        selected = next(row for row in rows if base64.b64decode(row[2]).decode() ==
+                        'Commit All Relevant Changes')
+        self.assertEqual(process.stdout.strip(), base64.b64decode(selected[7]).decode().strip())
         self.assertFalse(any(self.menu_title(item) == 'Git Prompts:' for item in requests))
 
     def test_categories_share_indexed_catalog_dispatch(self):
@@ -2410,12 +2475,12 @@ class PromptDeleteFlowTests(unittest.TestCase):
     def test_seeded_git_branch_prompt_uses_its_saved_body(self):
         config = self.make_no_list_config()
         self.addCleanup(config.cleanup)
-        rows = [line.split('\t') for line in
-                self.script.with_name('default-prompts.tsv').read_text().splitlines() if not line.startswith('#CATEGORY\t')]
+        rows = catalog_prompt_rows(self.script.with_name('default-prompts.tsv').read_text())
         git_rows = [row for row in rows if base64.b64decode(row[1]).decode() == '1. Git']
         self.assertEqual([base64.b64decode(row[2]).decode() for row in git_rows], [
-            'Commit All Changes', 'Commit Selected Files', 'Remove', 'Rename', 'Move',
+            'Commit All Relevant Changes', 'Commit Selected Files', 'Remove', 'Rename', 'Move',
             'Create New Branch', 'Switch Branch', 'Delete Current Branch', 'Delete Branch',
+            'New Branch : From Current HEAD (Without Switching)',
         ])
         branch_row = next(row for row in git_rows if row[0] == 'git.create_branch')
         expected = base64.b64decode(branch_row[7]).decode().replace(
@@ -3444,9 +3509,9 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.run_picker(config.name, cancel_at_prompts)
         seeded = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
         self.assertEqual(seeded.read_bytes(), self.script.with_name('default-prompts.tsv').read_bytes())
-        rows = [line.split('\t') for line in seeded.read_text().splitlines() if not line.startswith('#CATEGORY\t')]
-        self.assertEqual(len(rows), sum(not row.startswith('#CATEGORY\t') for row in self.script.with_name('default-prompts.tsv').read_text().splitlines()))
-        self.assertTrue(all(len(row) in (19, 20, 21, 22) for row in rows))
+        rows = catalog_prompt_rows(seeded.read_text())
+        self.assertEqual(len(rows), len(catalog_prompt_rows(self.script.with_name('default-prompts.tsv').read_text())))
+        self.assertTrue(all(len(row) in (19, 20, 21, 22, 23, 24, 25, 26, 27) for row in rows))
         self.assertTrue(all(row[18] == 'bottom' for row in rows))
         self.assertEqual(len({row[0] for row in rows}), len(rows))
         self.assertEqual(len({base64.b64decode(row[1]).decode() for row in rows}), 11)
@@ -3459,6 +3524,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             root.mkdir(parents=True)
             script = root / 'prompt_picker.sh'
             shutil.copyfile(self.script, script)
+            shutil.copyfile(self.script.with_name('prompt_assembly.py'), root / 'prompt_assembly.py')
             seed = root / 'default-prompts.tsv'
             seed.write_text('stale\n')
             config_home = Path(directory) / 'config'
@@ -3506,6 +3572,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             root.mkdir()
             script = root / 'prompt_picker.sh'
             shutil.copyfile(self.script, script)
+            shutil.copyfile(self.script.with_name('prompt_assembly.py'), root / 'prompt_assembly.py')
             seed = root / 'default-prompts.tsv'
             seed.write_text('old\n')
             config = Path(directory) / 'config'
@@ -3598,6 +3665,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             root.mkdir(parents=True)
             script = root / 'prompt_picker.sh'
             shutil.copyfile(self.script, script)
+            shutil.copyfile(self.script.with_name('prompt_assembly.py'), root / 'prompt_assembly.py')
             seed = root / 'default-prompts.tsv'
             seed.write_bytes(b'prior repository seed\n')
             config_home = Path(directory) / 'config'
@@ -3618,6 +3686,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             root.mkdir()
             script = root / 'prompt_picker.sh'
             shutil.copyfile(self.script, script)
+            shutil.copyfile(self.script.with_name('prompt_assembly.py'), root / 'prompt_assembly.py')
             seed = root / 'default-prompts.tsv'
             seed.write_text('original seed\n')
             config_home = Path(directory) / 'config'
@@ -3656,6 +3725,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='picker-delete-resolve-') as directory:
             root = Path(directory)
             (root / 'prompt_picker.sh').write_text(source + '\n' + invocation + '\n')
+            shutil.copyfile(self.script.with_name('prompt_assembly.py'), root / 'prompt_assembly.py')
             environment = os.environ.copy()
             environment.update(PICKER_TEST_MODE='1', PICKER_ACTIVE_WIN='',
                                XDG_CONFIG_HOME=str(config_home))
@@ -3917,6 +3987,7 @@ class PromptOutputTests(unittest.TestCase):
             shutil.copyfile(self.script.with_name('picker_ui.py'), root / 'picker_ui.py')
             shutil.copyfile(self.scanner_script, root / 'project_candidate_scanner.py')
             shutil.copyfile(self.script.with_name('prompt_assembly.py'), root / 'prompt_assembly.py')
+            shutil.copyfile(self.script.with_name('prompt_groups.py'), root / 'prompt_groups.py')
             bindir = root / 'bin'
             bindir.mkdir()
             clipboard = bindir / 'xclip'

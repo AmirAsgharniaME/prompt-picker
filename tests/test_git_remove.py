@@ -38,7 +38,7 @@ class GitRemoveActionTests(unittest.TestCase):
         self.assertIn('Select Files/Folders To Remove project items:', titles)
         self.assertIn('the file `chosen.txt`', output)
         self.assertIn('`git rm`', output)
-        self.assertIn('Do not remove or modify any unselected files.', output)
+        self.assertIn('Do not remove, modify, or stage any unselected files.', output)
         self.assertIn('`git status`', output)
         self.assertNotIn('other.txt', output)
 

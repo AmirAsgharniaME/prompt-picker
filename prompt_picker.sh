@@ -5,6 +5,11 @@
 
 SCRIPT_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")" || exit 1
 SCRIPT_DIR="$(dirname -- "$SCRIPT_PATH")"
+CONTENT_FORMAT_IDS=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import prompt_assembly; print(" ".join(prompt_assembly.CONTENT_FORMATS))' "$SCRIPT_DIR") || exit 1
+
+is_content_format() {
+    [[ " $CONTENT_FORMAT_IDS " == *" $1 "* ]]
+}
 
 migrate_category_order() {
     local directory="$1" catalog="$1/custom-prompts.tsv" sidecar="$1/category-order.tsv" lock_fd
@@ -83,7 +88,7 @@ sync_default_prompts() {
         exec {lock_fd}>&-
         return 1
     fi
-    if ! python3 - "$temporary" <<'PY'
+    if ! python3 - "$temporary" "$CONTENT_FORMAT_IDS" <<'PY'
 from pathlib import Path
 import sys
 
@@ -114,9 +119,7 @@ for number, row in enumerate(text.splitlines(), 1):
         raise SystemExit(1)
     if row:
         fields = row.split('\t')
-        if len(fields) == 27 and any(value not in {
-                'default', 'raw', 'backticks', 'double_quotes', 'single_quotes',
-                'fenced_code_block'} for value in fields[22:27]):
+        if len(fields) == 27 and any(value not in sys.argv[2].split() for value in fields[22:27]):
             print(f'Invalid prompt content format in catalog row {number}.', file=sys.stderr)
             raise SystemExit(1)
 PY
@@ -759,9 +762,7 @@ load_custom_prompts() {
             return 1
         }
         for extra in "$target_format" "$reference_format" "$input_format" "$git_diff_format" "$git_status_format"; do
-            [[ "$extra" == default || "$extra" == raw || "$extra" == backticks ||
-               "$extra" == double_quotes || "$extra" == single_quotes ||
-               "$extra" == fenced_code_block ]] || {
+            is_content_format "$extra" || {
                 report_prompt_error "Invalid saved prompt content format."
                 return 1
             }
@@ -1228,9 +1229,7 @@ save_prompt_edit() {
     }
     local content_format
     for content_format in "$target_format" "$reference_format" "$input_format" "$git_diff_format" "$git_status_format"; do
-        [[ "$content_format" == default || "$content_format" == raw ||
-           "$content_format" == backticks || "$content_format" == double_quotes ||
-           "$content_format" == single_quotes || "$content_format" == fenced_code_block ]] || {
+        is_content_format "$content_format" || {
             report_prompt_error "Invalid prompt content format."
             return 1
         }
@@ -1782,10 +1781,8 @@ show_prompt_submenu() {
                 input_placeholder64 input_placement target_placement reference_placement git_diff git_status \
                 git_status_placement item_source git_diff_placement reference_item_source target_label64 reference_label64 target_format reference_format input_format git_diff_format git_status_format group_choice <<< "$edit_payload"
             if [[ -n "$target_format" && -z "$reference_format" && -z "$input_format" &&
-                  -z "$git_diff_format" && -z "$git_status_format" && -z "$group_choice" &&
-                  "$target_format" != default && "$target_format" != raw &&
-                  "$target_format" != backticks && "$target_format" != double_quotes &&
-                  "$target_format" != single_quotes && "$target_format" != fenced_code_block ]]; then
+                  -z "$git_diff_format" && -z "$git_status_format" && -z "$group_choice" ]] &&
+                  ! is_content_format "$target_format"; then
                 group_choice="$target_format"
                 target_format=default
             fi
@@ -1920,10 +1917,8 @@ show_prompts_menu() {
             # the labels, before content-format fields existed.
             if [[ -n "$create_target_format" && -z "$create_reference_format" &&
                   -z "$create_input_format" && -z "$create_git_diff_format" &&
-                  -z "$create_git_status_format" && -z "$create_extra" &&
-                  "$create_target_format" != default && "$create_target_format" != raw &&
-                  "$create_target_format" != backticks && "$create_target_format" != double_quotes &&
-                  "$create_target_format" != single_quotes && "$create_target_format" != fenced_code_block ]]; then
+                  -z "$create_git_status_format" && -z "$create_extra" ]] &&
+                  ! is_content_format "$create_target_format"; then
                 create_extra="$create_target_format"
                 create_target_format=default
             fi

@@ -23,11 +23,7 @@ PROMPT_TOKEN_SPECS = (
     ('Δ', prompt_assembly.GIT_DIFF_PLACEHOLDER, 'Insert {{GIT_DIFF}} at cursor'),
     ('Status', prompt_assembly.GIT_STATUS_PLACEHOLDER, 'Insert {{GIT_STATUS}} at cursor'),
 )
-CONTENT_FORMAT_OPTIONS = (
-    ('default', 'Default'), ('raw', 'Raw'), ('backticks', 'Backticks'),
-    ('double_quotes', 'Double quotes'), ('single_quotes', 'Single quotes'),
-    ('fenced_code_block', 'Fenced code block'),
-)
+CONTENT_FORMAT_OPTIONS = prompt_assembly.CONTENT_FORMAT_OPTIONS
 
 
 def project_context_title(project_root):
