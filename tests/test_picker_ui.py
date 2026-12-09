@@ -2,6 +2,7 @@ import base64
 import fcntl
 import importlib.util
 import json
+import io
 import os
 from pathlib import Path
 import re
@@ -40,6 +41,25 @@ def catalog_categories(text):
         if category not in categories:
             categories.append(category)
     return categories
+
+
+class MenuCallbackRecoveryTests(unittest.TestCase):
+    def test_category_and_prompt_callback_failures_are_reported_and_recovered(self):
+        for item in ('category', 'prompt'):
+            with self.subTest(item=item):
+                callback = Mock(side_effect=RuntimeError(item + ' failed'))
+                recover = Mock()
+                with patch('sys.stderr', new_callable=io.StringIO) as diagnostics:
+                    result = picker.run_menu_callback(callback, recover, item)
+                self.assertFalse(result)
+                callback.assert_called_once_with(item)
+                recover.assert_called_once_with()
+                self.assertIn('RuntimeError: ' + item + ' failed', diagnostics.getvalue())
+
+    def test_successful_callback_keeps_its_result(self):
+        recover = Mock()
+        self.assertEqual(picker.run_menu_callback(lambda: 'selected', recover), 'selected')
+        recover.assert_not_called()
 
 
 class ToggleWidget:
@@ -4183,6 +4203,7 @@ class PromptOutputTests(unittest.TestCase):
             def serve():
                 group_number = 0
                 prompt_selected = False
+                confirmed = False
                 while not stop.is_set():
                     try:
                         connection, _ = server.accept()
@@ -4210,17 +4231,19 @@ class PromptOutputTests(unittest.TestCase):
                                 answer = action
                             prompt_selected = True
                         elif title == 'STATE.md:':
-                            answer = '0'
+                            answer = None if confirmed else '0'
                         elif title == 'Markdown:':
                             answer = '0'
                         elif title == 'File Operations:':
-                            answer = '1'
-                        elif title == 'Select target project items:':
+                            answer = next(str(index) for index, item in enumerate(request['items'])
+                                          if 'Backup' in item)
+                        elif title in ('Select target project items:', 'Select File project items:'):
                             requested = groups[group_number] if group_number < len(groups) else []
                             group_number += 1
                             answer = selected_rows(request, requested)
                         elif title == 'Prompt action:':
                             answer = 'Generate prompt'
+                            confirmed = True
                         elif title == 'Generate prompt:':
                             answer = 'Generate prompt'
                         else:
@@ -4229,8 +4252,6 @@ class PromptOutputTests(unittest.TestCase):
                         answer = stable_answer(request, answer)
                         response = {'cancel': True} if answer is None else {'value': answer}
                         connection.sendall((json.dumps(response) + '\n').encode())
-                        if title in ('Generate prompt:', 'Prompt action:'):
-                            return
 
             thread = threading.Thread(target=serve, daemon=True)
             thread.start()
@@ -4258,7 +4279,11 @@ class PromptOutputTests(unittest.TestCase):
             self.assertNotIn('Select project inventory:', titles)
             self.assertNotIn('Select File or Action:', titles)
             self.assertNotIn('No file list found:', titles)
-            self.assertEqual(titles[-1], 'Prompt action:')
+            if clipboard_fails:
+                self.assertIn('Prompt action:', titles)
+                self.assertIn('STATE.md:', titles[titles.index('Prompt action:') + 1:])
+            else:
+                self.assertEqual(titles[-1], 'Prompt action:')
             return process.stdout
 
     def test_no_file_prompt_is_printed(self):

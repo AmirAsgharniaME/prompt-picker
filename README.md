@@ -62,6 +62,8 @@ The worker loads the catalog before the window is shown, so its initial category
 
 Active-window details are captured before GTK starts; project-root resolution runs alongside GTK initialization. The title updates and the catalog worker starts when that resolution finishes. Set `PICKER_STARTUP_TRACE=1` when launching from a terminal to log timestamps for startup milestones to standard error.
 
+If prompt preparation fails or is canceled, the picker returns to its category so you can try again. Unexpected row activation errors and worker failures are reported and restart the menu; diagnostic details remain on standard error.
+
 ## Prerequisites
 
 | Component | Purpose |

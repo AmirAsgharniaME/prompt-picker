@@ -233,6 +233,28 @@ class PickerGuiTests(unittest.TestCase):
         self.keys('Escape')
         self.wait_menu('MENU 0 Prompts:', 2)
 
+    def test_category_and_prompt_click_recover_from_missing_candidates(self):
+        store = self.root / 'config' / 'prompt-picker'
+        store.mkdir(parents=True, exist_ok=True)
+        encode = lambda value: base64.b64encode(value.encode()).decode()
+        fields = self.custom_prompt_record('no-changes', 'Click Recovery',
+                                           'Changed Files', 'Review {{TARGET_ITEMS}}').split('\t')
+        fields[3] = 'Yes'
+        fields.extend(['No', encode('Enter your input:'), encode('{{USER_INPUT}}'),
+                       'bottom', 'bottom', 'bottom', 'No', 'No', 'bottom', 'git_changed'])
+        (store / 'custom-prompts.tsv').write_text('\t'.join(fields) + '\n', encoding='utf-8')
+        self.restart_picker()
+        self.type_text('Click Recovery')
+        self.xdo('mousemove', '--window', self.win, '100', '110')
+        self.xdo('click', '--repeat', '2', '--delay', '80', '1')
+        self.wait_menu('MENU 1 Click Recovery:', 1)
+        self.xdo('mousemove', '--window', self.win, '100', '110')
+        self.xdo('click', '--repeat', '2', '--delay', '80', '1')
+        self.wait_menu('MENU 2 Click Recovery:', 1)
+        self.assertIsNone(self.app.poll())
+        self.assertIn('No Git changed files are available', self.log_path.read_text())
+        self.assertFalse(self.clipboard_log.exists())
+
     def test_git_catalog_selection_generates_saved_prompt(self):
         self.type_text('1. Git')
         self.keys('Return')

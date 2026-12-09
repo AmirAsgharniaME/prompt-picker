@@ -1659,7 +1659,7 @@ run_prompt_with_settings() {
     local assembled64 assembled
     local target_headings="" target_items=""
     local reference_headings="" reference_items=""
-    PROMPT_RUN_CANCELLED=No
+    PROMPT_RUN_CANCELLED=Yes
     [[ "$input_prompt_label" =~ [^[:space:]] ]] ||
         input_prompt_label="$PROMPT_INPUT_LABEL_DEFAULT"
     if [[ "$git_status_setting" == Yes || "$git_status_setting" == Both ||
@@ -1940,7 +1940,11 @@ run_prompt_with_settings() {
     if [[ "$targets" == Yes && "$requires_user_input" == Yes && "$per_target_user_input" != No ]]; then
         SELECTION_SUMMARY+="${SELECTION_SUMMARY:+$'\n\n'}User Input mappings:"$'\n'"$pair_values"
     fi
-    copy_and_paste_prompt "$assembled" 1 0
+    if copy_and_paste_prompt "$assembled" 1 0; then
+        PROMPT_RUN_CANCELLED=No
+    else
+        return $?
+    fi
 }
 
 run_saved_prompt() {
@@ -2317,7 +2321,7 @@ show_prompts_menu() {
                 break
             fi
             [[ "$saved_choice" == $'\034SELECT\034'* ]] || break
-            PROMPT_RUN_CANCELLED=No
+            PROMPT_RUN_CANCELLED=Yes
             run_saved_prompt "${saved_choice#$'\034SELECT\034'}"
             [[ "$PROMPT_RUN_CANCELLED" == Yes ]] || return 0
         done

@@ -15,14 +15,18 @@ class GitRemoveActionTests(unittest.TestCase):
             (project / 'chosen.txt').write_text('chosen')
             (project / 'other.txt').write_text('other')
 
+            cancelled = False
+
             def choose(request, _index):
+                nonlocal cancelled
                 title = harness.menu_title(request)
                 if title == 'Prompts:':
-                    return '1. Git'
+                    return None if cancelled else '1. Git'
                 if title == '1. Git:':
-                    return '2'
+                    return None if cancelled else '2'
                 if title == 'Select Files/Folders To Remove project items:':
                     if cancel:
+                        cancelled = True
                         return None
                     item = next(item for item in request['items'] if 'chosen.txt' in item)
                     return test_picker_ui.stable_answer(request, item)

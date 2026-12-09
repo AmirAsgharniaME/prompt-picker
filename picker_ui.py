@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import prompt_assembly
@@ -38,6 +39,15 @@ def update_mapping_token_button(button, active):
 def startup_trace(stage):
     if os.environ.get('PICKER_STARTUP_TRACE'):
         print(f'prompt-picker startup {time.time():.6f} {stage}', file=sys.stderr, flush=True)
+
+
+def run_menu_callback(callback, recover, *args):
+    try:
+        return callback(*args)
+    except Exception:
+        traceback.print_exc()
+        recover()
+        return False
 
 
 def resolve_launch_context(environment):
@@ -185,6 +195,7 @@ def menu_stream_client():
                         status = 1 if reply.get('cancel') else 0
                         value = '' if status else reply['value']
         except (OSError, ValueError, KeyError, TypeError):
+            traceback.print_exc()
             status, value = 1, ''
         output.write(str(status).encode() + b'\0' + value.encode('utf-8') + b'\0')
         output.flush()
@@ -1050,7 +1061,7 @@ def run_window(script):
             self.view.connect('key-press-event', self.key_pressed)
             self.view.connect('button-press-event', self.prompt_action_button_press)
             self.view.connect('button-release-event', self.prompt_action_button_release)
-            self.view.connect('row-activated', self.row_activated)
+            self.view.connect('row-activated', self.guarded_row_activated)
             scroller = Gtk.ScrolledWindow()
             scroller.add(self.view)
             self.selection_panel = Gtk.Frame(label='Selected entities')
@@ -1184,8 +1195,32 @@ def run_window(script):
 
         def worker_finished(self, generation):
             if generation == self.generation and not self.closing:
-                self.close_window()
+                if self.process.returncode:
+                    print(f'Prompt Picker worker exited with status {self.process.returncode}',
+                          file=sys.stderr, flush=True)
+                    self.recover_menu('The prompt worker stopped unexpectedly. The menu will restart.')
+                else:
+                    self.close_window()
             return False
+
+        def recover_menu(self, message):
+            self.generation += 1
+            self.stop_worker()
+            dialog = Gtk.MessageDialog(
+                transient_for=self, flags=Gtk.DialogFlags.MODAL,
+                message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.OK,
+                text=message)
+            dialog.run()
+            dialog.destroy()
+            self.history = History()
+            self.start_worker(0)
+
+        def guarded_row_activated(self, view, path, column):
+            return run_menu_callback(
+                self.row_activated,
+                lambda: self.recover_menu(
+                    'Could not open the selected item. The menu will restart.'),
+                view, path, column)
 
         def stop_worker(self):
             if self.pending:
@@ -1216,8 +1251,9 @@ def run_window(script):
                     line = stream.readline()
                 request = json.loads(line)
                 startup_trace('menu request received')
-                GLib.idle_add(self.receive_menu, conn, request)
+                GLib.idle_add(self.guarded_receive_menu, conn, request)
             except (OSError, ValueError):
+                traceback.print_exc()
                 conn.close()
 
         def reply(self, conn, value):
@@ -1227,6 +1263,12 @@ def run_window(script):
             except OSError:
                 pass
             conn.close()
+
+        def guarded_receive_menu(self, conn, request):
+            def recover():
+                conn.close()
+                self.recover_menu('Could not display the requested menu. The menu will restart.')
+            return run_menu_callback(self.receive_menu, recover, conn, request)
 
         def receive_prompt_body(self, previous_value=None, prompt_label='Prompt Body:',
                                 runtime_input=False, preview_context=None):
