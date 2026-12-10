@@ -15,6 +15,13 @@ INPUT_MAPPING_PLACEHOLDER = '{{PER_TARGET_INPUT_MAPPING}}'
 REFERENCE_MAPPING_PLACEHOLDER = '{{PER_TARGET_REFERENCE_MAPPING}}'
 GIT_DIFF_PLACEHOLDER = '{{GIT_DIFF}}'
 GIT_STATUS_PLACEHOLDER = '{{GIT_STATUS}}'
+OPTIONAL_PLACEHOLDERS = {
+    '{{TARGET_FILES_OPTIONAL}}': TARGET_ITEMS_PLACEHOLDER,
+    '{{REFERENCE_ITEMS_OPTIONAL}}': REFERENCE_ITEMS_PLACEHOLDER,
+    '{{USER_INPUT_OPTIONAL}}': DEFAULT_INPUT_PLACEHOLDER,
+    '{{GIT_DIFF_OPTIONAL}}': GIT_DIFF_PLACEHOLDER,
+    '{{GIT_STATUS_OPTIONAL}}': GIT_STATUS_PLACEHOLDER,
+}
 GIT_DIFF_MAX_BYTES = 256 * 1024
 GIT_DIFF_TRUNCATION_NOTICE = (
     '\n\n[Git diff truncated after 256 KiB to keep the generated prompt manageable.]')
@@ -403,44 +410,15 @@ def _git_context_replacements(body, git_diff, git_status,
     return replacements, explicit_diff, explicit_status, diff_block, status_block
 
 
-def render_optional_sections(body, optional_values):
-    """Render balanced optional blocks for enabled components."""
-    names = ('TARGET', 'REFERENCE', 'INPUT', 'GIT_DIFF', 'GIT_STATUS')
-    pattern = re.compile(r'\{\{([#/])OPTIONAL_(' + '|'.join(names) + r')\}\}')
-    stack = []
-    output = []
-    position = 0
-    for match in pattern.finditer(body):
-        (stack[-1][1] if stack else output).append(body[position:match.start()])
-        marker, name = match.groups()
-        if marker == '#':
-            stack.append((name, [], match.group(), match.start()))
-        elif stack and stack[-1][0] == name:
-            _, fragments, opening, start = stack.pop()
-            content = ''.join(fragments)
-            if name not in optional_values:
-                content = opening + content + match.group()
-            elif not optional_values[name]:
-                content = ''
-                line_start = body.rfind('\n', 0, start) + 1
-                tail = re.match(r'[ \t]*(?:\r?\n|$)', body[match.end():])
-                if not body[line_start:start].strip() and tail:
-                    parent = stack[-1][1] if stack else output
-                    indent = body[line_start:start]
-                    if indent and parent and parent[-1].endswith(indent):
-                        parent[-1] = parent[-1][:-len(indent)]
-                    position = match.end() + tail.end()
-                    parent.append(content)
-                    continue
-            (stack[-1][1] if stack else output).append(content)
+def resolve_optional_placeholders(body, values):
+    """Use ordinary markers for supplied values and remove empty optional markers."""
+    for optional, standard in OPTIONAL_PLACEHOLDERS.items():
+        if str(values.get(standard) or '').strip():
+            body = body.replace(optional, standard)
         else:
-            (stack[-1][1] if stack else output).append(match.group())
-        position = match.end()
-    (stack[-1][1] if stack else output).append(body[position:])
-    while stack:
-        _, fragments, opening, _start = stack.pop()
-        (stack[-1][1] if stack else output).append(opening + ''.join(fragments))
-    return ''.join(output)
+            body = re.sub(r'(?m)^[ \t]*' + re.escape(optional) + r'[ \t]*(?:\r?\n|$)', '', body)
+            body = body.replace(optional, '')
+    return body
 
 
 def assemble_prompt(body, context_block='', has_sections=False,
@@ -459,14 +437,11 @@ def assemble_prompt(body, context_block='', has_sections=False,
     """Replace explicit context markers in the prompt body."""
     reference_block = (reference_items if reference_items is not None
                        else source_references)
-    values = {'TARGET': target_references or context_block,
-              'REFERENCE': reference_block or reference_mapping,
-              'INPUT': user_input or input_mapping,
-              'GIT_DIFF': git_diff, 'GIT_STATUS': git_status}
-    optional_components = optional_components or ()
-    body = render_optional_sections(body, {
-        name: bool(str(value).strip()) for name, value in values.items()
-        if name in optional_components})
+    body = resolve_optional_placeholders(body, {
+        TARGET_ITEMS_PLACEHOLDER: target_references or context_block,
+        REFERENCE_ITEMS_PLACEHOLDER: reference_block,
+        DEFAULT_INPUT_PLACEHOLDER: user_input if requires_user_input else '',
+        GIT_DIFF_PLACEHOLDER: git_diff, GIT_STATUS_PLACEHOLDER: git_status})
     reference_sections = (source_has_sections if reference_has_sections is None
                           else reference_has_sections)
     if target_has_sections:
@@ -612,6 +587,23 @@ def sample_assembly(body, context):
     reference_marker = '\x00PROMPT_PREVIEW_REFERENCE\x00'
     input_marker = '\x00PROMPT_PREVIEW_INPUT\x00'
     preview_body = body
+    optional_preview_markers = []
+    for index, (optional, standard) in enumerate(OPTIONAL_PLACEHOLDERS.items()):
+        enabled, value, content_format = {
+            TARGET_ITEMS_PLACEHOLDER: (targets, target_value, formats['target_format']),
+            REFERENCE_ITEMS_PLACEHOLDER: (references, reference_value, formats['reference_format']),
+            DEFAULT_INPUT_PLACEHOLDER: (requires_input, input_value, formats['input_format']),
+            GIT_DIFF_PLACEHOLDER: (git_diff_enabled, diff_value, formats['git_diff_format']),
+            GIT_STATUS_PLACEHOLDER: (git_status_enabled or git_status_companion, status_value,
+                                     formats['git_status_format']),
+        }[standard]
+        if enabled and value:
+            preview_body = preview_body.replace(optional, standard)
+        elif enabled:
+            sentinel = f'\x00PROMPT_PREVIEW_OPTIONAL_{index}\x00'
+            preview_body = preview_body.replace(optional, sentinel)
+            optional_preview_markers.append((sentinel, _wrap_content(optional, content_format),
+                                             content_format))
     input_mapping_marker = '\x00PROMPT_PREVIEW_INPUT_MAPPING\x00'
     reference_mapping_marker = '\x00PROMPT_PREVIEW_REFERENCE_MAPPING\x00'
     if not input_mapping_preview:
@@ -626,7 +618,7 @@ def sample_assembly(body, context):
         preview_body = preview_body.replace(REFERENCE_ITEMS_PLACEHOLDER, reference_marker)
     input_tokens = tuple(token for token in dict.fromkeys((placeholder, DEFAULT_INPUT_PLACEHOLDER))
                          if token not in (INPUT_MAPPING_PLACEHOLDER, REFERENCE_MAPPING_PLACEHOLDER))
-    body_has_input = requires_input and any(token and token in body for token in input_tokens)
+    body_has_input = requires_input and any(token and token in preview_body for token in input_tokens)
     for token in input_tokens:
         if requires_input and token:
             preview_body = preview_body.replace(token, input_marker)
@@ -636,15 +628,6 @@ def sample_assembly(body, context):
         preview_body = preview_body.replace(GIT_DIFF_PLACEHOLDER, diff_marker)
     if git_status_enabled and formats['git_status_format'] != 'default' and not status_value:
         preview_body = preview_body.replace(GIT_STATUS_PLACEHOLDER, status_marker)
-    preview_optional = {name for name, key in (
-        ('TARGET', 'target_optional'), ('REFERENCE', 'reference_optional'),
-        ('INPUT', 'input_optional'), ('GIT_DIFF', 'git_diff_optional'),
-        ('GIT_STATUS', 'git_status_optional')) if context.get(key) == 'Yes'}
-    preview_values = {'TARGET': target_value, 'REFERENCE': reference_value,
-                      'INPUT': input_value, 'GIT_DIFF': diff_value,
-                      'GIT_STATUS': status_value}
-    preview_body = render_optional_sections(preview_body, {
-        name: bool(str(preview_values[name]).strip()) for name in preview_optional})
     assembled = assemble_prompt(
         preview_body, requires_user_input=requires_input and not body_has_input,
         input_label=label,
@@ -681,6 +664,8 @@ def sample_assembly(body, context):
             (input_marker, input_preview, formats['input_format']),
             (diff_marker, diff_preview, formats['git_diff_format']),
             (status_marker, status_preview, formats['git_status_format'])):
+        assembled = replace_preview_marker(assembled, marker, value, content_format)
+    for marker, value, content_format in optional_preview_markers:
         assembled = replace_preview_marker(assembled, marker, value, content_format)
 
     return '', assembled

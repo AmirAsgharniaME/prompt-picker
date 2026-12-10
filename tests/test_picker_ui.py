@@ -171,11 +171,22 @@ def stable_answer(request_data, answer):
 
 
 class PromptTokenInsertionTests(unittest.TestCase):
-    def test_optional_toolbar_names_match_canonical_block_names(self):
-        self.assertEqual([(name, key) for _label, name, key in picker.OPTIONAL_TOKEN_SPECS],
-                         [('TARGET', 'target'), ('REFERENCE', 'reference'),
-                          ('INPUT', 'input'), ('GIT_DIFF', 'git_diff'),
-                          ('GIT_STATUS', 'git_status')])
+    def test_optional_toolbar_names_match_canonical_tokens(self):
+        self.assertEqual(list(picker.OPTIONAL_TOKEN_SPECS.values()),
+                         [('{{TARGET_FILES_OPTIONAL}}', 'target'),
+                          ('{{REFERENCE_ITEMS_OPTIONAL}}', 'reference'),
+                          ('{{USER_INPUT_OPTIONAL}}', 'input'),
+                          ('{{GIT_DIFF_OPTIONAL}}', 'git_diff'),
+                          ('{{GIT_STATUS_OPTIONAL}}', 'git_status')])
+
+    def test_component_buttons_insert_optional_tokens_only_when_optional(self):
+        for token, (optional, _key) in picker.OPTIONAL_TOKEN_SPECS.items():
+            with self.subTest(token=token):
+                self.assertEqual(picker.prompt_token_value(token), token)
+                self.assertEqual(picker.prompt_token_value(token, optional=True),
+                                 optional)
+        self.assertEqual(picker.prompt_token_value('{{PER_TARGET_INPUT_MAPPING}}', optional=True),
+                         '{{PER_TARGET_INPUT_MAPPING}}')
     def test_prompt_editor_packs_section_controls_in_workflow_order(self):
         source = path.read_text()
         for fragments in (
@@ -481,12 +492,10 @@ class RepositorySyncUiTests(unittest.TestCase):
 
     def test_token_toolbar_sensitivity_tracks_feature_controls(self):
         source = Path(__file__).resolve().parents[1].joinpath('picker_ui.py').read_text()
-        self.assertIn('button.set_sensitive(bool(enabled))', source)
+        self.assertIn('update_mapping_token_button(token_buttons[token], enabled)', source)
         self.assertIn("feature_check.connect('toggled', refresh_token_button_sensitivity)",
                       source)
-        self.assertIn("token_buttons[prompt_assembly.GIT_STATUS_PLACEHOLDER].set_sensitive(",
-                      source)
-        self.assertIn('git_status_check.get_active())', source)
+        self.assertNotIn('token_toolbar.attach(button, 1,', source)
         for control in ('input_required', 'targets_check', 'references_check',
                         'git_diff_check', 'git_status_check'):
             self.assertIn(control, source)
@@ -2055,9 +2064,7 @@ class PromptDeleteFlowTests(unittest.TestCase):
             '{{PER_TARGET_INPUT_MAPPING}}', '{{PER_TARGET_REFERENCE_MAPPING}}',
             '{{GIT_DIFF}}', '{{GIT_STATUS}}',
         }
-        canonical_markers.update('{{' + marker + 'OPTIONAL_' + name + '}}'
-                                 for _label, name, _key in picker.OPTIONAL_TOKEN_SPECS
-                                 for marker in ('#', '/'))
+        canonical_markers.update(token for token, _key in picker.OPTIONAL_TOKEN_SPECS.values())
         defaults = {}
         visited_categories = set()
 

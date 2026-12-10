@@ -821,21 +821,26 @@ class PickerGuiTests(unittest.TestCase):
         target = next(item for item in widgets if item.getRoleName() == 'check box' and item.name == 'Target')
         optional = next(item for item in target.parent
                         if item.getRoleName() == 'check box' and item.name == 'Optional')
-        button = next(item for item in widgets if item.getRoleName() == 'push button' and item.name == 'Opt Target')
+        button = next(item for item in widgets if item.getRoleName() == 'push button'
+                      and (item.name or '').startswith('Target — Insert'))
         self.assertFalse(optional.getState().contains(pyatspi.STATE_SENSITIVE))
         self.assertFalse(button.getState().contains(pyatspi.STATE_SENSITIVE))
         target.queryAction().doAction(0)
         self.assertTrue(optional.getState().contains(pyatspi.STATE_SENSITIVE))
-        optional.queryAction().doAction(0)
         self.assertTrue(button.getState().contains(pyatspi.STATE_SENSITIVE))
         body = next(item for item in widgets if item.getRoleName() == 'text' and
                     item.getState().contains(pyatspi.STATE_MULTI_LINE) and
                     item.getState().contains(pyatspi.STATE_EDITABLE))
+        body.queryEditableText().setTextContents('')
+        button.queryAction().doAction(0)
+        self.assertEqual(body.queryText().getText(0, -1), '{{TARGET_ITEMS}}')
+        optional.queryAction().doAction(0)
+        self.assertTrue(button.getState().contains(pyatspi.STATE_SENSITIVE))
         body.queryEditableText().setTextContents('before after')
         body.queryText().setCaretOffset(7)
         button.queryAction().doAction(0)
         self.assertEqual(body.queryText().getText(0, -1),
-                         'before {{#OPTIONAL_TARGET}}\n\n{{/OPTIONAL_TARGET}}after')
+                         'before {{TARGET_FILES_OPTIONAL}}after')
         target.queryAction().doAction(0)
         self.assertFalse(optional.getState().contains(pyatspi.STATE_CHECKED))
         self.assertFalse(button.getState().contains(pyatspi.STATE_SENSITIVE))
@@ -845,8 +850,7 @@ class PickerGuiTests(unittest.TestCase):
         store = self.root / 'config' / 'prompt-picker'
         store.mkdir(parents=True, exist_ok=True)
         encode = lambda value: base64.b64encode(value.encode()).decode()
-        body = ('Begin\n{{#OPTIONAL_INPUT}}\nInput: {{USER_INPUT}}\n'
-                '{{/OPTIONAL_INPUT}}\nEnd')
+        body = 'Begin\n{{USER_INPUT_OPTIONAL}}\nEnd'
         fields = ['optional-input', encode('Root Switch Test'), encode('Optional Input'),
                   'No', '-', 'No', '-', encode(body), 'Yes', '-', encode('{{USER_INPUT}}'),
                   'bottom', 'bottom', 'bottom', 'No', 'No', 'bottom', 'tree', 'bottom',

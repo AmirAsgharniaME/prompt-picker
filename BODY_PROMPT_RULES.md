@@ -52,21 +52,23 @@ Enabling an option collects its context, but does not insert a marker into the b
 
 Git Diff and Git Status each require their own marker. The current diff may be replaced by the last commit's diff if there is no current diff and the user accepts that choice; do not describe it unconditionally as uncommitted changes.
 
-### Optional sections
+### Optional components
 
-Each enabled component has an **Optional** checkbox. It allows the user to choose **Skip** for that component at execution; disabling the component clears its Optional setting. Wrap a section that should disappear when its optional component is skipped or empty in its matching pair:
+Each enabled component has an **Optional** checkbox. It allows the user to choose **Skip** for that component at execution; disabling the component clears its Optional setting. Use the matching optional token to place the supplied value:
 
-| Component | Opening tag | Closing tag |
-| --- | --- | --- |
-| Target | `{{#OPTIONAL_TARGET}}` | `{{/OPTIONAL_TARGET}}` |
-| Reference | `{{#OPTIONAL_REFERENCE}}` | `{{/OPTIONAL_REFERENCE}}` |
-| User Input | `{{#OPTIONAL_INPUT}}` | `{{/OPTIONAL_INPUT}}` |
-| Git Diff | `{{#OPTIONAL_GIT_DIFF}}` | `{{/OPTIONAL_GIT_DIFF}}` |
-| Git Status | `{{#OPTIONAL_GIT_STATUS}}` | `{{/OPTIONAL_GIT_STATUS}}` |
+| Component | Optional token |
+| --- | --- |
+| Target | `{{TARGET_FILES_OPTIONAL}}` |
+| Reference | `{{REFERENCE_ITEMS_OPTIONAL}}` |
+| User Input | `{{USER_INPUT_OPTIONAL}}` |
+| Git Diff | `{{GIT_DIFF_OPTIONAL}}` |
+| Git Status | `{{GIT_STATUS_OPTIONAL}}` |
 
-For example, `{{#OPTIONAL_TARGET}}Inspect: {{TARGET_ITEMS}}{{/OPTIONAL_TARGET}}` renders its content and replaces the ordinary marker when an optional Target is supplied. When skipped or empty, the whole block disappears. Blocks on their own lines also remove their surrounding tag lines. Cancel still aborts execution. An optional diff with no current changes is empty; a required diff retains the last-commit confirmation.
+The editor's single center toolbar button for each component inserts its ordinary marker when required, or its optional token when Optional is checked. The Target's ordinary marker remains `{{TARGET_ITEMS}}`.
 
-Ordinary markers place values but do not remove surrounding prose. Optional tags have an effect only when their component is marked Optional; otherwise they remain literal. Nested balanced blocks are evaluated from the inside out; unmatched tags remain literal. Existing bodies without these tags retain their prior behavior. The editor preview removes optional blocks with no preview value and renders filled ones using the same rules as execution.
+Each optional token renders the same formatted content as its ordinary marker. When skipped or empty, the token disappears; a line containing only the token and whitespace is removed. Surrounding prose remains, so write it to make sense when the token is empty. Cancel still aborts execution. An optional diff with no current changes is empty; a required diff retains the last-commit confirmation.
+
+The editor preview shows an unresolved optional token with the configured content format and renders supplied values using the same rules as execution. Legacy paired optional tags are no longer interpreted; replace them with the appropriate optional token in saved prompts.
 
 The editor can independently format each context as Default, Raw, Backticks, Double quotes, Single quotes, or Fenced code block. Write instructions that remain understandable with the configured format, without assuming a particular wrapper or adding redundant punctuation around generated descriptions. Formatting applies to injected context, not the authored body.
 

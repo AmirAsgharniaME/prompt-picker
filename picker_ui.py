@@ -27,13 +27,13 @@ PROMPT_TOKEN_SPECS = (
     ('Δ', prompt_assembly.GIT_DIFF_PLACEHOLDER, 'Insert {{GIT_DIFF}} at cursor'),
     ('Status', prompt_assembly.GIT_STATUS_PLACEHOLDER, 'Insert {{GIT_STATUS}} at cursor'),
 )
-OPTIONAL_TOKEN_SPECS = (
-    ('Opt Target', 'TARGET', 'target'),
-    ('Opt Ref', 'REFERENCE', 'reference'),
-    ('Opt Input', 'INPUT', 'input'),
-    ('Opt Diff', 'GIT_DIFF', 'git_diff'),
-    ('Opt Status', 'GIT_STATUS', 'git_status'),
-)
+OPTIONAL_TOKEN_SPECS = {
+    prompt_assembly.TARGET_ITEMS_PLACEHOLDER: ('{{TARGET_FILES_OPTIONAL}}', 'target'),
+    prompt_assembly.REFERENCE_ITEMS_PLACEHOLDER: ('{{REFERENCE_ITEMS_OPTIONAL}}', 'reference'),
+    DEFAULT_INPUT_PLACEHOLDER: ('{{USER_INPUT_OPTIONAL}}', 'input'),
+    prompt_assembly.GIT_DIFF_PLACEHOLDER: ('{{GIT_DIFF_OPTIONAL}}', 'git_diff'),
+    prompt_assembly.GIT_STATUS_PLACEHOLDER: ('{{GIT_STATUS_OPTIONAL}}', 'git_status'),
+}
 CONTENT_FORMAT_OPTIONS = prompt_assembly.CONTENT_FORMAT_OPTIONS
 
 
@@ -139,8 +139,10 @@ def insert_prompt_token(buffer, token):
     buffer.insert_at_cursor(token)
 
 
-def prompt_token_value(token, _input_placeholder=None):
+def prompt_token_value(token, _input_placeholder=None, optional=False):
     """Return the canonical marker used by a prompt-token toolbar button."""
+    if optional and token in OPTIONAL_TOKEN_SPECS:
+        return OPTIONAL_TOKEN_SPECS[token][0]
     return token
 
 
@@ -2567,6 +2569,7 @@ def run_window(script):
                 prompt_assembly.TARGET_ITEMS_PLACEHOLDER: targets_check,
                 prompt_assembly.REFERENCE_ITEMS_PLACEHOLDER: references_check,
                 prompt_assembly.GIT_DIFF_PLACEHOLDER: git_diff_check,
+                prompt_assembly.GIT_STATUS_PLACEHOLDER: git_status_check,
                 prompt_assembly.INPUT_MAPPING_PLACEHOLDER: per_target_input,
                 prompt_assembly.REFERENCE_MAPPING_PLACEHOLDER: per_target_reference,
             }
@@ -2582,8 +2585,6 @@ def run_window(script):
                 button.set_margin_end(1)
                 button.set_margin_top(1)
                 button.set_margin_bottom(1)
-                tooltip_token = (f'configured token (default {token})'
-                                 if token == DEFAULT_INPUT_PLACEHOLDER else token)
                 button.set_tooltip_text(accessible_label)
                 accessible_name = {
                     prompt_assembly.INPUT_MAPPING_PLACEHOLDER: 'Per-Target Input Mapping',
@@ -2592,47 +2593,25 @@ def run_window(script):
                 button.get_accessible().set_name(accessible_name + ' — ' + accessible_label)
                 token_buttons[token] = button
                 feature_check = token_feature_checks.get(token)
-                enabled = (feature_check.get_active() if feature_check is not None else
-                           git_status_check.get_active())
-                button.set_sensitive(bool(enabled))
-                if token in (prompt_assembly.INPUT_MAPPING_PLACEHOLDER,
-                             prompt_assembly.REFERENCE_MAPPING_PLACEHOLDER):
-                    update_mapping_token_button(button, enabled)
+                update_mapping_token_button(button, feature_check.get_active())
                 button.connect(
                     'clicked',
                     lambda _button, marker=token: insert_prompt_token(
                         body_view.get_buffer(), prompt_token_value(
-                            marker, input_placeholder_entry.get_text())))
+                            marker, input_placeholder_entry.get_text(),
+                            optional_checks[OPTIONAL_TOKEN_SPECS[marker][1]].get_active()
+                            if marker in OPTIONAL_TOKEN_SPECS else False)))
                 token_toolbar.attach(button, 0, token_row, 1, 1)
                 token_row += 1
             def refresh_token_button_sensitivity(*_args):
                 for token, feature_check in token_feature_checks.items():
                     enabled = feature_check.get_active()
-                    token_buttons[token].set_sensitive(bool(enabled))
-                    if token in (prompt_assembly.INPUT_MAPPING_PLACEHOLDER,
-                                 prompt_assembly.REFERENCE_MAPPING_PLACEHOLDER):
-                        update_mapping_token_button(token_buttons[token], enabled)
-                token_buttons[prompt_assembly.GIT_STATUS_PLACEHOLDER].set_sensitive(
-                    git_status_check.get_active())
+                    update_mapping_token_button(token_buttons[token], enabled)
 
             for feature_check in (input_required, targets_check, references_check,
                                   git_diff_check, git_status_check, per_target_input,
                                   per_target_reference):
                 feature_check.connect('toggled', refresh_token_button_sensitivity)
-            for label, name, key in OPTIONAL_TOKEN_SPECS:
-                button = Gtk.Button(label=label)
-                button.set_relief(Gtk.ReliefStyle.NONE)
-                button.set_size_request(0, 24)
-                button.set_tooltip_text(f'Insert optional {name.replace("_", " ").title()} section')
-                marker = f'{{{{#OPTIONAL_{name}}}}}\n\n{{{{/OPTIONAL_{name}}}}}'
-                button.connect('clicked', lambda _button, value=marker:
-                               insert_prompt_token(body_view.get_buffer(), value))
-                optional = optional_checks[key]
-                optional.connect('toggled', lambda check, control=button:
-                                 update_mapping_token_button(control, check.get_active()))
-                update_mapping_token_button(button, optional.get_active())
-                token_toolbar.attach(button, 1, {'target': 0, 'reference': 1, 'input': 2,
-                                                  'git_diff': 5, 'git_status': 6}[key], 1, 1)
             preview_side = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
             preview_side.pack_start(token_toolbar, False, False, 0)
             preview_side.pack_start(preview_column, True, True, 0)
