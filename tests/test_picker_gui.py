@@ -793,6 +793,86 @@ class PickerGuiTests(unittest.TestCase):
         self.assertTrue(reference_button.getState().contains(pyatspi.STATE_SENSITIVE))
         self.keys('Escape')
 
+    def test_optional_target_control_and_toolbar(self):
+        try:
+            import pyatspi
+        except ImportError:
+            self.skipTest('AT-SPI Python bindings are unavailable')
+        store = self.root / 'config' / 'prompt-picker'
+        store.mkdir(parents=True, exist_ok=True)
+        (store / 'custom-prompts.tsv').write_text(self.custom_prompt_record(
+            'optional-seed', 'Optional GUI', 'Existing Prompt', 'body') + '\n')
+        self.restart_picker()
+        self.type_text('Optional GUI')
+        self.click_prompt_action('Add Prompt')
+        self.wait_dialog('Add Prompt: Optional GUI')
+
+        def descendants(widget):
+            yield widget
+            for child in widget:
+                yield from descendants(child)
+
+        app = next((item for item in pyatspi.Registry.getDesktop(0)
+                    if item.get_process_id() == self.app.pid), None)
+        if app is None:
+            self.skipTest('GTK accessibility tree is unavailable')
+        dialog = next(item for item in descendants(app) if item.name == 'Add Prompt: Optional GUI')
+        widgets = list(descendants(dialog))
+        target = next(item for item in widgets if item.getRoleName() == 'check box' and item.name == 'Target')
+        optional = next(item for item in target.parent
+                        if item.getRoleName() == 'check box' and item.name == 'Optional')
+        button = next(item for item in widgets if item.getRoleName() == 'push button' and item.name == 'Opt Target')
+        self.assertFalse(optional.getState().contains(pyatspi.STATE_SENSITIVE))
+        self.assertFalse(button.getState().contains(pyatspi.STATE_SENSITIVE))
+        target.queryAction().doAction(0)
+        self.assertTrue(optional.getState().contains(pyatspi.STATE_SENSITIVE))
+        optional.queryAction().doAction(0)
+        self.assertTrue(button.getState().contains(pyatspi.STATE_SENSITIVE))
+        body = next(item for item in widgets if item.getRoleName() == 'text' and
+                    item.getState().contains(pyatspi.STATE_MULTI_LINE) and
+                    item.getState().contains(pyatspi.STATE_EDITABLE))
+        body.queryEditableText().setTextContents('before after')
+        body.queryText().setCaretOffset(7)
+        button.queryAction().doAction(0)
+        self.assertEqual(body.queryText().getText(0, -1),
+                         'before {{#OPTIONAL_TARGET}}\n\n{{/OPTIONAL_TARGET}}after')
+        target.queryAction().doAction(0)
+        self.assertFalse(optional.getState().contains(pyatspi.STATE_CHECKED))
+        self.assertFalse(button.getState().contains(pyatspi.STATE_SENSITIVE))
+        self.keys('Escape')
+
+    def test_optional_input_skip_omits_section_in_clipboard(self):
+        store = self.root / 'config' / 'prompt-picker'
+        store.mkdir(parents=True, exist_ok=True)
+        encode = lambda value: base64.b64encode(value.encode()).decode()
+        body = ('Begin\n{{#OPTIONAL_INPUT}}\nInput: {{USER_INPUT}}\n'
+                '{{/OPTIONAL_INPUT}}\nEnd')
+        fields = ['optional-input', encode('Root Switch Test'), encode('Optional Input'),
+                  'No', '-', 'No', '-', encode(body), 'Yes', '-', encode('{{USER_INPUT}}'),
+                  'bottom', 'bottom', 'bottom', 'No', 'No', 'bottom', 'tree', 'bottom',
+                  'tree', '-', '-', 'default', 'default', 'default', 'default', 'default',
+                  'manual', 'tree', 'No', 'arrow', 'No', 'arrow', 'No,No,Yes,No,No']
+        (store / 'custom-prompts.tsv').write_text('\t'.join(fields) + '\n')
+        (self.root / 'bin' / 'xdotool').write_text(
+            '#!/bin/bash\ncase "$1" in getactivewindow) echo 42;; '
+            'getwindowname) echo "$TEST_ACTIVE_TITLE";; getwindowpid) echo "$TEST_ACTIVE_PID";; '
+            'windowactivate|key) exit 0;; *) exit 1;; esac\n')
+        self.restart_picker()
+        self.open_project_prompt_category('alpha')
+        self.type_text('Optional Input')
+        self.keys('Return')
+        self.wait_menu('User Input (optional):', 1)
+        self.type_text('Skip User Input')
+        self.keys('Return')
+        self.wait_menu('Prompt action:', 1)
+        self.keys('Return')
+        try:
+            output, _ = self.app.communicate(timeout=8)
+        except subprocess.TimeoutExpired:
+            self.fail('picker did not complete after Skip:\n' + self.log_path.read_text())
+        self.assertEqual(output, 'Begin\nEnd\n')
+        self.assertEqual(self.clipboard_log.read_text(encoding='utf-8'), 'Begin\nEnd' * 2)
+
     def test_category_add_prompt_saves_new_blank_definition_at_selected_category_order(self):
         store = self.root / 'config' / 'prompt-picker'
         store.mkdir(parents=True, exist_ok=True)

@@ -27,7 +27,24 @@ PROMPT_TOKEN_SPECS = (
     ('Δ', prompt_assembly.GIT_DIFF_PLACEHOLDER, 'Insert {{GIT_DIFF}} at cursor'),
     ('Status', prompt_assembly.GIT_STATUS_PLACEHOLDER, 'Insert {{GIT_STATUS}} at cursor'),
 )
+OPTIONAL_TOKEN_SPECS = (
+    ('Opt Target', 'TARGET', 'target'),
+    ('Opt Ref', 'REFERENCE', 'reference'),
+    ('Opt Input', 'INPUT', 'input'),
+    ('Opt Diff', 'GIT_DIFF', 'git_diff'),
+    ('Opt Status', 'GIT_STATUS', 'git_status'),
+)
 CONTENT_FORMAT_OPTIONS = prompt_assembly.CONTENT_FORMAT_OPTIONS
+
+
+def connect_optional_control(parent, optional):
+    def update(check):
+        enabled = check.get_active()
+        if not enabled:
+            optional.set_active(False)
+        optional.set_sensitive(enabled)
+    parent.connect('toggled', update)
+    update(parent)
 
 
 def update_mapping_token_button(button, active):
@@ -203,7 +220,7 @@ def menu_stream_client():
 
 def append_prompt_edit_record_fields(values):
     """Decode a packed set of raw edit records from the Bash worker."""
-    if len(values) not in (19, 25, 27, 31, 33, 37, 38, 39, 40, 41, 42, 47, 49, 50, 51, 53):
+    if len(values) not in (19, 25, 27, 31, 33, 37, 38, 39, 40, 41, 42, 47, 49, 50, 51, 53, 54):
         return None
     try:
         row, kind, prompt_id, category, name = values[:5]
@@ -267,6 +284,11 @@ def append_prompt_edit_record_fields(values):
         record['mapping_operator'] = values[50] if len(values) > 50 and values[50] in prompt_assembly.MAPPING_OPERATORS else 'arrow'
         record['reference_per_target'] = values[51] if len(values) > 51 else 'No'
         record['reference_mapping_operator'] = values[52] if len(values) > 52 and values[52] in prompt_assembly.MAPPING_OPERATORS else 'arrow'
+        optional_values = (values[53] if len(values) > 53 else 'No,No,No,No,No').split(',')
+        if len(optional_values) != 5 or any(value not in ('Yes', 'No') for value in optional_values):
+            return None
+        record.update(zip(('target_optional', 'reference_optional', 'input_optional',
+                           'git_diff_optional', 'git_status_optional'), optional_values))
         if (record['input_mode'] not in ('manual', 'source', 'source_manual') or
                 record['input_item_source'] not in ITEM_SOURCE_OPTIONS or
                 record['per_target_user_input'] not in ('Yes', 'No', 'Multi') or
@@ -282,7 +304,7 @@ def append_prompt_edit_record_fields(values):
 def decode_prompt_edit_records(records_text):
     """Decode packed edit rows, retaining support for the original row format."""
     version = records_text[:records_text.find(':') + 1]
-    if version not in ('v1:', 'v2:', 'v3:', 'v4:', 'v5:', 'v6:', 'v7:', 'v8:', 'v9:', 'v10:', 'v11:', 'v12:', 'v13:', 'v14:', 'v15:'):
+    if version not in ('v1:', 'v2:', 'v3:', 'v4:', 'v5:', 'v6:', 'v7:', 'v8:', 'v9:', 'v10:', 'v11:', 'v12:', 'v13:', 'v14:', 'v15:', 'v16:'):
         return [record for record in
                 (decode_prompt_edit_record(line) for line in records_text.splitlines())
                 if record]
@@ -295,7 +317,7 @@ def decode_prompt_edit_records(records_text):
         fields.pop()
     width = {'v1:': 19, 'v2:': 25, 'v3:': 27, 'v4:': 31,
              'v5:': 33, 'v6:': 37, 'v7:': 38, 'v8:': 39, 'v9:': 40,
-             'v10:': 42, 'v11:': 47, 'v12:': 49, 'v13:': 50, 'v14:': 51, 'v15:': 53}[version]
+             'v10:': 42, 'v11:': 47, 'v12:': 49, 'v13:': 50, 'v14:': 51, 'v15:': 53, 'v16:': 54}[version]
     if not fields or len(fields) % width:
         return []
     records = []
@@ -2339,12 +2361,21 @@ def run_window(script):
             settings_grid = Gtk.Grid(column_spacing=10, row_spacing=8)
             option_groups = {}
             option_frames = {}
+            optional_checks = {}
             for key, check in (('target', targets_check), ('reference', references_check),
                                ('input', input_required), ('git_diff', git_diff_check),
                                ('git_status', git_status_check)):
                 frame = Gtk.Frame()
                 frame.set_shadow_type(Gtk.ShadowType.IN)
-                frame.set_label_widget(check)
+                heading = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                heading.pack_start(check, False, False, 0)
+                optional = Gtk.CheckButton(label='Optional')
+                optional.set_tooltip_text('Allow this component to be skipped at runtime')
+                optional.set_active(record.get(key + '_optional', 'No') == 'Yes')
+                connect_optional_control(check, optional)
+                heading.pack_start(optional, False, False, 0)
+                frame.set_label_widget(heading)
+                optional_checks[key] = optional
                 group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
                 group.set_border_width(8)
                 frame.add(group)
@@ -2525,11 +2556,10 @@ def run_window(script):
                                       False, False, 0)
             preview_column.pack_start(preview_scroller, True, True, 0)
             body_panes.pack1(body_column, True, False)
-            token_toolbar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            token_toolbar = Gtk.Grid(column_spacing=2, row_spacing=2)
             token_toolbar.set_hexpand(False)
             token_toolbar.set_margin_start(3)
             token_toolbar.set_margin_end(3)
-            token_toolbar.set_spacing(2)
             token_toolbar.set_valign(Gtk.Align.CENTER)
             token_toolbar.set_tooltip_text('Insert a prompt token at the editor cursor')
             token_feature_checks = {
@@ -2541,6 +2571,7 @@ def run_window(script):
                 prompt_assembly.REFERENCE_MAPPING_PLACEHOLDER: per_target_reference,
             }
             token_buttons = {}
+            token_row = 0
             for short_label, token, accessible_label in PROMPT_TOKEN_SPECS:
                 button = Gtk.Button(label=short_label)
                 button.set_hexpand(False)
@@ -2554,7 +2585,11 @@ def run_window(script):
                 tooltip_token = (f'configured token (default {token})'
                                  if token == DEFAULT_INPUT_PLACEHOLDER else token)
                 button.set_tooltip_text(accessible_label)
-                button.get_accessible().set_name(short_label + ' — ' + accessible_label)
+                accessible_name = {
+                    prompt_assembly.INPUT_MAPPING_PLACEHOLDER: 'Per-Target Input Mapping',
+                    prompt_assembly.REFERENCE_MAPPING_PLACEHOLDER: 'Per-Target Reference Mapping',
+                }.get(token, short_label)
+                button.get_accessible().set_name(accessible_name + ' — ' + accessible_label)
                 token_buttons[token] = button
                 feature_check = token_feature_checks.get(token)
                 enabled = (feature_check.get_active() if feature_check is not None else
@@ -2568,7 +2603,8 @@ def run_window(script):
                     lambda _button, marker=token: insert_prompt_token(
                         body_view.get_buffer(), prompt_token_value(
                             marker, input_placeholder_entry.get_text())))
-                token_toolbar.pack_start(button, False, False, 0)
+                token_toolbar.attach(button, 0, token_row, 1, 1)
+                token_row += 1
             def refresh_token_button_sensitivity(*_args):
                 for token, feature_check in token_feature_checks.items():
                     enabled = feature_check.get_active()
@@ -2583,6 +2619,20 @@ def run_window(script):
                                   git_diff_check, git_status_check, per_target_input,
                                   per_target_reference):
                 feature_check.connect('toggled', refresh_token_button_sensitivity)
+            for label, name, key in OPTIONAL_TOKEN_SPECS:
+                button = Gtk.Button(label=label)
+                button.set_relief(Gtk.ReliefStyle.NONE)
+                button.set_size_request(0, 24)
+                button.set_tooltip_text(f'Insert optional {name.replace("_", " ").title()} section')
+                marker = f'{{{{#OPTIONAL_{name}}}}}\n\n{{{{/OPTIONAL_{name}}}}}'
+                button.connect('clicked', lambda _button, value=marker:
+                               insert_prompt_token(body_view.get_buffer(), value))
+                optional = optional_checks[key]
+                optional.connect('toggled', lambda check, control=button:
+                                 update_mapping_token_button(control, check.get_active()))
+                update_mapping_token_button(button, optional.get_active())
+                token_toolbar.attach(button, 1, {'target': 0, 'reference': 1, 'input': 2,
+                                                  'git_diff': 5, 'git_status': 6}[key], 1, 1)
             preview_side = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
             preview_side.pack_start(token_toolbar, False, False, 0)
             preview_side.pack_start(preview_column, True, True, 0)
@@ -2620,6 +2670,8 @@ def run_window(script):
                     **{key: selector.get_active_id() or 'default'
                        for key, selector in format_controls.items()},
                     'git_status_companion': companion_status_active(),
+                    **{key + '_optional': 'Yes' if check.get_active() else 'No'
+                       for key, check in optional_checks.items()},
                 }
                 body_buffer = body_view.get_buffer()
                 body_text = body_buffer.get_text(
@@ -2646,6 +2698,8 @@ def run_window(script):
                                else 'toggled', refresh_edit_preview)
             for selector in format_controls.values():
                 selector.connect('changed', refresh_edit_preview)
+            for check in optional_checks.values():
+                check.connect('toggled', refresh_edit_preview)
             input_mode_combo.connect('changed', refresh_edit_preview)
             mapping_combo.connect('changed', refresh_edit_preview)
             reference_mapping_combo.connect('changed', refresh_edit_preview)
@@ -2740,6 +2794,8 @@ def run_window(script):
                 value += '\t' + (mapping_combo.get_active_id() or 'arrow')
                 value += '\t' + ('Yes' if per_target_reference.get_active() and targets_check.get_active() and references_check.get_active() else 'No')
                 value += '\t' + (reference_mapping_combo.get_active_id() or 'arrow')
+                value += '\t' + ','.join('Yes' if optional_checks[key].get_active() else 'No'
+                                          for key in ('target', 'reference', 'input', 'git_diff', 'git_status'))
                 dialog.destroy()
                 if self.pending:
                     if create or category_value != record['category']:

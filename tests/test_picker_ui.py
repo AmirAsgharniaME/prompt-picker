@@ -86,6 +86,19 @@ class ToggleWidget:
 
 
 class PerTargetControlTests(unittest.TestCase):
+    def test_optional_control_follows_and_clears_with_parent(self):
+        for _label in ('Target', 'Reference', 'User Input', 'Git Diff', 'Git Status'):
+            parent, optional = ToggleWidget(), ToggleWidget(True)
+            picker.connect_optional_control(parent, optional)
+            self.assertFalse(optional.sensitive)
+            self.assertFalse(optional.active)
+            parent.set_active(True)
+            self.assertTrue(optional.sensitive)
+            optional.set_active(True)
+            parent.set_active(False)
+            self.assertFalse(optional.sensitive)
+            self.assertFalse(optional.active)
+
     def test_add_and_edit_feature_toggles_enable_target_and_mapping(self):
         for feature_name in ('User Input', 'Reference'):
             for editing in (False, True):
@@ -158,6 +171,11 @@ def stable_answer(request_data, answer):
 
 
 class PromptTokenInsertionTests(unittest.TestCase):
+    def test_optional_toolbar_names_match_canonical_block_names(self):
+        self.assertEqual([(name, key) for _label, name, key in picker.OPTIONAL_TOKEN_SPECS],
+                         [('TARGET', 'target'), ('REFERENCE', 'reference'),
+                          ('INPUT', 'input'), ('GIT_DIFF', 'git_diff'),
+                          ('GIT_STATUS', 'git_status')])
     def test_prompt_editor_packs_section_controls_in_workflow_order(self):
         source = path.read_text()
         for fragments in (
@@ -198,8 +216,8 @@ class PromptTokenInsertionTests(unittest.TestCase):
                   in picker.PROMPT_TOKEN_SPECS),
             (('Target', '{{TARGET_ITEMS}}'), ('Ref', '{{REFERENCE_ITEMS}}'),
              ('Input', '{{USER_INPUT}}'),
-             ('Per-Target Input Mapping', '{{PER_TARGET_INPUT_MAPPING}}'),
-             ('Per-Target Reference Mapping', '{{PER_TARGET_REFERENCE_MAPPING}}'), ('Δ', '{{GIT_DIFF}}'),
+             ('Input Map', '{{PER_TARGET_INPUT_MAPPING}}'),
+             ('Ref Map', '{{PER_TARGET_REFERENCE_MAPPING}}'), ('Δ', '{{GIT_DIFF}}'),
              ('Status', '{{GIT_STATUS}}')))
         self.assertTrue(all(accessible for _label, _token, accessible
                             in picker.PROMPT_TOKEN_SPECS))
@@ -2037,6 +2055,9 @@ class PromptDeleteFlowTests(unittest.TestCase):
             '{{PER_TARGET_INPUT_MAPPING}}', '{{PER_TARGET_REFERENCE_MAPPING}}',
             '{{GIT_DIFF}}', '{{GIT_STATUS}}',
         }
+        canonical_markers.update('{{' + marker + 'OPTIONAL_' + name + '}}'
+                                 for _label, name, _key in picker.OPTIONAL_TOKEN_SPECS
+                                 for marker in ('#', '/'))
         defaults = {}
         visited_categories = set()
 
@@ -2796,6 +2817,48 @@ class PromptDeleteFlowTests(unittest.TestCase):
         record = next(items[0] for items in records if items)
         self.assertEqual((record['reference_per_target'], record['reference_mapping_operator']),
                          ('Yes', 'based_on'))
+
+    def test_optional_flags_survive_edit_reload_and_category_rename(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        self.make_empty_prompt_catalog(config)
+        self.run_add_prompt(config.name, placement='New Category', category='Optional',
+                            targets='Yes', references='Yes', requires_user_input='Yes')
+        database = Path(config.name) / 'prompt-picker' / 'custom-prompts.tsv'
+        row = next(line.split('\t') for line in database.read_text().splitlines()
+                   if not line.startswith('#'))
+        requests, _ = self.run_prompt_order_flow(config.name, 'Optional', None)
+        records = [picker.decode_prompt_edit_records(request['arguments'][
+            request['arguments'].index('-prompt-edit-records') + 1])
+            for request in requests if '-prompt-edit-records' in request['arguments']]
+        record = next(items[0] for items in records if items)
+        keys = ('target_optional', 'reference_optional', 'input_optional',
+                'git_diff_optional', 'git_status_optional')
+        self.assertEqual([record[key] for key in keys], ['No'] * 5)
+        payload = self.prompt_edit_payload(row[0], 'Optional', 'Added Prompt', 'Body',
+                                           targets='Yes', references='Yes',
+                                           requires_user_input='Yes', input_mode='manual',
+                                           git_diff='Yes', git_status='Yes')
+        flags = 'Yes,Yes,Yes,Yes,Yes'
+        self.run_prompt_order_flow(config.name, 'Optional',
+                                   payload + '\t-\tNo\tarrow\tNo\tarrow\t' + flags)
+        row = next(line.split('\t') for line in database.read_text().splitlines()
+                   if not line.startswith('#'))
+        self.assertEqual(row[33], flags)
+        requests, _ = self.run_prompt_order_flow(config.name, 'Optional', None)
+        records = [picker.decode_prompt_edit_records(request['arguments'][
+            request['arguments'].index('-prompt-edit-records') + 1])
+            for request in requests if '-prompt-edit-records' in request['arguments']]
+        record = next(items[0] for items in records if items)
+        self.assertEqual([record[key] for key in keys], flags.split(','))
+        rename = '\x1cCATEGORY_EDIT\x1c' + '\t'.join((
+            self.encoded('Optional'), self.encoded('Renamed'), 'First', '1'))
+        self.run_picker(config.name, lambda request, _index:
+                        rename if self.menu_title(request) == 'Prompts:' and
+                        'Optional' in request['items'] else None)
+        row = next(line.split('\t') for line in database.read_text().splitlines()
+                   if not line.startswith('#'))
+        self.assertEqual(row[33], flags)
 
     def test_multi_mapping_settings_survive_add_and_edit(self):
         config = self.make_no_list_config()
@@ -3655,7 +3718,10 @@ class PromptDeleteFlowTests(unittest.TestCase):
         self.assertEqual(seeded.read_bytes(), self.script.with_name('default-prompts.tsv').read_bytes())
         rows = catalog_prompt_rows(seeded.read_text())
         self.assertEqual(len(rows), len(catalog_prompt_rows(self.script.with_name('default-prompts.tsv').read_text())))
-        self.assertTrue(all(len(row) in (17, 18, 19, 20, 22, 27, 29, 30, 31, 33) for row in rows))
+        self.assertTrue(all(len(row) in (17, 18, 19, 20, 22, 27, 29, 30, 31, 33, 34) for row in rows))
+        self.assertTrue(all(len(row) < 34 or (len(row[33].split(',')) == 5 and
+                            all(flag in ('Yes', 'No') for flag in row[33].split(',')))
+                            for row in rows))
         self.assertTrue(all(len(row) < 32 or row[31] in ('Yes', 'No') for row in rows))
         self.assertTrue(all(len(row) < 33 or row[32] in prompt_assembly.MAPPING_OPERATORS for row in rows))
         self.assertEqual(len({row[0] for row in rows}), len(rows))

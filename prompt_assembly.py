@@ -403,6 +403,46 @@ def _git_context_replacements(body, git_diff, git_status,
     return replacements, explicit_diff, explicit_status, diff_block, status_block
 
 
+def render_optional_sections(body, optional_values):
+    """Render balanced optional blocks for enabled components."""
+    names = ('TARGET', 'REFERENCE', 'INPUT', 'GIT_DIFF', 'GIT_STATUS')
+    pattern = re.compile(r'\{\{([#/])OPTIONAL_(' + '|'.join(names) + r')\}\}')
+    stack = []
+    output = []
+    position = 0
+    for match in pattern.finditer(body):
+        (stack[-1][1] if stack else output).append(body[position:match.start()])
+        marker, name = match.groups()
+        if marker == '#':
+            stack.append((name, [], match.group(), match.start()))
+        elif stack and stack[-1][0] == name:
+            _, fragments, opening, start = stack.pop()
+            content = ''.join(fragments)
+            if name not in optional_values:
+                content = opening + content + match.group()
+            elif not optional_values[name]:
+                content = ''
+                line_start = body.rfind('\n', 0, start) + 1
+                tail = re.match(r'[ \t]*(?:\r?\n|$)', body[match.end():])
+                if not body[line_start:start].strip() and tail:
+                    parent = stack[-1][1] if stack else output
+                    indent = body[line_start:start]
+                    if indent and parent and parent[-1].endswith(indent):
+                        parent[-1] = parent[-1][:-len(indent)]
+                    position = match.end() + tail.end()
+                    parent.append(content)
+                    continue
+            (stack[-1][1] if stack else output).append(content)
+        else:
+            (stack[-1][1] if stack else output).append(match.group())
+        position = match.end()
+    (stack[-1][1] if stack else output).append(body[position:])
+    while stack:
+        _, fragments, opening, _start = stack.pop()
+        (stack[-1][1] if stack else output).append(opening + ''.join(fragments))
+    return ''.join(output)
+
+
 def assemble_prompt(body, context_block='', has_sections=False,
                     requires_user_input=False,
                     input_label=DEFAULT_INPUT_PROMPT_LABEL,
@@ -414,11 +454,19 @@ def assemble_prompt(body, context_block='', has_sections=False,
                     git_diff='', git_status='', target_format='default',
                     reference_format='default', input_format='default',
                     git_diff_format='default', git_status_format='default',
-                    input_mapping='', reference_mapping='',
+                    input_mapping='', reference_mapping='', optional_components=None,
                     **legacy_options):
     """Replace explicit context markers in the prompt body."""
     reference_block = (reference_items if reference_items is not None
                        else source_references)
+    values = {'TARGET': target_references or context_block,
+              'REFERENCE': reference_block or reference_mapping,
+              'INPUT': user_input or input_mapping,
+              'GIT_DIFF': git_diff, 'GIT_STATUS': git_status}
+    optional_components = optional_components or ()
+    body = render_optional_sections(body, {
+        name: bool(str(value).strip()) for name, value in values.items()
+        if name in optional_components})
     reference_sections = (source_has_sections if reference_has_sections is None
                           else reference_has_sections)
     if target_has_sections:
@@ -588,6 +636,15 @@ def sample_assembly(body, context):
         preview_body = preview_body.replace(GIT_DIFF_PLACEHOLDER, diff_marker)
     if git_status_enabled and formats['git_status_format'] != 'default' and not status_value:
         preview_body = preview_body.replace(GIT_STATUS_PLACEHOLDER, status_marker)
+    preview_optional = {name for name, key in (
+        ('TARGET', 'target_optional'), ('REFERENCE', 'reference_optional'),
+        ('INPUT', 'input_optional'), ('GIT_DIFF', 'git_diff_optional'),
+        ('GIT_STATUS', 'git_status_optional')) if context.get(key) == 'Yes'}
+    preview_values = {'TARGET': target_value, 'REFERENCE': reference_value,
+                      'INPUT': input_value, 'GIT_DIFF': diff_value,
+                      'GIT_STATUS': status_value}
+    preview_body = render_optional_sections(preview_body, {
+        name: bool(str(preview_values[name]).strip()) for name in preview_optional})
     assembled = assemble_prompt(
         preview_body, requires_user_input=requires_input and not body_has_input,
         input_label=label,
@@ -677,9 +734,9 @@ def _cli():
         fields = sys.stdin.buffer.read().split(b'\0')
         if fields and fields[-1] == b'':
             fields.pop()
-        if len(fields) not in (7, 8, 12, 13, 14, 15, 16, 21, 23):
+        if len(fields) not in (7, 8, 12, 13, 14, 15, 16, 21, 23, 24):
             return 2
-        if len(fields) in (12, 13, 14, 15, 16, 21, 23):
+        if len(fields) in (12, 13, 14, 15, 16, 21, 23, 24):
             (body, target, reference, target_sections, reference_sections, requires,
              label, token, user_input) = [field.decode('utf-8') for field in fields[:9]]
             git_diff = fields[12].decode('utf-8') if len(fields) >= 13 else ''
@@ -698,8 +755,12 @@ def _cli():
                 target_format=formats[0], reference_format=formats[1],
                 input_format=formats[2], git_diff_format=formats[3],
                 git_status_format=formats[4],
-                input_mapping=fields[21].decode('utf-8') if len(fields) == 23 else '',
-                reference_mapping=fields[22].decode('utf-8') if len(fields) == 23 else '')
+                input_mapping=fields[21].decode('utf-8') if len(fields) >= 23 else '',
+                reference_mapping=fields[22].decode('utf-8') if len(fields) >= 23 else '',
+                optional_components={name for name, value in zip(
+                    ('TARGET', 'REFERENCE', 'INPUT', 'GIT_DIFF', 'GIT_STATUS'),
+                    fields[23].decode('utf-8').split(',')) if value == 'Yes'}
+                if len(fields) == 24 else set())
             sys.stdout.write(base64.b64encode(output.encode('utf-8')).decode('ascii'))
             return 0
         body, block, has_sections, requires, label, token, user_input = [

@@ -52,6 +52,22 @@ Enabling an option collects its context, but does not insert a marker into the b
 
 Git Diff and Git Status each require their own marker. The current diff may be replaced by the last commit's diff if there is no current diff and the user accepts that choice; do not describe it unconditionally as uncommitted changes.
 
+### Optional sections
+
+Each enabled component has an **Optional** checkbox. It allows the user to choose **Skip** for that component at execution; disabling the component clears its Optional setting. Wrap a section that should disappear when its optional component is skipped or empty in its matching pair:
+
+| Component | Opening tag | Closing tag |
+| --- | --- | --- |
+| Target | `{{#OPTIONAL_TARGET}}` | `{{/OPTIONAL_TARGET}}` |
+| Reference | `{{#OPTIONAL_REFERENCE}}` | `{{/OPTIONAL_REFERENCE}}` |
+| User Input | `{{#OPTIONAL_INPUT}}` | `{{/OPTIONAL_INPUT}}` |
+| Git Diff | `{{#OPTIONAL_GIT_DIFF}}` | `{{/OPTIONAL_GIT_DIFF}}` |
+| Git Status | `{{#OPTIONAL_GIT_STATUS}}` | `{{/OPTIONAL_GIT_STATUS}}` |
+
+For example, `{{#OPTIONAL_TARGET}}Inspect: {{TARGET_ITEMS}}{{/OPTIONAL_TARGET}}` renders its content and replaces the ordinary marker when an optional Target is supplied. When skipped or empty, the whole block disappears. Blocks on their own lines also remove their surrounding tag lines. Cancel still aborts execution. An optional diff with no current changes is empty; a required diff retains the last-commit confirmation.
+
+Ordinary markers place values but do not remove surrounding prose. Optional tags have an effect only when their component is marked Optional; otherwise they remain literal. Nested balanced blocks are evaluated from the inside out; unmatched tags remain literal. Existing bodies without these tags retain their prior behavior. The editor preview removes optional blocks with no preview value and renders filled ones using the same rules as execution.
+
 The editor can independently format each context as Default, Raw, Backticks, Double quotes, Single quotes, or Fenced code block. Write instructions that remain understandable with the configured format, without assuming a particular wrapper or adding redundant punctuation around generated descriptions. Formatting applies to injected context, not the authored body.
 
 ### Per-target mappings

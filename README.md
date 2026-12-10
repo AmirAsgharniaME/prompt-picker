@@ -160,3 +160,6 @@ The suite covers active-window project context resolution, dynamic project scann
 ```bash
 PICKER_GUI_TESTS=1 python3 -m unittest discover -s tests -v
 ```
+# Optional prompt sections
+
+In Add or Edit Prompt, enable **Optional** beside a component to offer a Skip choice at runtime. Insert its optional block from the center toolbar and put the component marker and any heading inside the block. When skipped or empty, the block disappears; when supplied, its contents render normally. See `BODY_PROMPT_RULES.md` for the five tag pairs and nesting rules. The bundled C++ rewrite prompt uses this for its optional design directives.
