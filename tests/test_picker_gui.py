@@ -15,6 +15,49 @@ GUI_TESTS = bool(os.environ.get('PICKER_GUI_TESTS') and os.environ.get('DISPLAY'
 
 @unittest.skipUnless(GUI_TESTS, 'set PICKER_GUI_TESTS=1 on an X11 desktop')
 class PickerGuiTests(unittest.TestCase):
+    def test_sources_shortcut_opens_source_menu_and_returns(self):
+        self.keys('alt+s')
+        self.wait_menu('MENU 1 Select Context Source:', 1)
+        log = self.log_path.read_text()
+        for label in ('Entire Project Tree', 'Markdown Files and Sections',
+                      'Git Changed Files', 'Git Branches'):
+            self.assertIn(label, log)
+        self.keys('Return')
+        self.wait_menu('MENU 2 Select Context project items:', 1)
+        self.keys('Left')
+        self.wait_menu('MENU 1 Select Context Source:', 2)
+
+    def test_sources_dispatches_selected_file_without_confirmation(self):
+        fake_xdo = self.root / 'bin' / 'xdotool'
+        fake_xdo.write_text(
+            '#!/bin/bash\ncase "$1" in getactivewindow) echo 42;; '
+            'getwindowname) echo "$TEST_ACTIVE_TITLE";; '
+            'getwindowpid) echo "$TEST_ACTIVE_PID";; '
+            'windowactivate) exit 0;; key) echo "$*" >> "$PICKER_CLIPBOARD_LOG";; '
+            '*) exit 1;; esac\n')
+        self.keys('alt+s', 'Return')
+        self.wait_menu('MENU 2 Select Context project items:', 1)
+        self.keys('Return', 'Right', 'Return')
+        try:
+            self.app.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.fail('Sources dispatch did not finish: ' + self.log_path.read_text())
+        output = self.clipboard_log.read_text()
+        self.assertIn('the file at path "FILEPATH.md"', output)
+        self.assertNotIn('Alpha Entry', output)
+        self.assertIn('shift+Insert', output)
+        self.assertNotIn('Prompt action:', self.log_path.read_text())
+
+    def test_sources_git_in_non_repository_reports_error(self):
+        self.keys('alt+s')
+        self.wait_menu('MENU 1 Select Context Source:', 1)
+        self.keys('Down', 'Down', 'Return')
+        dialog = self.wait_dialog('Prompt Picker error:')
+        self.assertIn('No Git changed files are available', self.log_path.read_text())
+        self.xdo('windowactivate', '--sync', dialog)
+        self.keys('Return')
+        self.wait_menu('Prompts:', 2)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='picker-test-')
         self.root = Path(self.tmp.name)

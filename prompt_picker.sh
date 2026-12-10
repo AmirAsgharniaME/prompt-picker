@@ -261,7 +261,9 @@ report_prompt_error() {
     local message="$1"
     PROMPT_LAST_ERROR="$message"
     printf 'Prompt Picker error: %s\n' "$message" >&2
-    if [[ "${PICKER_TEST_MODE:-0}" != 1 ]] && command -v notify-send >/dev/null 2>&1; then
+    if [[ "${STANDALONE_SOURCES:-0}" == 1 && -n "${MENU_BRIDGE_IN:-}" && -n "${MENU_BRIDGE_OUT:-}" ]]; then
+        rofi -error-message "$message" -p 'Prompt Picker error:' </dev/null >/dev/null || true
+    elif [[ "${PICKER_TEST_MODE:-0}" != 1 ]] && command -v notify-send >/dev/null 2>&1; then
         notify-send --wait "Prompt Picker error" "$message" -i dialog-error 2>/dev/null || true
     fi
 }
@@ -520,11 +522,13 @@ copy_and_paste_prompt() {
     local prompt_key="$prompt" confirmation
     local -a confirmation_args=(-dmenu -i -no-custom -p "Prompt action:" -matching normal)
     [[ -n "$SELECTION_SUMMARY" ]] && confirmation_args+=(-summary "$SELECTION_SUMMARY")
-    confirmation=$(printf '%s\n' "Generate prompt" | rofi "${confirmation_args[@]}") || return 1
-    case "$confirmation" in
-        "Generate prompt") ;;
-        *) return 1 ;;
-    esac
+    if [[ "${4:-1}" == 1 ]]; then
+        confirmation=$(printf '%s\n' "Generate prompt" | rofi "${confirmation_args[@]}") || return 1
+        case "$confirmation" in
+            "Generate prompt") ;;
+            *) return 1 ;;
+        esac
+    fi
 
     # Always expose the generated prompt to callers and terminal users.
     printf '%s\n' "$prompt"
@@ -603,17 +607,17 @@ copy_and_paste_prompt() {
         fi
         # Activate synchronously so the paste key cannot land in the picker.
         if ! xdotool windowactivate --sync "$ACTIVE_WIN" 2>/dev/null; then
-            printf '%s\n' 'Could not focus the original window; the prompt is on the clipboard.' >&2
+            report_prompt_error 'Could not focus the original window; the content is on the clipboard.'
             return 1
         fi
         sleep 0.05
         focused_win=$(xdotool getactivewindow 2>/dev/null || true)
         if [[ "$focused_win" != "$ACTIVE_WIN" ]]; then
-            printf '%s\n' 'Focus changed before paste; the prompt is on the clipboard.' >&2
+            report_prompt_error 'Focus changed before paste; the content is on the clipboard.'
             return 1
         fi
         if ! xdotool key --clearmodifiers "$paste_key" 2>/dev/null; then
-            printf '%s\n' 'Could not paste the prompt; it is on the clipboard.' >&2
+            report_prompt_error 'Could not paste the content; it is on the clipboard.'
             return 1
         fi
     fi
@@ -1620,6 +1624,32 @@ select_custom_entities() {
     CUSTOM_SELECTED_HEADINGS=$(catalog_selection_ids_of_kind "$CUSTOM_SELECTED_ITEM_IDS" heading)
 }
 
+run_standalone_sources() {
+    local choice source formatted records
+    choice=$(printf '%s\n' 'Entire Project Tree' 'Markdown Files and Sections' \
+        'Git Changed Files' 'Git Branches' | rofi -dmenu -i -no-custom \
+        -p 'Select Context Source:' -matching normal) || return 1
+    case "$choice" in
+        'Entire Project Tree') source=tree ;;
+        'Markdown Files and Sections') source=markdown ;;
+        'Git Changed Files') source=git_changed ;;
+        'Git Branches') source=git_branches ;;
+        *) return 1 ;;
+    esac
+    select_custom_entities targets "$source" 'Context' || return 1
+    records=$(catalog_selection_json "$CUSTOM_SELECTED_ITEM_IDS")
+    if ! formatted=$(printf '%s' "$records" | python3 "$SCRIPT_DIR/standalone_sources.py" \
+        "$PICKER_PROJECT_ROOT" "$source"); then
+        report_prompt_error 'Could not format the selected project item identifiers.'
+        return 1
+    fi
+    if [[ -z "$ACTIVE_WIN" ]]; then
+        report_prompt_error 'The original window is unavailable; context was not pasted.'
+        return 1
+    fi
+    copy_and_paste_prompt "$formatted" 1 0 0
+}
+
 resolve_mapping_groups() {
     local target_count="$1" value_count="$2" index group=""
     MAPPING_GROUPS=()
@@ -2251,6 +2281,12 @@ show_prompts_menu() {
         ) || return 0
         fi
         [[ -n "$chosen_action" ]] || return 0
+        if [[ "$chosen_action" == $'\034SOURCES\034' ]]; then
+            STANDALONE_SOURCES=1
+            if run_standalone_sources; then return 0; fi
+            STANDALONE_SOURCES=0
+            continue
+        fi
         if [[ "$chosen_action" == $'\034CATEGORY_ADD\034'* ]]; then
             add_category_payload="${chosen_action#$'\034CATEGORY_ADD\034'}"
             IFS=$'\t' read -r add_category64 add_category_mode add_category_position category_delete_extra <<< "$add_category_payload"

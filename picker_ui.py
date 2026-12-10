@@ -1131,10 +1131,13 @@ def run_window(script):
             self.done_button.connect('clicked', lambda *_: self.accept())
             self.sync_button = Gtk.Button(label='Sync to Repo')
             self.sync_button.connect('clicked', self.sync_to_repo)
+            self.sources_button = Gtk.Button(label='Sources')
+            self.sources_button.connect('clicked', self.select_sources)
             self.done_action.pack_start(self.done_button, False, False, 0)
             for button in (self.back_button, self.forward_button,
                            self.sync_button, cancel, self.toggle_button):
                 buttons.add(button)
+            buttons.add(self.sources_button)
             action_bar.pack_end(buttons, False, False, 0)
             box.pack_start(action_bar, False, False, 0)
             threading.Thread(target=self.serve, daemon=True).start()
@@ -1196,6 +1199,10 @@ def run_window(script):
                 self.script, confirm_sync, export_catalog,
                 self.sync_status.set_text)
             self.entry.grab_focus()
+
+        def select_sources(self, *_args):
+            if self.title == 'Prompts:' and self.pending:
+                self.commit_choice('\x1cSOURCES\x1c', '\x1cSOURCES\x1c')
 
         def start_worker(self, target):
             self.stop_worker()
@@ -1532,6 +1539,7 @@ def run_window(script):
                     self.close_window()
                     return False
             self.title = args[args.index('-p') + 1] if '-p' in args else 'Select:'
+            self.sources_button.set_visible(self.title == 'Prompts:')
             if os.environ.get('PICKER_DEBUG'):
                 print('MENU', index, self.title, request['items'], file=sys.stderr, flush=True)
             self.by_index = '-format' in args and args[args.index('-format') + 1] == 'i'
@@ -2889,6 +2897,11 @@ def run_window(script):
             self.forward_button.set_sensitive(self.current + 1 < len(self.history.steps))
 
         def key_pressed(self, _widget, event):
+            if (self.title == 'Prompts:' and
+                    event.state & Gdk.ModifierType.MOD1_MASK and
+                    event.keyval in (Gdk.KEY_s, Gdk.KEY_S)):
+                self.select_sources()
+                return True
             if (self.multi and self.view.has_focus() and
                     event.state & Gdk.ModifierType.CONTROL_MASK and
                     event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter)):

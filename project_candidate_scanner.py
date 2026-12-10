@@ -121,7 +121,7 @@ def _git_changed_paths(root: Path) -> set[str] | None:
     """Return readable changed paths from porcelain output, preserving odd names."""
     try:
         result = subprocess.run(
-            ["git", "-C", str(root), "status", "--porcelain=v1", "-z"],
+            ["git", "-C", str(root), "status", "--porcelain=v1", "--untracked-files=all", "-z"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=3,
         )
     except (OSError, subprocess.TimeoutExpired):

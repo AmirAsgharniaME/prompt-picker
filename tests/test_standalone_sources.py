@@ -1,0 +1,120 @@
+import dataclasses
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+import project_candidate_scanner
+import standalone_sources
+
+
+class StandaloneSourcesTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        (self.root / 'docs').mkdir()
+        (self.root / 'docs' / 'guide.md').write_text(
+            '# First\nFirst text\n\x60\x60\x60\n# ignored\n\x60\x60\x60\n## Child\nChild text\n# Second\nSecond text\n')
+        (self.root / 'docs' / 'code.txt').write_text('raw code\n')
+        self.scan = project_candidate_scanner.scan_project_candidates(self.root)
+
+    def record(self, kind, name):
+        for candidate in self.scan.sources[0].candidates:
+            if candidate.locator['kind'] == kind and (
+                    candidate.locator.get('heading') == name or
+                    candidate.locator.get('path') == name):
+                return {'item': dataclasses.asdict(candidate)}
+        self.fail('candidate not found')
+
+    def test_file_and_section_identifiers(self):
+        output = standalone_sources.format_sources(self.root, 'markdown', [
+            self.record('heading', 'First'), self.record('file', 'docs/guide.md')])
+        self.assertEqual(output, 'the section "First" in markdown file "docs/guide.md"\n'
+                         'the markdown file at path "docs/guide.md"')
+        self.assertNotIn('First text', output)
+
+    def test_directory_returns_only_its_path(self):
+        output = standalone_sources.format_sources(self.root, 'tree', [self.record('directory', 'docs')])
+        self.assertEqual(output, 'the directory at path "docs"')
+
+    def test_multiple_files_and_hidden_file(self):
+        (self.root / '.gitignore').write_text('secret content\n')
+        self.scan = project_candidate_scanner.scan_project_candidates(self.root)
+        output = standalone_sources.format_sources(self.root, 'tree', [
+            self.record('file', '.gitignore'), self.record('file', 'docs/code.txt')])
+        self.assertEqual(output, 'the files at paths: ".gitignore", "docs/code.txt"')
+
+    def test_mixed_tree_items_keep_selection_order(self):
+        output = standalone_sources.format_sources(self.root, 'tree', [
+            self.record('file', 'docs/code.txt'), self.record('directory', 'docs'),
+            self.record('heading', 'First'), self.record('file', 'docs/guide.md')])
+        self.assertEqual(output, 'the file at path "docs/code.txt"\n'
+                         'the directory at path "docs"\n'
+                         'the section "First" in markdown file "docs/guide.md"\n'
+                         'the file at path "docs/guide.md"')
+
+    def test_quotes_in_identifiers_are_escaped(self):
+        record = self.record('file', 'docs/code.txt')
+        record['item']['prompt_reference']['path'] = 'docs/a "quoted" file.txt'
+        self.assertEqual(standalone_sources.format_sources(self.root, 'tree', [record]),
+                         'the file at path "docs/a \\"quoted\\" file.txt"')
+
+    def test_git_branches_and_changed_files(self):
+        subprocess.run(['git', 'init', '-q', str(self.root)], check=True)
+        subprocess.run(['git', '-C', str(self.root), 'checkout', '-qb', 'work'], check=True)
+        subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=Test', '-c',
+                        'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'initial'], check=True)
+        subprocess.run(['git', '-C', str(self.root), 'branch', 'feature/test'], check=True)
+        self.scan = project_candidate_scanner.scan_project_candidates(self.root)
+        branch = next(candidate for candidate in self.scan.sources[0].candidates
+                      if candidate.locator['kind'] == 'branch')
+        self.assertEqual('the git branch "' + branch.locator['name'] + '"', standalone_sources.format_sources(
+            self.root, 'git_branches', [{'item': dataclasses.asdict(branch)}]))
+        branches = [candidate for candidate in self.scan.sources[0].candidates
+                    if candidate.locator['kind'] == 'branch']
+        self.assertEqual('the git branches: "feature/test", "work"', standalone_sources.format_sources(
+            self.root, 'git_branches', [{'item': dataclasses.asdict(item)} for item in branches]))
+        self.assertEqual('the changed file at path "docs/code.txt"', standalone_sources.format_sources(
+            self.root, 'git_changed', [self.record('file', 'docs/code.txt')]))
+        self.assertEqual('the changed files at paths: "docs/code.txt", "docs/guide.md"',
+                         standalone_sources.format_sources(self.root, 'git_changed', [
+                             self.record('file', 'docs/code.txt'), self.record('file', 'docs/guide.md')]))
+
+    def test_wrong_source_fails_and_removed_file_still_returns_identifier(self):
+        record = self.record('file', 'docs/code.txt')
+        with self.assertRaises(ValueError):
+            standalone_sources.format_sources(self.root, 'markdown', [record])
+        (self.root / 'docs' / 'code.txt').unlink()
+        self.assertEqual('the file at path "docs/code.txt"',
+                         standalone_sources.format_sources(self.root, 'tree', [record]))
+
+    def test_worker_dispatches_without_prompt_confirmation(self):
+        repository = Path(__file__).resolve().parents[1]
+        prefix = (repository / 'prompt_picker.sh').read_text().split(
+            '\nshow_prompts_menu || exit 1\n', 1)[0]
+        script = prefix + '''
+SCRIPT_DIR="$TEST_REPO"
+PICKER_PROJECT_ROOT="$TEST_ROOT"
+ACTIVE_WIN=42
+rofi() { cat >/dev/null; printf '%s\\n' 'Entire Project Tree'; }
+select_custom_entities() { CUSTOM_SELECTED_ITEM_IDS=chosen; }
+catalog_selection_json() { printf '%s' "$TEST_RECORDS"; }
+copy_and_paste_prompt() { printf '%s\\n' "$1" "dispatch:$2:$3:$4"; }
+run_standalone_sources
+'''
+        environment = os.environ.copy()
+        environment.update(PICKER_TEST_MODE='1', XDG_CONFIG_HOME=str(self.root / 'config'),
+                           TEST_REPO=str(repository), TEST_ROOT=str(self.root),
+                           TEST_RECORDS=json.dumps([self.record('file', 'docs/code.txt')]))
+        shell_script = self.root / 'worker.sh'
+        shell_script.write_text(script)
+        (self.root / 'prompt_assembly.py').symlink_to(repository / 'prompt_assembly.py')
+        result = subprocess.run(['bash', str(shell_script), '--worker'],
+                                text=True, capture_output=True, env=environment, cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('the file at path "docs/code.txt"\ndispatch:', result.stdout)
+        self.assertNotIn('raw code', result.stdout)
+        self.assertIn('dispatch:1:0:0', result.stdout)
