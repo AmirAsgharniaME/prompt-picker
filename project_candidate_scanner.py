@@ -263,6 +263,8 @@ def scan_project_candidates(selected_root: str | os.PathLike[str]) -> ProjectSca
         identity = f"{kind}\0{relative}\0{stable_part}"
         item_id = _stable_id(kind, identity)
         available_sources = ["tree"]
+        if kind == "directory":
+            available_sources.append("directories")
         if kind in ("file", "heading") and relative.casefold().endswith((".md", ".markdown")):
             available_sources.append("markdown")
         if kind == "file" and changed_paths is not None and relative in changed_paths:
@@ -318,18 +320,22 @@ def scan_project_candidates(selected_root: str | os.PathLike[str]) -> ProjectSca
                     visit(Path(entry.path), normalized, rules)
                 continue
 
-            add_item("file", normalized, f"📄 {normalized}",
+            icon = "📝" if entry.name.casefold().endswith((".md", ".markdown")) else "📄"
+            badge = " [changed]" if changed_paths is not None and normalized in changed_paths else ""
+            add_item("file", normalized, f"{icon} {normalized}{badge}",
                      {"kind": "file", "path": normalized})
             if entry.name.casefold().endswith((".md", ".markdown")) and resolved.is_file():
                 for line, level, heading, anchor in _markdown_headings(
                         resolved, normalized, diagnostics):
                     add_item("heading", normalized,
-                             f"    └─ {'#' * level} {heading}",
+                             f"    └─ 🔖 {'#' * level} {heading}",
                              {"kind": "heading", "path": normalized,
                               "parent_file": normalized,
                               "heading": heading, "level": level,
                               "anchor": anchor, "line": line}, line)
 
+    add_item("directory", ".", "📁 . (Project Root)",
+             {"kind": "directory", "path": "."})
     visit(root, "", [])
     for branch in local_branches:
         candidates.append(CandidateItem(

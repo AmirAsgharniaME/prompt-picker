@@ -462,6 +462,8 @@ for record in json.load(sys.stdin):
 catalog_select_entities() {
     local role="$1" selection_label="$2" chooser_title="${3:-Select $role project items:}"
     local item_source="${4:-tree}"
+    local -a tree_option=()
+    [[ "$item_source" == directories ]] && tree_option=(-directory-tree)
     local token selected_ids="" source_token raw_selection choice_ids
     local -a item_tokens=() item_labels=()
 
@@ -486,7 +488,7 @@ catalog_select_entities() {
     choice_ids=$(picker_choice_ids_argument "${item_tokens[@]}")
     raw_selection=$(printf '%s\n' "${item_labels[@]}" |
         rofi -dmenu -i -no-custom -multi-select -choice-ids "$choice_ids" \
-            -group "$selection_label" -p "$chooser_title" -matching normal) || return 1
+            -group "$selection_label" -p "$chooser_title" -matching normal "${tree_option[@]}") || return 1
     while IFS= read -r token; do
         [[ -n "$token" && -n "${CATALOG_ITEM_JSON[$token]+x}" ]] || continue
         catalog_item_matches_role "$token" "$role" || continue
@@ -1628,8 +1630,9 @@ run_standalone_sources() {
     local choice source formatted records
     choice=$(printf '%s\n' 'Entire Project Tree' 'Markdown Files and Sections' \
         'Git Changed Files' 'Git Branches' | rofi -dmenu -i -no-custom \
-        -p 'Select Context Source:' -matching normal) || return 1
+        -p 'Select Context Source:' -matching normal -standalone-sources) || return 1
     case "$choice" in
+        $'\034TREE\034') source=directories ;;
         'Entire Project Tree') source=tree ;;
         'Markdown Files and Sections') source=markdown ;;
         'Git Changed Files') source=git_changed ;;
@@ -1642,6 +1645,20 @@ run_standalone_sources() {
         "$PICKER_PROJECT_ROOT" "$source"); then
         report_prompt_error 'Could not format the selected project item identifiers.'
         return 1
+    fi
+    if [[ "$source" == directories ]]; then
+        if command -v xclip >/dev/null 2>&1; then
+            printf '%s' "$formatted" | xclip -selection clipboard || return 1
+        elif command -v xsel >/dev/null 2>&1; then
+            printf '%s' "$formatted" | xsel --clipboard --input || return 1
+        else
+            report_prompt_error 'No clipboard utility is available.'
+            return 1
+        fi
+        if command -v notify-send >/dev/null 2>&1; then
+            notify-send 'Prompt Picker' 'Directory trees copied to clipboard.' || true
+        fi
+        return 0
     fi
     if [[ -z "$ACTIVE_WIN" ]]; then
         report_prompt_error 'The original window is unavailable; context was not pasted.'

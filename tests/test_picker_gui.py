@@ -37,7 +37,7 @@ class PickerGuiTests(unittest.TestCase):
             '*) exit 1;; esac\n')
         self.keys('alt+s', 'Return')
         self.wait_menu('MENU 2 Select Context project items:', 1)
-        self.keys('Return', 'Right', 'Return')
+        self.keys('Down', 'Return', 'Right', 'Return')
         try:
             self.app.communicate(timeout=10)
         except subprocess.TimeoutExpired:
@@ -57,6 +57,26 @@ class PickerGuiTests(unittest.TestCase):
         self.xdo('windowactivate', '--sync', dialog)
         self.keys('Return')
         self.wait_menu('Prompts:', 2)
+
+    def test_sources_tree_copies_multiple_directories(self):
+        (self.root / 'alpha' / 'docs').mkdir()
+        (self.root / 'alpha' / 'docs' / 'note.txt').write_text('note')
+        self.keys('alt+s')
+        self.wait_menu('MENU 1 Select Context Source:', 1)
+        self.keys('alt+t', 'Return')
+        self.wait_menu('MENU 2 Select Context project items:', 1)
+        self.assertNotIn('FILEPATH.md', self.log_path.read_text().split(
+            'MENU 2 Select Context project items:')[-1])
+        self.keys('Right', 'Down', 'Right', 'Right', 'Return')
+        try:
+            self.app.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.fail('Tree dispatch did not finish: ' + self.log_path.read_text())
+        output = self.clipboard_log.read_text()
+        self.assertIn('=== Directory tree for "." ===', output)
+        self.assertIn('=== Directory tree for "docs" ===', output)
+        self.assertIn('note.txt', output)
+        self.assertNotIn('shift+Insert', output)
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='picker-test-')

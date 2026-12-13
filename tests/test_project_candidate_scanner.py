@@ -254,13 +254,13 @@ class DynamicProjectScannerTests(unittest.TestCase):
         serialized = scan.to_dict()
         self.assertIn("sources", serialized)  # legacy scanner JSON envelope
         self.assertEqual(serialized["sources"][0]["items"][0]["source_id"], discovery.id)
-        self.assertEqual(serialized["sources"][0]["items"][1]["prompt_reference"][
+        self.assertEqual(serialized["sources"][0]["items"][2]["prompt_reference"][
             "parent_file"], "guide.md")
 
     def test_empty_and_markdown_free_projects_return_a_valid_catalog(self):
         catalog = project_candidate_scanner.scan_project_candidates(self.root)
         self.assertEqual(len(catalog.sources), 1)
-        self.assertEqual(catalog.sources[0].items, ())
+        self.assertEqual([item.prompt_reference["path"] for item in catalog.sources[0].items], ["."])
         (self.root / "data.bin").write_bytes(b"binary")
         catalog = project_candidate_scanner.scan_project_candidates(self.root)
         self.assertIn("data.bin", {item.prompt_reference["path"]
@@ -275,7 +275,7 @@ class DynamicProjectScannerTests(unittest.TestCase):
         started = time.perf_counter()
         catalog = project_candidate_scanner.scan_project_candidates(self.root)
         elapsed = time.perf_counter() - started
-        self.assertEqual(len(catalog.sources[0].items), 61)
+        self.assertEqual(len(catalog.sources[0].items), 62)
         self.assertLess(elapsed, 0.040, f"project scan took {elapsed * 1000:.1f} ms")
 
 

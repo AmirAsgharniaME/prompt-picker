@@ -1133,6 +1133,8 @@ def run_window(script):
             self.sync_button.connect('clicked', self.sync_to_repo)
             self.sources_button = Gtk.Button(label='Sources')
             self.sources_button.connect('clicked', self.select_sources)
+            self.tree_check = Gtk.CheckButton.new_with_mnemonic('_Tree')
+            action_bar.pack_start(self.tree_check, False, False, 0)
             self.done_action.pack_start(self.done_button, False, False, 0)
             for button in (self.back_button, self.forward_button,
                            self.sync_button, cancel, self.toggle_button):
@@ -1144,6 +1146,7 @@ def run_window(script):
             box.show_all()
             self.selection_panel.hide()
             self.done_button.hide()
+            self.tree_check.hide()
             threading.Thread(target=self.wait_for_context, daemon=True).start()
 
         def first_frame_painted(self, clock):
@@ -1539,6 +1542,9 @@ def run_window(script):
                     self.close_window()
                     return False
             self.title = args[args.index('-p') + 1] if '-p' in args else 'Select:'
+            self.tree_check.set_visible('-standalone-sources' in args)
+            if '-standalone-sources' in args:
+                self.tree_check.set_active(previous.get('value') == '\x1cTREE\x1c')
             self.sources_button.set_visible(self.title == 'Prompts:')
             if os.environ.get('PICKER_DEBUG'):
                 print('MENU', index, self.title, request['items'], file=sys.stderr, flush=True)
@@ -2843,6 +2849,9 @@ def run_window(script):
             value = self.selected_value()
             if value is None:
                 return
+            if '-standalone-sources' in self.request['arguments'] and self.tree_check.get_active():
+                self.commit_choice('\x1cTREE\x1c', '\x1cTREE\x1c')
+                return
             if self.title == 'Prompts:' and value == 'Add Category':
                 self.add_category_dialog()
                 return
@@ -2937,6 +2946,11 @@ def run_window(script):
                                             int(model[row][1]))
                     else:
                         highlighted_item = None
+                    if (row_index is not None and row_index >= self.multi_start and
+                            '-directory-tree' in self.request['arguments'] and
+                            highlighted_item not in self.multi_selection.selected):
+                        self.toggle_current()
+                        return True
                     if (row_index is not None and row_index >= self.multi_start and
                             multi_right_moves_to_done(
                                 highlighted_item, self.multi_selection.last_selected)):

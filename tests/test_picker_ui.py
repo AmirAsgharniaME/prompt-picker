@@ -4509,7 +4509,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                                 names = name if isinstance(name, list) else [name]
                                 answer = '\n'.join(next(item for item in request_data['items']
                                                         if value in item) for value in names)
-                            elif title == 'Select Reference project items:' and selected_references:
+                            elif title.lower() == 'select reference project items:' and selected_references:
                                 selection = next(automatic_references)
                                 answer = '\n'.join(next(item for item in request_data['items']
                                                         if value in item) for value in selection)
@@ -4928,7 +4928,8 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
     def test_runtime_text_replaces_all_placeholder_occurrences_after_target_selection(self):
         user_input = 'First line\nSecond line'
         output, requests, clipboard, _database, _record = self.run_saved_prompt(
-            'Start {{TASK}} and {{TASK}} end. {{TARGET_ITEMS}}', user_input, targets=True)
+            'Start {{TASK}} and {{TASK}} end. {{TARGET_ITEMS}}', user_input, targets=True,
+            selected_targets=['bin/'])
 
         self.assertIn('Start First line\nSecond line and First line\nSecond line end.', output)
         titles = [item['arguments'][item['arguments'].index('-p') + 1]
@@ -4961,7 +4962,8 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                 '{{REFERENCE_ITEMS}}\n{{TASK}}')
         output, _requests, _clipboard, _database, _record = self.run_saved_prompt(
             body, 'Runtime notes', targets=True, references=True,
-            target_placement='top', source_placement='top')
+            target_placement='top', source_placement='top',
+            selected_targets=['bin/'], selected_references=['bin/'])
 
         self.assertEqual(output.count('the directory `bin`'), 3)
         self.assertEqual(output.count('Reference only — read-only; do not modify'), 1)

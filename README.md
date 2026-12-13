@@ -122,6 +122,8 @@ Bind it to **Super+F** or another available key combination. Launching through t
 
 ## Project Roots and Candidate Discovery
 
+In **Sources**, select **Tree** to choose one or more directories, including the project root. Press Right to select a directory, and Right again on the most recently selected directory to focus **Done**. The picker copies a separate recursive tree for each directory to the clipboard and displays a notification. Trees follow the candidate scanner's ignore and metadata rules. With **Tree** unchecked, Sources copies and pastes descriptive references as usual. Candidate icons identify directories, files, Markdown files and sections, and Git branches; changed files carry a badge.
+
 ### Active project context and scanning
 
 Every launch captures the currently active X11 window before creating the GTK window. The launcher reads the active process CWD through `/proc`; when a terminal emulator PID is shared by several windows, it identifies the shell associated with the captured window title and uses that shell's CWD. Inside a Git repository, the Git top-level directory becomes the project root. If active-window lookup fails, the launch CWD is used. The picker opens on **Prompts**; it does not show a project-root selection screen.

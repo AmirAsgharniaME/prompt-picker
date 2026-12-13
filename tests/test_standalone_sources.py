@@ -40,6 +40,58 @@ class StandaloneSourcesTests(unittest.TestCase):
         output = standalone_sources.format_sources(self.root, 'tree', [self.record('directory', 'docs')])
         self.assertEqual(output, 'the directory at path "docs"')
 
+    def test_icons_and_root_use_clean_identifiers(self):
+        root = self.record('directory', '.')
+        self.assertEqual(root['item']['display_label'], '📁 . (Project Root)')
+        self.assertTrue(self.record('file', 'docs/guide.md')['item']['display_label'].startswith('📝 '))
+        self.assertIn('🔖 ', self.record('heading', 'First')['item']['display_label'])
+        self.assertTrue(self.record('file', 'docs/code.txt')['item']['display_label'].startswith('📄 '))
+        self.assertEqual(standalone_sources.format_sources(self.root, 'tree', [root]),
+                         'the directory at path "."')
+
+    def test_directory_trees_include_root_and_separate_blocks(self):
+        (self.root / '.gitignore').write_text('ignored/\n')
+        (self.root / 'ignored').mkdir()
+        (self.root / 'ignored' / 'secret').write_text('hidden')
+        self.scan = project_candidate_scanner.scan_project_candidates(self.root)
+        output = standalone_sources.format_directory_trees(self.root, [
+            self.record('directory', '.'), self.record('directory', 'docs')])
+        self.assertIn('=== Directory tree for "." ===\n.\n', output)
+        self.assertIn('\n\n=== Directory tree for "docs" ===\n.\n', output)
+        self.assertIn('code.txt', output)
+        self.assertNotIn('ignored', output)
+        with self.assertRaises(ValueError):
+            standalone_sources.format_directory_trees(self.root, [self.record('file', 'docs/code.txt')])
+
+    def test_tree_dispatch_copies_without_pasting(self):
+        repository = Path(__file__).resolve().parents[1]
+        prefix = (repository / 'prompt_picker.sh').read_text().split(
+            '\nshow_prompts_menu || exit 1\n', 1)[0]
+        script = prefix + '''
+SCRIPT_DIR="$TEST_REPO"
+PICKER_PROJECT_ROOT="$TEST_ROOT"
+ACTIVE_WIN=42
+rofi() { cat >/dev/null; printf '\\034TREE\\034\\n'; }
+select_custom_entities() { CUSTOM_SELECTED_ITEM_IDS=chosen; }
+catalog_selection_json() { printf '%s' "$TEST_RECORDS"; }
+xclip() { cat > "$TEST_OUTPUT"; }
+notify-send() { :; }
+copy_and_paste_prompt() { return 99; }
+run_standalone_sources
+'''
+        environment = os.environ.copy()
+        environment.update(PICKER_TEST_MODE='1', XDG_CONFIG_HOME=str(self.root / 'config'),
+                           TEST_REPO=str(repository), TEST_ROOT=str(self.root),
+                           TEST_OUTPUT=str(self.root / 'output'),
+                           TEST_RECORDS=json.dumps([self.record('directory', '.')]))
+        shell_script = self.root / 'worker.sh'
+        shell_script.write_text(script)
+        (self.root / 'prompt_assembly.py').symlink_to(repository / 'prompt_assembly.py')
+        result = subprocess.run(['bash', str(shell_script), '--worker'],
+                                text=True, capture_output=True, env=environment, cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('=== Directory tree for "." ===', (self.root / 'output').read_text())
+
     def test_multiple_files_and_hidden_file(self):
         (self.root / '.gitignore').write_text('secret content\n')
         self.scan = project_candidate_scanner.scan_project_candidates(self.root)
