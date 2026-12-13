@@ -1277,8 +1277,6 @@ def run_window(script):
             self.forward_button.connect('clicked', lambda *_: self.forward())
             cancel = Gtk.Button(label='Cancel')
             cancel.connect('clicked', self.close_window)
-            self.toggle_button = Gtk.Button(label='Toggle entity')
-            self.toggle_button.connect('clicked', lambda *_: self.toggle_current())
             self.done_button = Gtk.Button(label='Select')
             self.done_button.set_can_focus(True)
             self.done_button.set_can_default(True)
@@ -1291,7 +1289,7 @@ def run_window(script):
             action_bar.pack_start(self.tree_check, False, False, 0)
             self.done_action.pack_start(self.done_button, False, False, 0)
             for button in (self.back_button, self.forward_button,
-                           self.sync_button, cancel, self.toggle_button):
+                           self.sync_button, cancel):
                 buttons.add(button)
             buttons.add(self.sources_button)
             action_bar.pack_end(buttons, False, False, 0)

@@ -409,7 +409,8 @@ class RepositorySyncUiTests(unittest.TestCase):
         source = path.read_text()
         self.assertIn("Gtk.Button(label='Sync to Repo')", source)
         self.assertIn('self.sync_button.connect(\'clicked\', self.sync_to_repo)', source)
-        self.assertIn('self.sync_button, cancel, self.toggle_button', source)
+        self.assertIn('self.sync_button, cancel):', source)
+        self.assertNotIn("Gtk.Button(label='Toggle entity')", source)
         # GTK buttons are sensitive by default; the handler only disables it
         # while the export subprocess is running and restores it afterward.
         self.assertIn('self.sync_button.set_sensitive(False)', source)
