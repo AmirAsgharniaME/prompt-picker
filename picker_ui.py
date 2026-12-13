@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import traceback
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import prompt_assembly
@@ -484,6 +485,13 @@ class MultiSelection:
             self.selected.add(identity)
             self.last_selected = identity
 
+    def select_indices(self, indices):
+        for index in indices:
+            identity = self.identity(index)
+            if identity is not None and identity not in self.selected:
+                self.selected.add(identity)
+                self.last_selected = identity
+
     def visible(self, text='', fuzzy=False):
         return [(index, item) for index, item in enumerate(self.items)
                 if matches_filter(item, text, fuzzy)]
@@ -518,6 +526,13 @@ class MultiSelection:
 
 class CandidateHierarchy:
     def __init__(self, records):
+        self.records = records
+        self.filter_indices = {name: set() for name in QUICK_FILTERS}
+        for index, record in enumerate(records):
+            for name in QUICK_FILTERS:
+                if candidate_matches_quick_filter(record, name):
+                    self.filter_indices[name].add(index)
+        self.visible_cache = {}
         self.parents = [None] * len(records)
         self.children = set()
         self.expanded = set()
@@ -551,26 +566,75 @@ class CandidateHierarchy:
             self.expanded.add(index)
         return True
 
-    def visible(self, items, query='', fuzzy=False):
-        if query:
-            visible = {index for index, item in enumerate(items)
-                       if matches_filter(item, query, fuzzy)}
+    def matching(self, items, query='', fuzzy=False, quick_filter='All', changed=None):
+        indices = self.filter_indices.get(quick_filter, set())
+        if quick_filter == 'Git Changed' and changed is not None:
+            indices = {index for index, record in enumerate(self.records)
+                       if candidate_matches_quick_filter(record, quick_filter, changed)}
+        if not query:
+            return set(indices)
+        return {index for index in indices if matches_filter(items[index], query, fuzzy)}
+
+    def visible(self, items, query='', fuzzy=False, quick_filter='All', changed=None):
+        cache_key = (query, fuzzy, quick_filter, frozenset(self.expanded))
+        if changed is None and cache_key in self.visible_cache:
+            return self.visible_cache[cache_key]
+        if query or quick_filter != 'All':
+            visible = self.matching(items, query, fuzzy, quick_filter, changed)
             for index in list(visible):
                 parent = self.parents[index]
                 while parent is not None:
                     visible.add(parent)
                     parent = self.parents[parent]
-            return visible
-        visible = set()
-        for index, parent in enumerate(self.parents):
-            if parent is None or (parent in visible and parent in self.expanded):
-                visible.add(index)
+        else:
+            visible = set()
+            for index, parent in enumerate(self.parents):
+                if parent is None or (parent in visible and parent in self.expanded):
+                    visible.add(index)
+        if changed is None:
+            if len(self.visible_cache) >= 32:
+                self.visible_cache.clear()
+            self.visible_cache[cache_key] = visible
         return visible
 
     def indicator(self, index, query=''):
         if index not in self.children:
             return ''
         return '▼' if query or index in self.expanded else '▶'
+
+
+QUICK_FILTERS = ('All', 'Markdown', 'C/C++', 'Web/UI', 'Scripts', 'Git Changed')
+
+
+def candidate_matches_quick_filter(record, quick_filter, changed=None):
+    if quick_filter == 'All':
+        return True
+    locator = record.get('item', {}).get('locator', {})
+    kind = locator.get('kind')
+    path = locator.get('parent_file') or locator.get('path', '')
+    name = path.rsplit('/', 1)[-1].casefold()
+    suffix = Path(name).suffix
+    if quick_filter == 'Markdown':
+        return kind in ('file', 'heading') and suffix in ('.md', '.markdown')
+    if kind != 'file':
+        return False
+    if quick_filter == 'C/C++':
+        return name == 'cmakelists.txt' or suffix in ('.cpp', '.c', '.hpp', '.h', '.cxx', '.cc', '.cmake')
+    if quick_filter == 'Web/UI':
+        return suffix in ('.html', '.htm', '.css', '.js', '.jsx', '.ts', '.tsx', '.json', '.svg', '.scss', '.sass', '.vue', '.svelte')
+    if quick_filter == 'Scripts':
+        return suffix in ('.sh', '.bash', '.py')
+    if quick_filter == 'Git Changed':
+        return (path in changed if changed is not None else
+                'git_changed' in record.get('item', {}).get('available_sources', ()))
+    return False
+
+
+def changed_candidate_paths(root):
+    if not root:
+        return set()
+    from project_candidate_scanner import _git_changed_paths
+    return _git_changed_paths(Path(root)) or set()
 
 
 def candidate_hierarchy(request):
@@ -1111,14 +1175,31 @@ def run_window(script):
             self.entry.connect('key-press-event', self.key_pressed)
             self.entry.connect('changed', self.filter_changed)
             box.pack_start(self.entry, False, False, 0)
+            self.quick_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            self.quick_buttons = []
+            self.setting_quick_buttons = False
+            for name in QUICK_FILTERS:
+                button = Gtk.ToggleButton(label=name)
+                button.connect('clicked', self.quick_filter_clicked, name)
+                self.quick_bar.pack_start(button, False, False, 0)
+                self.quick_buttons.append(button)
+            self.select_all_button = Gtk.Button(label='Select All')
+            self.select_all_button.connect('clicked', lambda *_: self.select_visible())
+            self.quick_bar.pack_end(self.select_all_button, False, False, 0)
+            box.pack_start(self.quick_bar, False, False, 0)
             # Gtk's default GROW_ONLY sizing keeps the width of the longest
             # row from an earlier menu.  A large project inventory can then
             # push prompt actions beyond the visible viewport after a root
             # switch, so size the prompt column from the current model.
             self.model = Gtk.ListStore(str, int, str, str, str, str, str, str, str, str)
+            self.base_model = self.model
+            self.candidate_store = None
+            self.changing_menu = False
             self.view = Gtk.TreeView(model=self.model)
             self.view.set_headers_visible(False)
             self.expand_column = Gtk.TreeViewColumn('', Gtk.CellRendererText(), text=9)
+            self.expand_column.set_cell_data_func(
+                self.expand_column.get_cells()[0], self.render_expander)
             self.expand_column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
             self.expand_column.set_fixed_width(30)
             self.view.append_column(self.expand_column)
@@ -1218,6 +1299,7 @@ def run_window(script):
             threading.Thread(target=self.serve, daemon=True).start()
             box.show_all()
             self.selection_panel.hide()
+            self.quick_bar.hide()
             self.done_button.hide()
             self.tree_check.hide()
             threading.Thread(target=self.wait_for_context, daemon=True).start()
@@ -1598,6 +1680,10 @@ def run_window(script):
             return self.display_menu(index, request, previous)
 
         def display_menu(self, index, request, previous):
+            self.changing_menu = True
+            self.candidate_store = None
+            self.model = self.base_model
+            self.view.set_model(self.model)
             self.current = index
             self.request = request
             args = request['arguments']
@@ -1628,6 +1714,9 @@ def run_window(script):
                                       if self.choice_item_ids is not None else {})
             self.multi = '-multi-select' in args
             self.hierarchy = candidate_hierarchy(request) if self.multi else None
+            self.quick_filter = 'All'
+            self.sync_quick_buttons()
+            self.quick_bar.set_visible(self.hierarchy is not None)
             self.expand_column.set_visible(self.hierarchy is not None)
             self.multi_start = (int(args[args.index('-multi-start') + 1])
                                 if '-multi-start' in args else 0)
@@ -1755,6 +1844,9 @@ def run_window(script):
             self.model.clear()
             custom_value = prior_value if self.custom and prior_value not in request['items'] else ''
             self.entry.set_text('' if self.multi else (custom_value or ''))
+            if self.hierarchy:
+                self.initialize_candidate_model()
+            self.changing_menu = False
             preferred = None if restoring_action else prior_value
             if restored_row is not None:
                 preferred = (str(restored_row) if self.by_index else
@@ -1781,6 +1873,9 @@ def run_window(script):
             return False
 
         def populate(self, preferred=None):
+            if self.candidate_store is not None:
+                self.update_candidate_model(preferred)
+                return
             if self.multi:
                 if isinstance(preferred, list):
                     preferred = preferred[-1] if preferred else None
@@ -1806,7 +1901,8 @@ def run_window(script):
             rows = grouped_prompt_rows(self.request['items'], self.prompt_edit_records_by_row,
                                        self.groups, self.group_members, self.group_category,
                                        '' if self.hierarchy else text, self.fuzzy)
-            visible = (self.hierarchy.visible(self.request['items'], text, self.fuzzy)
+            visible = (self.hierarchy.visible(self.request['items'], text, self.fuzzy,
+                                              self.quick_filter)
                        if self.hierarchy else None)
             for heading, index, position in numbered_prompt_rows(rows, self.prompt_edit_records_by_row):
                 if heading is not None:
@@ -1837,7 +1933,7 @@ def run_window(script):
                      else str(index)),
                     '[Add Prompt]' if category_record else '',
                     '[Groups]' if category_record else ('[Move]' if record else ''),
-                    self.hierarchy.indicator(index, text) if self.hierarchy else '',
+                    self.hierarchy.indicator(index, text or self.quick_filter != 'All') if self.hierarchy else '',
                 ])
                 value = str(index) if self.by_index else item
                 identity = (self.choice_item_ids[index] if self.choice_item_ids is not None
@@ -1859,8 +1955,98 @@ def run_window(script):
                         break
 
         def filter_changed(self, _entry):
-            if hasattr(self, 'request') and self.pending:
+            if not self.changing_menu and hasattr(self, 'request') and self.pending:
                 self.populate()
+
+        def render_expander(self, _column, renderer, model, row, _data=None):
+            index = int(model[row][1])
+            active_filter = self.entry.get_text() or self.quick_filter != 'All'
+            renderer.set_property('text', self.hierarchy.indicator(index, active_filter)
+                                  if self.hierarchy else '')
+
+        def initialize_candidate_model(self):
+            self.candidate_store = Gtk.ListStore(str, int, str, str, str, str, str, str, str, str)
+            for index, item in enumerate(self.request['items']):
+                display = (self.multi_selection.display(index)
+                           if index >= self.multi_start else item)
+                identity = (self.choice_item_ids[index] if self.choice_item_ids is not None
+                            else str(index))
+                self.candidate_store.append([display, index, '', '', '', '', identity, '', '', ''])
+            self.candidate_visible = set()
+            self.candidate_filter_state = None
+            self.candidate_selected = set(self.multi_selection.selected)
+            self.candidate_indices = {identity: index for index, identity in
+                                      enumerate(self.multi_selection.item_ids)}
+            self.model = self.candidate_store.filter_new()
+            self.model.set_visible_func(lambda model, row, _data: model[row][1] in self.candidate_visible)
+            self.view.set_model(self.model)
+
+        def update_candidate_model(self, preferred=None):
+            selection = self.view.get_selection()
+            model, row = selection.get_selected()
+            selected_index = int(model[row][1]) if row is not None else None
+            changed = self.candidate_selected ^ self.multi_selection.selected
+            for identity in changed:
+                if identity in self.candidate_indices:
+                    index = self.candidate_indices[identity]
+                    row = self.candidate_store.iter_nth_child(None, index)
+                    if row is not None and index >= self.multi_start:
+                        self.candidate_store[row][0] = self.multi_selection.display(index)
+            self.candidate_selected = set(self.multi_selection.selected)
+            text = self.entry.get_text().casefold()
+            state = (text, self.quick_filter, frozenset(self.hierarchy.expanded))
+            if state != self.candidate_filter_state:
+                self.candidate_visible = self.hierarchy.visible(
+                    self.request['items'], text, self.fuzzy, self.quick_filter)
+                self.candidate_filter_state = state
+                self.model.refilter()
+                self.view.queue_draw()
+            if isinstance(preferred, list):
+                preferred = preferred[-1] if preferred else None
+            if preferred in self.candidate_indices:
+                selected_index = self.candidate_indices[preferred]
+            elif isinstance(preferred, int):
+                selected_index = preferred
+            if selected_index not in self.candidate_visible:
+                selected_index = min(self.candidate_visible, default=None)
+            if selected_index is not None:
+                child_path = Gtk.TreePath.new_from_indices([selected_index])
+                path = self.model.convert_child_path_to_path(child_path)
+                if path is not None:
+                    self.view.set_cursor(path)
+
+        def quick_filter_clicked(self, _button, name):
+            if not self.setting_quick_buttons:
+                self.set_quick_filter(name)
+
+        def sync_quick_buttons(self):
+            self.setting_quick_buttons = True
+            try:
+                for button, label in zip(self.quick_buttons, QUICK_FILTERS):
+                    button.set_active(label == self.quick_filter)
+            finally:
+                self.setting_quick_buttons = False
+
+        def set_quick_filter(self, name):
+            if not self.hierarchy:
+                return
+            if name == self.quick_filter:
+                self.sync_quick_buttons()
+                return
+            self.quick_filter = name
+            self.sync_quick_buttons()
+            self.populate()
+
+        def select_visible(self):
+            if not self.pending or not self.hierarchy:
+                return
+            matching = self.hierarchy.matching(self.request['items'], self.entry.get_text(),
+                                               self.fuzzy, self.quick_filter)
+            indices = [int(row[1]) for row in self.model
+                       if int(row[1]) >= self.multi_start and int(row[1]) in matching]
+            self.multi_selection.select_indices(indices)
+            self.populate()
+            self.update_selection_summary()
 
         def selected_value(self):
             model, row = self.view.get_selection().get_selected()
@@ -2996,6 +3182,16 @@ def run_window(script):
             self.forward_button.set_sensitive(self.current + 1 < len(self.history.steps))
 
         def key_pressed(self, _widget, event):
+            if self.hierarchy and event.state & Gdk.ModifierType.MOD1_MASK:
+                keys = (Gdk.KEY_1, Gdk.KEY_2, Gdk.KEY_3, Gdk.KEY_4, Gdk.KEY_5, Gdk.KEY_6)
+                if event.keyval in keys:
+                    self.set_quick_filter(QUICK_FILTERS[keys.index(event.keyval)])
+                    return True
+            if (self.hierarchy and self.view.has_focus() and
+                    event.state & Gdk.ModifierType.CONTROL_MASK and
+                    event.keyval in (Gdk.KEY_a, Gdk.KEY_A)):
+                self.select_visible()
+                return True
             if (self.title == 'Prompts:' and
                     event.state & Gdk.ModifierType.MOD1_MASK and
                     event.keyval in (Gdk.KEY_s, Gdk.KEY_S)):

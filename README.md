@@ -167,3 +167,8 @@ PICKER_GUI_TESTS=1 python3 -m unittest discover -s tests -v
 # Optional prompt sections
 
 In Add or Edit Prompt, enable **Optional** beside a component to offer a Skip choice at runtime. Its center toolbar button then inserts an optional token instead of the ordinary marker. When skipped or empty, the token disappears; when supplied, it renders the formatted content. See `BODY_PROMPT_RULES.md` for all five tokens and migration from legacy blocks. The bundled C++ rewrite prompt uses this for its optional design directives.
+# Candidate quick filters
+
+Candidate selection includes quick filters for All, Markdown, C/C++, Web/UI, Scripts, and Git Changed. Use the buttons or Alt+1 through Alt+6; the search box narrows the active filter. Matching descendants reveal their ancestors, and changing filters or collapsing nodes preserves selections. Git Changed uses the working-tree status captured during candidate discovery and shows no matches outside a Git repository or when nothing has changed; chip clicks do not rescan the project.
+
+Select All selects only visible candidates matching both filters, leaving hidden selections intact. Press Ctrl+A while the candidate list has focus, or use the button; individual candidates can still be unchecked afterward.

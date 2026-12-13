@@ -11,6 +11,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -4214,6 +4215,111 @@ class CandidateHierarchyTests(unittest.TestCase):
     def test_filter_reveals_matching_ancestors_without_changing_expansion(self):
         self.assertEqual(self.tree.visible(self.items, 'details'), {0, 1, 2, 3})
         self.assertEqual(self.tree.visible(self.items), {0, 4})
+
+    def test_quick_filters_intersect_search_and_reveal_ancestors(self):
+        self.assertEqual(self.tree.matching(self.items, quick_filter='Markdown'), {1, 2, 3})
+        self.assertEqual(self.tree.visible(self.items, 'details', quick_filter='Markdown'), {0, 1, 2, 3})
+        self.assertEqual(self.tree.matching(self.items, 'other', quick_filter='Markdown'), set())
+
+    def test_quick_filter_types(self):
+        for name, paths in {
+            'C/C++': ['a.cpp', 'b.c', 'c.hpp', 'd.h', 'e.cxx', 'f.cc', 'CMakeLists.txt', 'x.cmake'],
+            'Web/UI': ['a.html', 'b.htm', 'c.css', 'd.js', 'e.ts', 'f.json', 'g.svg'],
+            'Scripts': ['a.sh', 'b.bash', 'c.py'],
+            'Markdown': ['a.md', 'b.markdown'],
+        }.items():
+            for path in paths:
+                record = {'item': {'locator': {'kind': 'file', 'path': path}}}
+                with self.subTest(name=name, path=path):
+                    self.assertTrue(picker.candidate_matches_quick_filter(record, name))
+                    self.assertFalse(picker.candidate_matches_quick_filter(record, 'Git Changed'))
+
+    def test_select_visible_matching_preserves_hidden_and_allows_uncheck(self):
+        selection = picker.MultiSelection(self.items)
+        selection.toggle(4)
+        matching = self.tree.matching(self.items, quick_filter='Markdown')
+        visible = self.tree.visible(self.items, quick_filter='Markdown')
+        selection.select_indices(sorted(matching & visible))
+        self.assertEqual(selection.selected, {1, 2, 3, 4})
+        selection.toggle(2)
+        self.assertEqual(selection.selected, {1, 3, 4})
+        self.assertEqual(len(selection.panel_items()), 3)
+
+    def test_git_changed_filter_reads_working_tree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run(['git', 'init', '-q', directory], check=True)
+            Path(directory, 'new.py').write_text('new')
+            changed = picker.changed_candidate_paths(directory)
+            record = {'item': {'locator': {'kind': 'file', 'path': 'new.py'}}}
+            self.assertTrue(picker.candidate_matches_quick_filter(record, 'Git Changed', changed))
+            self.assertEqual(picker.changed_candidate_paths(''), set())
+
+    def test_quick_filter_toggles_use_cached_tags_without_io(self):
+        records = [
+            {'item': {'locator': {'kind': 'directory', 'path': 'src'}}},
+            {'item': {'locator': {'kind': 'file', 'path': 'src/edit.py'},
+                      'available_sources': ['tree', 'git_changed']}},
+            {'item': {'locator': {'kind': 'file', 'path': 'src/read.md'},
+                      'available_sources': ['tree', 'markdown']}},
+        ]
+        items = ['src', 'edit.py', 'read.md']
+        tree = picker.CandidateHierarchy(records)
+        selection = picker.MultiSelection(items, selected=[1])
+        with patch.object(picker, 'candidate_matches_quick_filter',
+                          side_effect=AssertionError('classification repeated')), \
+             patch.object(picker, 'changed_candidate_paths',
+                          side_effect=AssertionError('git called')), \
+             patch('subprocess.run', side_effect=AssertionError('subprocess called')):
+            for _ in range(3):
+                for name in picker.QUICK_FILTERS:
+                    tree.visible(items, quick_filter=name)
+                    tree.matching(items, 'edit', quick_filter=name)
+            self.assertEqual(tree.matching(items, quick_filter='Git Changed'), {1})
+            self.assertEqual(tree.visible(items, quick_filter='Git Changed'), {0, 1})
+            self.assertEqual(selection.selected, {1})
+
+
+@unittest.skipUnless(os.environ.get('PICKER_GUI_TESTS') and os.environ.get('DISPLAY')
+                     and shutil.which('xdotool'), 'requires an X11 desktop and xdotool')
+class QuickFilterGuiTests(unittest.TestCase):
+    def test_rapid_filter_switches_keep_selection_and_complete(self):
+        names = ['edit.py', 'read.md', 'code.cpp']
+        records = [{'item': {'locator': {'kind': 'file', 'path': name},
+                             'available_sources': ['tree']}} for name in names]
+        encoded = base64.b64encode(json.dumps(records).encode()).decode()
+        with tempfile.TemporaryDirectory() as directory:
+            worker = Path(directory) / 'worker.sh'
+            worker.write_text(
+                "printf 'edit.py\\nread.md\\ncode.cpp\\n' | python3 '" + str(path) +
+                "' --menu -dmenu -multi-select -no-custom -candidate-hierarchy '" +
+                encoded + "' -p 'Candidates:'\n")
+            environment = os.environ.copy()
+            environment['PICKER_LAUNCH_CWD'] = directory
+            app = subprocess.Popen(['python3', str(path), str(worker)], env=environment,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                for _ in range(100):
+                    found = subprocess.run(['xdotool', 'search', '--onlyvisible', '--pid',
+                                            str(app.pid)], capture_output=True, text=True)
+                    if found.stdout.strip():
+                        break
+                    time.sleep(.05)
+                self.assertTrue(found.stdout.strip(), 'candidate picker did not appear')
+                window = found.stdout.splitlines()[0]
+                subprocess.run(['xdotool', 'windowactivate', '--sync', window], check=True)
+                time.sleep(.5)
+                subprocess.run(['xdotool', 'key', 'Return'], check=True)
+                for key in ['alt+2', 'alt+3', 'alt+4', 'alt+5', 'alt+6', 'alt+1'] * 3:
+                    subprocess.run(['xdotool', 'key', key], check=True)
+                subprocess.run(['xdotool', 'key', 'ctrl+Return'], check=True)
+                output, errors = app.communicate(timeout=8)
+                self.assertEqual(app.returncode, 0, errors)
+                self.assertEqual(output.splitlines(), ['edit.py'])
+                self.assertNotIn('Traceback', errors)
+            finally:
+                if app.poll() is None:
+                    app.terminate()
+                    app.communicate(timeout=5)
 
 
 class StableChoiceIdentityTests(unittest.TestCase):
