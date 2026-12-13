@@ -115,6 +115,49 @@ class MouseHandlerTests(unittest.TestCase):
         window.view.set_cursor.assert_called_once_with('path')
         window.toggle_current.assert_called_once_with()
 
+    def test_single_choice_click_selects_then_activates_selected_row(self):
+        handler = self.handler('prompt_action_button_press')
+        handler.__globals__['Gdk'] = SimpleNamespace(
+            EventType=SimpleNamespace(_2BUTTON_PRESS='double'))
+        window = Mock()
+        window.multi = False
+        window.prompt_action_at.return_value = None
+        window.view.get_path_at_pos.return_value = ('clicked', 'column', 0, 0)
+        model = Mock()
+        model.get_path.return_value = 'other'
+        window.view.get_selection.return_value.get_selected.return_value = (model, 'row')
+        event = SimpleNamespace(button=1, x=20, y=20, type='press')
+        self.assertTrue(handler(window, window.view, event))
+        window.view.set_cursor.assert_called_with('clicked')
+        window.guarded_row_activated.assert_not_called()
+        model.get_path.return_value = 'clicked'
+        self.assertTrue(handler(window, window.view, event))
+        window.guarded_row_activated.assert_called_once_with(window.view, 'clicked', 'column')
+        event.type = 'double'
+        self.assertTrue(handler(window, window.view, event))
+        window.guarded_row_activated.assert_called_once()
+
+    def test_scroll_propagates_to_scrolled_window(self):
+        self.assertFalse(self.handler('propagate_list_scroll')(Mock(), Mock(), Mock()))
+
+    def test_enter_immediately_accepts_single_choice(self):
+        handler = self.handler('key_pressed')
+        keys = SimpleNamespace(CONTROL_MASK=1, MOD1_MASK=2)
+        gdk = SimpleNamespace(ModifierType=keys, KEY_Return=13, KEY_KP_Enter=14,
+                              KEY_Left=15, KEY_Right=16, KEY_Escape=17)
+        handler.__globals__['Gdk'] = gdk
+        window = Mock()
+        window.hierarchy = None
+        window.title = 'Categories:'
+        window.multi = False
+        window.entry.has_focus.return_value = True
+        for key in (gdk.KEY_Return, gdk.KEY_KP_Enter):
+            with self.subTest(key=key):
+                window.accept.reset_mock()
+                self.assertTrue(handler(window, window.entry,
+                                        SimpleNamespace(state=0, keyval=key)))
+                window.accept.assert_called_once_with()
+
 
 class ToggleWidget:
     def __init__(self, active=False):

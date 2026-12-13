@@ -1247,6 +1247,7 @@ def run_window(script):
             self.view.connect('key-press-event', self.key_pressed)
             self.view.connect('button-press-event', self.prompt_action_button_press)
             self.view.connect('button-release-event', self.prompt_action_button_release)
+            self.view.connect('scroll-event', self.propagate_list_scroll)
             self.view.connect('row-activated', self.guarded_row_activated)
             scroller = Gtk.ScrolledWindow()
             scroller.add(self.view)
@@ -2128,6 +2129,9 @@ def run_window(script):
                 return None
             return identity, action
 
+        def propagate_list_scroll(self, _view, _event):
+            return False
+
         def prompt_action_button_press(self, _view, event):
             if event.button != 1:
                 return False
@@ -2163,6 +2167,17 @@ def run_window(script):
                 return True
             if action is None:
                 self.prompt_action_press = None
+                if not self.multi and hit:
+                    if event.type == Gdk.EventType._2BUTTON_PRESS:
+                        return True
+                    model, row = self.view.get_selection().get_selected()
+                    selected_path = model.get_path(row) if row is not None else None
+                    already_selected = selected_path == hit[0]
+                    self.view.grab_focus()
+                    self.view.set_cursor(hit[0])
+                    if already_selected:
+                        self.guarded_row_activated(self.view, hit[0], hit[1])
+                    return True
                 return False
             self.prompt_action_press = action
             return True

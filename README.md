@@ -103,6 +103,7 @@ When a selected prompt requests Targets or References, the picker lazily scans t
 ### Keyboard navigation
 
 - Use the arrow keys to move through a menu and Enter to choose a single item.
+- In single-choice lists, click a row to focus it and click the focused row again to choose it. The mouse wheel scrolls the list.
 - Use Left Arrow to return to the preceding stage; no menu row is needed for Back.
 - In multi-select views, Enter or Space toggles the highlighted row. The selected-items panel shows the current selection.
 - Candidate directories and Markdown files with sections start collapsed. Click ▶ or press Right to expand; click ▼ or press Left to collapse. Double-click a parent row to toggle its expansion. Click anywhere on a candidate row to toggle its selection independently. Filtering reveals matching descendants and their ancestors; hidden selections remain in the selected-items panel.
