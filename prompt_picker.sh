@@ -464,7 +464,7 @@ catalog_select_entities() {
     local item_source="${4:-tree}"
     local -a tree_option=()
     [[ "$item_source" == directories ]] && tree_option=(-directory-tree)
-    local token selected_ids="" source_token raw_selection choice_ids
+    local token selected_ids="" source_token raw_selection choice_ids hierarchy
     local -a item_tokens=() item_labels=()
 
     CATALOG_SELECTED_ITEMS=""
@@ -486,8 +486,9 @@ catalog_select_entities() {
         return 1
     fi
     choice_ids=$(picker_choice_ids_argument "${item_tokens[@]}")
+    hierarchy=$(catalog_selection_json "$(printf '%s\n' "${item_tokens[@]}")" | base64 -w 0)
     raw_selection=$(printf '%s\n' "${item_labels[@]}" |
-        rofi -dmenu -i -no-custom -multi-select -choice-ids "$choice_ids" \
+        rofi -dmenu -i -no-custom -multi-select -choice-ids "$choice_ids" -candidate-hierarchy "$hierarchy" \
             -group "$selection_label" -p "$chooser_title" -matching normal "${tree_option[@]}") || return 1
     while IFS= read -r token; do
         [[ -n "$token" && -n "${CATALOG_ITEM_JSON[$token]+x}" ]] || continue

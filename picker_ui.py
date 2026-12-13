@@ -516,6 +516,75 @@ class MultiSelection:
         return None
 
 
+class CandidateHierarchy:
+    def __init__(self, records):
+        self.parents = [None] * len(records)
+        self.children = set()
+        self.expanded = set()
+        paths = {}
+        headings = []
+        for index, record in enumerate(records):
+            locator = record.get('item', {}).get('locator', {})
+            kind, path = locator.get('kind'), locator.get('path', '')
+            if kind == 'heading':
+                level = locator.get('level', 1)
+                while headings and (headings[-1][0] != path or headings[-1][1] >= level):
+                    headings.pop()
+                parent = headings[-1][2] if headings else paths.get(('file', path))
+                headings.append((path, level, index))
+            else:
+                headings = []
+                parent_path = path.rpartition('/')[0]
+                parent = paths.get(('directory', parent_path)) if parent_path else None
+                if kind in ('directory', 'file'):
+                    paths[(kind, path)] = index
+            self.parents[index] = parent
+            if parent is not None:
+                self.children.add(parent)
+
+    def toggle(self, index):
+        if index not in self.children:
+            return False
+        if index in self.expanded:
+            self.expanded.remove(index)
+        else:
+            self.expanded.add(index)
+        return True
+
+    def visible(self, items, query='', fuzzy=False):
+        if query:
+            visible = {index for index, item in enumerate(items)
+                       if matches_filter(item, query, fuzzy)}
+            for index in list(visible):
+                parent = self.parents[index]
+                while parent is not None:
+                    visible.add(parent)
+                    parent = self.parents[parent]
+            return visible
+        visible = set()
+        for index, parent in enumerate(self.parents):
+            if parent is None or (parent in visible and parent in self.expanded):
+                visible.add(index)
+        return visible
+
+    def indicator(self, index, query=''):
+        if index not in self.children:
+            return ''
+        return '▼' if query or index in self.expanded else '▶'
+
+
+def candidate_hierarchy(request):
+    arguments = request.get('arguments', [])
+    try:
+        index = arguments.index('-candidate-hierarchy') + 1
+        records = json.loads(base64.b64decode(arguments[index]).decode('utf-8'))
+        if not isinstance(records, list) or len(records) != len(request['items']):
+            return None
+        return CandidateHierarchy(records)
+    except (ValueError, IndexError, TypeError, AttributeError, UnicodeDecodeError):
+        return None
+
+
 def multi_key_action(key, list_focused, done_focused):
     """Return the multi-select action for a key and its current focus target."""
     if list_focused and key in ('Ctrl+Return', 'Ctrl+KP_Enter'):
@@ -1046,9 +1115,13 @@ def run_window(script):
             # row from an earlier menu.  A large project inventory can then
             # push prompt actions beyond the visible viewport after a root
             # switch, so size the prompt column from the current model.
-            self.model = Gtk.ListStore(str, int, str, str, str, str, str, str, str)
+            self.model = Gtk.ListStore(str, int, str, str, str, str, str, str, str, str)
             self.view = Gtk.TreeView(model=self.model)
             self.view.set_headers_visible(False)
+            self.expand_column = Gtk.TreeViewColumn('', Gtk.CellRendererText(), text=9)
+            self.expand_column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+            self.expand_column.set_fixed_width(30)
+            self.view.append_column(self.expand_column)
             self.prompt_column = Gtk.TreeViewColumn('', Gtk.CellRendererText(), text=0)
             self.prompt_column.set_sizing(Gtk.TreeViewColumnSizing.AUTOSIZE)
             self.prompt_column.set_expand(True)
@@ -1554,6 +1627,8 @@ def run_window(script):
                                        enumerate(self.choice_item_ids)}
                                       if self.choice_item_ids is not None else {})
             self.multi = '-multi-select' in args
+            self.hierarchy = candidate_hierarchy(request) if self.multi else None
+            self.expand_column.set_visible(self.hierarchy is not None)
             self.multi_start = (int(args[args.index('-multi-start') + 1])
                                 if '-multi-start' in args else 0)
             self.group_info = args[args.index('-group') + 1] if '-group' in args else ''
@@ -1730,10 +1805,14 @@ def run_window(script):
             match_row = None
             rows = grouped_prompt_rows(self.request['items'], self.prompt_edit_records_by_row,
                                        self.groups, self.group_members, self.group_category,
-                                       text, self.fuzzy)
+                                       '' if self.hierarchy else text, self.fuzzy)
+            visible = (self.hierarchy.visible(self.request['items'], text, self.fuzzy)
+                       if self.hierarchy else None)
             for heading, index, position in numbered_prompt_rows(rows, self.prompt_edit_records_by_row):
                 if heading is not None:
-                    self.model.append(group_header_row(heading, self.groups[heading][1]))
+                    self.model.append(group_header_row(heading, self.groups[heading][1]) + [''])
+                    continue
+                if visible is not None and index not in visible:
                     continue
                 item = self.request['items'][index]
                 has_prompt_actions = (index in self.prompt_action_rows or
@@ -1758,6 +1837,7 @@ def run_window(script):
                      else str(index)),
                     '[Add Prompt]' if category_record else '',
                     '[Groups]' if category_record else ('[Move]' if record else ''),
+                    self.hierarchy.indicator(index, text) if self.hierarchy else '',
                 ])
                 value = str(index) if self.by_index else item
                 identity = (self.choice_item_ids[index] if self.choice_item_ids is not None
@@ -1851,6 +1931,16 @@ def run_window(script):
         def prompt_action_button_press(self, _view, event):
             if event.button != 1:
                 return False
+            hit = self.view.get_path_at_pos(int(event.x), int(event.y))
+            if self.hierarchy and hit and hit[1] == self.expand_column:
+                index = int(self.model[self.model.get_iter(hit[0])][1])
+                if self.hierarchy.toggle(index):
+                    self.populate(index)
+                return True
+            if self.hierarchy and hit and hit[1] == self.prompt_column:
+                self.view.set_cursor(hit[0])
+                self.toggle_current()
+                return True
             action = self.prompt_action_at(event.x, event.y)
             if action is None:
                 self.prompt_action_press = None
@@ -2935,6 +3025,13 @@ def run_window(script):
                 if event.keyval == Gdk.KEY_Right:
                     return True
             if event.keyval == Gdk.KEY_Left:
+                if self.multi and self.view.has_focus() and self.hierarchy:
+                    model, row = self.view.get_selection().get_selected()
+                    index = int(model[row][1]) if row is not None else None
+                    if index in self.hierarchy.expanded and not self.entry.get_text():
+                        self.hierarchy.toggle(index)
+                        self.populate(index)
+                        return True
                 self.back(); return True
             if event.keyval == Gdk.KEY_Right:
                 if self.multi and self.view.has_focus():
@@ -2946,6 +3043,11 @@ def run_window(script):
                                             int(model[row][1]))
                     else:
                         highlighted_item = None
+                    if (self.hierarchy and row_index in self.hierarchy.children and
+                            row_index not in self.hierarchy.expanded and not self.entry.get_text()):
+                        self.hierarchy.toggle(row_index)
+                        self.populate(row_index)
+                        return True
                     if (row_index is not None and row_index >= self.multi_start and
                             '-directory-tree' in self.request['arguments'] and
                             highlighted_item not in self.multi_selection.selected):
@@ -2992,6 +3094,9 @@ def run_window(script):
                 return True
             if event.keyval == Gdk.KEY_space and self.multi and self.done_button.has_focus():
                 self.accept()
+                return True
+            if event.keyval == Gdk.KEY_space and self.multi and self.view.has_focus():
+                self.toggle_current()
                 return True
             if event.keyval in (Gdk.KEY_Up, Gdk.KEY_Down):
                 model, row = self.view.get_selection().get_selected()

@@ -105,6 +105,7 @@ When a selected prompt requests Targets or References, the picker lazily scans t
 - Use the arrow keys to move through a menu and Enter to choose a single item.
 - Use Left Arrow to return to the preceding stage; no menu row is needed for Back.
 - In multi-select views, Enter or Space toggles the highlighted row. The selected-items panel shows the current selection.
+- Candidate directories and Markdown files with sections start collapsed. Click ▶ or press Right to expand; click ▼ or press Left to collapse. Click an item's checkbox to select it independently. Filtering reveals matching descendants and their ancestors; hidden selections remain in the selected-items panel.
 - To finish a multi-select stage, use Ctrl+Enter while the list has focus, or move to the most recently selected row and press Right Arrow to reveal and focus **Done**, then press Enter.
 - Use Escape to return to the preceding stage, or close the picker from Prompts. Returning to an earlier stage preserves the selections already made in later stages when those stages remain valid.
 
@@ -122,7 +123,7 @@ Bind it to **Super+F** or another available key combination. Launching through t
 
 ## Project Roots and Candidate Discovery
 
-In **Sources**, select **Tree** to choose one or more directories, including the project root, shown as `.` with its directory name. Press Right to select a directory, and Right again on the most recently selected directory to focus **Done**. The picker copies a separate recursive tree for each directory to the clipboard and displays a notification. Trees follow the candidate scanner's ignore and metadata rules. With **Tree** unchecked, Sources copies and pastes descriptive references as usual. Candidate icons identify directories, files, Markdown files and sections, and Git branches; changed files carry a badge.
+In **Sources**, select **Tree** to choose one or more directories, including the project root, shown as `.` with its directory name. Right expands a collapsed directory; otherwise it selects a directory or focuses **Done** on the most recently selected directory. The picker copies a separate recursive tree for each directory to the clipboard and displays a notification. Trees follow the candidate scanner's ignore and metadata rules. With **Tree** unchecked, Sources copies and pastes descriptive references as usual. Candidate icons identify directories, files, Markdown files and sections, and Git branches; changed files carry a badge.
 
 ### Active project context and scanning
 

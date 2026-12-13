@@ -4176,6 +4176,46 @@ class PickerHistoryTests(unittest.TestCase):
                          'Select at least 1 entity.')
 
 
+class CandidateHierarchyTests(unittest.TestCase):
+    def setUp(self):
+        locators = [
+            {'kind': 'directory', 'path': 'docs'},
+            {'kind': 'file', 'path': 'docs/AGENTS.md'},
+            {'kind': 'heading', 'path': 'docs/AGENTS.md', 'level': 1},
+            {'kind': 'heading', 'path': 'docs/AGENTS.md', 'level': 2},
+            {'kind': 'file', 'path': 'other.txt'},
+        ]
+        self.items = ['docs', 'AGENTS.md', 'Setup', 'Nested details', 'other.txt']
+        self.tree = picker.CandidateHierarchy([{'item': {'locator': locator}}
+                                               for locator in locators])
+
+    def test_default_collapsed_and_transitions(self):
+        self.assertEqual(self.tree.visible(self.items), {0, 4})
+        self.assertEqual(self.tree.indicator(0), '▶')
+        self.tree.toggle(0)
+        self.assertEqual(self.tree.visible(self.items), {0, 1, 4})
+        self.assertEqual(self.tree.indicator(1), '▶')
+        self.tree.toggle(1)
+        self.assertEqual(self.tree.visible(self.items), {0, 1, 2, 4})
+        self.tree.toggle(2)
+        self.assertEqual(self.tree.visible(self.items), {0, 1, 2, 3, 4})
+        self.tree.toggle(1)
+        self.assertEqual(self.tree.visible(self.items), {0, 1, 4})
+
+    def test_collapsing_preserves_selection_and_panel(self):
+        selection = picker.MultiSelection(self.items, item_ids=['a', 'b', 'c', 'd', 'e'])
+        selection.toggle_identity('d')
+        self.tree.toggle(0)
+        self.tree.toggle(1)
+        self.tree.toggle(0)
+        self.assertEqual(selection.values(), ['d'])
+        self.assertEqual(selection.panel_items(), ['Nested details'])
+
+    def test_filter_reveals_matching_ancestors_without_changing_expansion(self):
+        self.assertEqual(self.tree.visible(self.items, 'details'), {0, 1, 2, 3})
+        self.assertEqual(self.tree.visible(self.items), {0, 4})
+
+
 class StableChoiceIdentityTests(unittest.TestCase):
     def test_identical_labels_keep_distinct_ids_through_filter_and_reply(self):
         identities = ['root-a:source-a:item-a', 'root-a:source-b:item-a']
