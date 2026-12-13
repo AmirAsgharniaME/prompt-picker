@@ -42,7 +42,11 @@ class StandaloneSourcesTests(unittest.TestCase):
 
     def test_icons_and_root_use_clean_identifiers(self):
         root = self.record('directory', '.')
-        self.assertEqual(root['item']['display_label'], '📁 . (Project Root)')
+        self.assertEqual(root['item']['display_label'], f'📁 . ({self.root.name})')
+        self.assertEqual(self.scan.sources[0].candidates[0].id, root['item']['id'])
+        self.assertEqual(root['item']['locator']['path'], '.')
+        self.assertIn('tree', root['item']['available_sources'])
+        self.assertIn('directories', root['item']['available_sources'])
         self.assertTrue(self.record('file', 'docs/guide.md')['item']['display_label'].startswith('📝 '))
         self.assertIn('🔖 ', self.record('heading', 'First')['item']['display_label'])
         self.assertTrue(self.record('file', 'docs/code.txt')['item']['display_label'].startswith('📄 '))

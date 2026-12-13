@@ -334,7 +334,7 @@ def scan_project_candidates(selected_root: str | os.PathLike[str]) -> ProjectSca
                               "heading": heading, "level": level,
                               "anchor": anchor, "line": line}, line)
 
-    add_item("directory", ".", "📁 . (Project Root)",
+    add_item("directory", ".", f"📁 . ({root.name or root.anchor})",
              {"kind": "directory", "path": "."})
     visit(root, "", [])
     for branch in local_branches:

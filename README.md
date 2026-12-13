@@ -122,7 +122,7 @@ Bind it to **Super+F** or another available key combination. Launching through t
 
 ## Project Roots and Candidate Discovery
 
-In **Sources**, select **Tree** to choose one or more directories, including the project root. Press Right to select a directory, and Right again on the most recently selected directory to focus **Done**. The picker copies a separate recursive tree for each directory to the clipboard and displays a notification. Trees follow the candidate scanner's ignore and metadata rules. With **Tree** unchecked, Sources copies and pastes descriptive references as usual. Candidate icons identify directories, files, Markdown files and sections, and Git branches; changed files carry a badge.
+In **Sources**, select **Tree** to choose one or more directories, including the project root, shown as `.` with its directory name. Press Right to select a directory, and Right again on the most recently selected directory to focus **Done**. The picker copies a separate recursive tree for each directory to the clipboard and displays a notification. Trees follow the candidate scanner's ignore and metadata rules. With **Tree** unchecked, Sources copies and pastes descriptive references as usual. Candidate icons identify directories, files, Markdown files and sections, and Git branches; changed files carry a badge.
 
 ### Active project context and scanning
 
