@@ -2,9 +2,41 @@
 """Shared prompt assembly and exact editor preview helpers."""
 import base64
 import json
+import os
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
+
+
+def describe_entity(locator, root, format_value=None):
+    """Describe one project item using its project-relative location."""
+    format_value = format_value or (lambda value: json.dumps(value, ensure_ascii=False))
+    kind = locator.get('kind')
+    if kind == 'branch':
+        name = locator.get('name')
+        if not isinstance(name, str) or not name:
+            raise ValueError('Invalid branch name')
+        return 'git branch ' + format_value(name)
+    path = (locator.get('parent_file') or locator.get('path') if kind == 'heading'
+            else locator.get('path'))
+    if (kind not in ('file', 'directory', 'heading') or not isinstance(path, str) or
+            not path or PurePosixPath(path).is_absolute() or '..' in PurePosixPath(path).parts):
+        raise ValueError('Invalid relative candidate path')
+    relative = PurePosixPath(path)
+    if kind == 'directory':
+        if path == '.':
+            root_path = Path(root).resolve()
+            return 'the project root directory (' + format_value(root_path.name or root_path.anchor) + ')'
+        return 'the directory ' + format_value(relative.name) + ' at path ' + format_value(path)
+    location = (' at the root of the project' if relative.parent == PurePosixPath('.')
+                else ' at path ' + format_value(path))
+    if kind == 'file':
+        return 'the file ' + format_value(relative.name) + location
+    heading = locator.get('heading')
+    if not isinstance(heading, str) or not heading:
+        raise ValueError('Invalid Markdown heading')
+    return 'section ' + format_value(heading) + ' in ' + format_value(relative.name) + location
 
 
 DEFAULT_INPUT_PROMPT_LABEL = 'Enter your input:'
@@ -230,36 +262,11 @@ def _candidate_locator(candidate):
 
 def _candidate_description(locator, content_format='default'):
     """Return the semantic noun phrase for one structured project candidate."""
-    kind = locator.get('kind')
-    if kind == 'branch':
-        name = locator.get('name', '')
-        if isinstance(name, str) and name:
-            return f'the Git branch {_format_candidate_value(name, content_format)}'
-    path = locator.get('path', '')
-    if not isinstance(path, str) or not path:
+    try:
+        return describe_entity(locator, os.environ.get('PICKER_PROJECT_ROOT') or os.getcwd(),
+                               lambda value: _format_candidate_value(value, content_format))
+    except ValueError:
         return ''
-    quoted_path = _format_candidate_value(path, content_format)
-    if kind == 'directory':
-        return f'the directory {quoted_path}'
-    if kind == 'file':
-        # New scanner records carry this explicit type flag. The path suffix
-        # remains a structured fallback for older scanner records.
-        is_markdown = locator.get('is_markdown')
-        if is_markdown is None:
-            is_markdown = path.casefold().endswith('.md')
-        if is_markdown:
-            return f'the Markdown file {quoted_path}'
-        return f'the file {quoted_path}'
-    if kind == 'heading':
-        heading = locator.get('heading', '')
-        if not isinstance(heading, str) or not heading:
-            return ''
-        parent_file = locator.get('parent_file', path)
-        if not isinstance(parent_file, str) or not parent_file:
-            parent_file = path
-        return (f'the section {_format_candidate_value(heading, content_format)} '
-                f'in the Markdown file {_format_candidate_value(parent_file, content_format)}')
-    return ''
 
 
 def user_input_selection(candidates):
@@ -269,18 +276,8 @@ def user_input_selection(candidates):
     values = []
     for candidate in candidates:
         locator = _candidate_locator(candidate)
-        kind = locator.get('kind')
-        if kind == 'branch':
-            value = locator.get('name')
-        elif kind == 'heading':
-            heading = locator.get('heading')
-            path = locator.get('parent_file') or locator.get('path')
-            value = f'{heading} ({path})' if heading and path else None
-        elif kind in ('file', 'directory'):
-            value = locator.get('path')
-        else:
-            value = None
-        if not isinstance(value, str) or not value:
+        value = _candidate_description(locator)
+        if not value:
             raise ValueError('Invalid User Input item')
         values.append(value)
     return '\n'.join(values)
@@ -308,7 +305,7 @@ def _join_descriptions(descriptions):
 
 def _format_candidate_value(value, content_format):
     if content_format == 'default':
-        return _inline_code(value)
+        return json.dumps(value, ensure_ascii=False)
     if content_format in ('double_quotes', 'single_quotes'):
         return (_wrap_content(value, content_format).replace('\r', '\\r')
                 .replace('\n', '\\n').replace('\t', '\\t'))

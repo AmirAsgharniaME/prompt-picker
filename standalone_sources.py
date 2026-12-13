@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Render selected project candidate identifiers for direct paste."""
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 import sys
 import project_candidate_scanner
+from prompt_assembly import describe_entity
 
 
 SOURCE_LABELS = {
@@ -62,43 +63,7 @@ def format_sources(root, source, records):
         item = record['item']
         if source not in item.get('available_sources', ()):
             raise ValueError('Candidate does not belong to source')
-        locator = item['prompt_reference']
-        kind = locator['kind']
-        if kind == 'branch':
-            identifier = locator['name']
-        elif kind in ('file', 'directory', 'heading'):
-            identifier = locator['path']
-            if (not isinstance(identifier, str) or not identifier or
-                    PurePosixPath(identifier).is_absolute() or
-                    '..' in PurePosixPath(identifier).parts):
-                raise ValueError('Invalid relative candidate path')
-        else:
-            raise ValueError('Unsupported candidate')
-        if not isinstance(identifier, str) or not identifier:
-            raise ValueError('Invalid candidate identifier')
-        quoted = json.dumps(identifier, ensure_ascii=False)
-        if kind == 'branch':
-            references.append('git branch ' + quoted)
-        elif kind == 'directory' and identifier == '.':
-            root_path = Path(root).resolve()
-            references.append('the project root directory (' +
-                              json.dumps(root_path.name or root_path.anchor, ensure_ascii=False) + ')')
-        elif kind == 'directory':
-            references.append('the directory ' + json.dumps(PurePosixPath(identifier).name, ensure_ascii=False) +
-                              ' at path ' + quoted)
-        elif kind in ('file', 'heading'):
-            path = PurePosixPath(identifier)
-            location = (' at the root of the project' if path.parent == PurePosixPath('.')
-                        else ' at path ' + quoted)
-            filename = json.dumps(path.name, ensure_ascii=False)
-            if kind == 'file':
-                references.append('the file ' + filename + location)
-            else:
-                heading = locator['heading']
-                if not isinstance(heading, str) or not heading:
-                    raise ValueError('Invalid Markdown heading')
-                references.append('section ' + json.dumps(heading, ensure_ascii=False) +
-                                  ' in ' + filename + location)
+        references.append(describe_entity(item['prompt_reference'], root))
     return '\n'.join(references)
 
 

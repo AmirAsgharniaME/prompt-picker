@@ -634,16 +634,16 @@ class PromptAssemblyTests(unittest.TestCase):
         candidates = [{'item': {'prompt_reference': {
             'kind': 'file', 'path': 'src/my `file`.py'}}}]
         self.assertEqual(prompt_assembly.format_candidate_context(
-            candidates, 'target', content_format='raw'), 'the file src/my `file`.py')
+            candidates, 'target', content_format='raw'), 'the file my `file`.py at path src/my `file`.py')
         self.assertEqual(prompt_assembly.format_candidate_context(
             candidates, 'target', content_format='double_quotes'),
-            'the file "src/my `file`.py"')
+            'the file "my `file`.py" at path "src/my `file`.py"')
         self.assertEqual(prompt_assembly.format_candidate_context(
             candidates, 'target', content_format='single_quotes'),
-            "the file 'src/my `file`.py'")
+            "the file 'my `file`.py' at path 'src/my `file`.py'")
         self.assertEqual(prompt_assembly.format_candidate_context(
             candidates, 'target', content_format='backticks'),
-            'the file ``src/my `file`.py``')
+            'the file ``my `file`.py`` at path ``src/my `file`.py``')
 
     def test_fenced_candidate_format_wraps_each_value_without_wrapping_prose(self):
         candidates = [{'item': {'prompt_reference': {
@@ -652,7 +652,8 @@ class PromptAssemblyTests(unittest.TestCase):
                           'kind': 'file', 'path': 'src/b.py'}}}]
         self.assertEqual(prompt_assembly.format_candidate_context(
             candidates, 'target', content_format='fenced_code_block'),
-            'the file \n```\nsrc/a.py\n```\n and the file \n```\nsrc/b.py\n```\n')
+            'the file \n```\na.py\n```\n at path \n```\nsrc/a.py\n```\n and '
+            'the file \n```\nb.py\n```\n at path \n```\nsrc/b.py\n```\n')
 
     def test_backtick_spans_choose_safe_delimiters_and_padding(self):
         for value, expected in (('foo `bar` baz', '``foo `bar` baz``'),
@@ -668,7 +669,7 @@ class PromptAssemblyTests(unittest.TestCase):
         output = prompt_assembly.format_candidate_context(
             candidates, 'reference', content_format='fenced_code_block')
         self.assertIn('\n````\nA ``` section\n````\n', output)
-        self.assertIn('\n in the Markdown file \n```\nguide.md\n```\n', output)
+        self.assertIn('\n in \n```\nguide.md\n```\n at the root of the project', output)
         self.assertIn('Reference only', output)
 
     def test_fenced_target_remains_isolated_after_shell_strips_trailing_newline(self):
@@ -678,7 +679,7 @@ class PromptAssemblyTests(unittest.TestCase):
         result = prompt_assembly.assemble_prompt(
             'Before {{TARGET_ITEMS}} after', target_references=target,
             target_format='fenced_code_block')
-        self.assertEqual(result, 'Before the file \n```\na.py\n```\n after')
+        self.assertEqual(result, 'Before the file \n```\na.py\n```\n at the root of the project\n after')
 
     def test_quoted_candidate_paths_escape_backslashes_once(self):
         candidates = [{'item': {'prompt_reference': {
@@ -687,7 +688,7 @@ class PromptAssemblyTests(unittest.TestCase):
             with self.subTest(content_format=content_format):
                 self.assertEqual(prompt_assembly.format_candidate_context(
                     candidates, 'target', content_format=content_format),
-                    'the file ' + quote + 'src/a\\\\b.py' + quote)
+                    'the file ' + quote + 'a\\\\b.py' + quote + ' at path ' + quote + 'src/a\\\\b.py' + quote)
 
     def test_all_five_section_formats_are_independent_in_assembly(self):
         target = prompt_assembly.format_candidate_context(
@@ -703,8 +704,8 @@ class PromptAssemblyTests(unittest.TestCase):
             git_diff='diff --git a/a b/a\n+change',
             git_status='## main\n M a', input_format='backticks',
             git_diff_format='raw', git_status_format='fenced_code_block')
-        self.assertIn('the file "src/a.py"', result)
-        self.assertIn("the Markdown file 'docs/guide.md'", result)
+        self.assertIn('the file "a.py" at path "src/a.py"', result)
+        self.assertIn("the file 'guide.md' at path 'docs/guide.md'", result)
         self.assertIn('`one\ntwo`', result)
         self.assertIn('## Git Diff\ndiff --git a/a b/a\n+change', result)
         self.assertIn('## Git Status\n```\n## main\n M a\n```', result)
@@ -812,10 +813,10 @@ class PromptAssemblyTests(unittest.TestCase):
         target = prompt_assembly.format_candidate_context([candidate], 'target')
         reference = prompt_assembly.format_candidate_context([candidate], 'reference')
 
-        self.assertEqual(target, 'the Git branch `feature/review`')
+        self.assertEqual(target, 'git branch "feature/review"')
         self.assertEqual(reference, (
             '(Reference only — read-only; do not modify; use this as the basis for the requested '
-            'changes: the Git branch `feature/review`.)'))
+            'changes: git branch "feature/review".)'))
 
     def test_shared_assembly_replaces_all_tokens_then_appends_target_context(self):
         body = 'Review {{TASK}} and {{TASK}}.'
@@ -978,12 +979,12 @@ class PromptAssemblyTests(unittest.TestCase):
             target_references=target, reference_items=reference)
 
         self.assertEqual(result, (
-            'Target: the file `src/app.py` and the directory `src`\n'
+            'Target: the file "app.py" at path "src/app.py" and the directory "src" at path "src"\n'
             'Reference: (Reference only — read-only; do not modify; use this as the basis '
-            'for the requested changes: the Markdown file `docs/design.md`.)\n'
+            'for the requested changes: the file "design.md" at path "docs/design.md".)\n'
             '(Reference only — read-only; do not modify; use this section as the basis for '
-            'the requested changes: the section `Crash handling` in the Markdown file '
-            '`docs/design.md`.)\n'
+            'the requested changes: section "Crash handling" in "design.md" at path '
+            '"docs/design.md".)\n'
             'User Input: The settings page crashes.'))
         self.assertNotIn('the the', result)
         self.assertNotIn('Source:', result)
@@ -1279,10 +1280,10 @@ class CandidateContextFormattingTests(unittest.TestCase):
     def test_targets_use_type_aware_project_relative_noun_phrases(self):
         candidates = self.candidates()
         expected = (
-            'the file `src/mesh.cpp`',
-            'the directory `src/mesh`',
-            'the Markdown file `Theory_Guide.md`',
-            'the section `Boundary Conditions` in the Markdown file `Theory_Guide.md`',
+            'the file "mesh.cpp" at path "src/mesh.cpp"',
+            'the directory "mesh" at path "src/mesh"',
+            'the file "Theory_Guide.md" at the root of the project',
+            'section "Boundary Conditions" in "Theory_Guide.md" at the root of the project',
         )
         for candidate, description in zip(candidates, expected):
             with self.subTest(description=description):
@@ -1292,13 +1293,13 @@ class CandidateContextFormattingTests(unittest.TestCase):
     def test_each_candidate_type_is_explicitly_read_only_when_a_reference(self):
         expected = (
             '(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
-            'the file `src/mesh.cpp`.)',
+            'the file "mesh.cpp" at path "src/mesh.cpp".)',
             '(Reference only — read-only; do not modify; use this directory only as context: '
-            'the directory `src/mesh`.)',
+            'the directory "mesh" at path "src/mesh".)',
             '(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
-            'the Markdown file `Theory_Guide.md`.)',
+            'the file "Theory_Guide.md" at the root of the project.)',
             '(Reference only — read-only; do not modify; use this section as the basis for the requested changes: '
-            'the section `Boundary Conditions` in the Markdown file `Theory_Guide.md`.)',
+            'section "Boundary Conditions" in "Theory_Guide.md" at the root of the project.)',
         )
         for candidate, description in zip(self.candidates(), expected):
             with self.subTest(description=description):
@@ -1313,7 +1314,7 @@ class CandidateContextFormattingTests(unittest.TestCase):
             'heading', 'legacy-location.md', heading='Install', markdown=True)
         candidate['item']['prompt_reference']['parent_file'] = 'docs/current-guide.md'
         rendered = prompt_assembly.format_candidate_context([candidate], 'reference')
-        self.assertIn('the section `Install` in the Markdown file `docs/current-guide.md`',
+        self.assertIn('section "Install" in "current-guide.md" at path "docs/current-guide.md"',
                       rendered)
         self.assertNotIn('legacy-location.md', rendered)
 
@@ -1327,12 +1328,12 @@ class CandidateContextFormattingTests(unittest.TestCase):
         result = prompt_assembly.assemble_prompt(
             body, target_references=target, source_references=reference)
         expected = (
-            'Update the directory `src/mesh` and the section `Boundary Conditions` in the '
-            'Markdown file `Theory_Guide.md` using '
+            'Update the directory "mesh" at path "src/mesh" and section "Boundary Conditions" in '
+            '"Theory_Guide.md" at the root of the project using '
             '(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
-            'the file `src/mesh.cpp`.)\n'
+            'the file "mesh.cpp" at path "src/mesh.cpp".)\n'
             '(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
-            'the Markdown file `Theory_Guide.md`).')
+            'the file "Theory_Guide.md" at the root of the project).')
         self.assertEqual(result, expected)
         self.assertTrue(result.startswith('Update the directory'))
         for internal_label in (
@@ -1344,11 +1345,11 @@ class CandidateContextFormattingTests(unittest.TestCase):
         file_candidate, directory_candidate, markdown_candidate, section_candidate = self.candidates()
         cases = (
             (file_candidate, section_candidate,
-             'the file `src/mesh.cpp`', 'the section `Boundary Conditions`'),
+             'the file "mesh.cpp" at path "src/mesh.cpp"', 'section "Boundary Conditions"'),
             (section_candidate, file_candidate,
-             'the section `Boundary Conditions`', 'the file `src/mesh.cpp`'),
+             'section "Boundary Conditions"', 'the file "mesh.cpp" at path "src/mesh.cpp"'),
             (directory_candidate, markdown_candidate,
-             'the directory `src/mesh`', 'the Markdown file `Theory_Guide.md`'),
+             'the directory "mesh" at path "src/mesh"', 'the file "Theory_Guide.md" at the root of the project'),
         )
         for target_candidate, reference_candidate, target_text, reference_text in cases:
             with self.subTest(target=target_text, reference=reference_text):
@@ -1369,7 +1370,7 @@ class CandidateContextFormattingTests(unittest.TestCase):
         result = prompt_assembly.assemble_prompt(body, target_references=rendered)
         self.assertEqual(
             result,
-            'Safely remove the Markdown file `AGENTS.md` using `git rm` and verify with `git status`.')
+            'Safely remove the file "AGENTS.md" at the root of the project using `git rm` and verify with `git status`.')
         self.assertNotIn('the the', result)
 
     def test_regular_file_target_generates_the_expected_natural_prompt_sentence(self):
@@ -1380,7 +1381,7 @@ class CandidateContextFormattingTests(unittest.TestCase):
             'deletion, and verify with `git status`.', target_references=rendered)
         self.assertEqual(
             result,
-            'Safely remove the file `src/mesh.cpp` using `git rm` so Git properly stages the '
+            'Safely remove the file "mesh.cpp" at path "src/mesh.cpp" using `git rm` so Git properly stages the '
             'deletion, and verify with `git status`.')
 
     def test_target_and_reference_renderers_do_not_emit_internal_catalog_labels(self):
@@ -4366,12 +4367,12 @@ class PromptOutputTests(unittest.TestCase):
 
     def test_single_file_prompt_contains_selected_path(self):
         output = self.run_prompt('8. Fix Markdown', groups=[['MD | Readme | README.md']])
-        self.assertIn('the Markdown file `README.md`', output)
+        self.assertIn('the file `README.md` at the root of the project', output)
 
     def test_multi_file_one_group_contains_all_selected_paths(self):
         output = self.run_prompt('18. Backup File', groups=[[
             'MD | Readme | README.md', 'PY | Picker UI | picker_ui.py']])
-        self.assertIn('the Markdown file `README.md`', output)
+        self.assertIn('the file `README.md` at the root of the project', output)
         self.assertIn('the file `picker_ui.py`', output)
 
     def test_clipboard_failure_still_prints_prompt_and_reports_error(self):
@@ -4565,10 +4566,11 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
 
     def test_source_modes_use_existing_candidates(self):
         for source, choice, expected in (
-                ('tree', 'folder', 'folder'), ('tree', 'src.py', 'src.py'),
-                ('markdown', 'Details', 'Details (notes.md)'),
-                ('git_changed', 'src.py', 'src.py'),
-                ('git_branches', 'test-branch', 'test-branch')):
+                ('tree', 'folder', 'the directory "folder" at path "folder"'),
+                ('tree', 'src.py', 'the file "src.py" at the root of the project'),
+                ('markdown', 'Details', 'section "Details" in "notes.md" at the root of the project'),
+                ('git_changed', 'src.py', 'the file "src.py" at the root of the project'),
+                ('git_branches', 'test-branch', 'git branch "test-branch"')):
             with self.subTest(source=source, choice=choice):
                 output, requests, _, _, _ = self.run_saved_prompt(
                     '{{USER_INPUT}}', placeholder='{{USER_INPUT}}', input_mode='source',
@@ -4585,7 +4587,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                     '{{PER_TARGET_INPUT_MAPPING}}', values, targets=True, per_target=True,
                     selected_targets=targets, input_format='backticks')
                 for target, value in zip(targets, values):
-                    self.assertIn(f'`{target}` -> `{value}`', output)
+                    self.assertIn(f'the file "{target}" at the root of the project -> `{value}`', output)
                 self.assertEqual(output.count(' -> '), len(targets))
                 self.assertIsNotNone(clipboard)
                 self.assertEqual(sum(' — ' in request['arguments'][request['arguments'].index('-p') + 1]
@@ -4624,7 +4626,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                         '{{PER_TARGET_INPUT_MAPPING}}', ['value'] if mode != 'source' else None,
                         targets=True, per_target=True, selected_targets=['src.py'],
                         input_mode=mode, mapping_operator=operator, input_format='backticks')
-                    self.assertIn('`src.py` ' + label + ' ', output)
+                    self.assertIn('the file "src.py" at the root of the project ' + label + ' ', output)
                     self.assertNotIn('Target:', output)
                     self.assertNotIn('User Input:', output)
                     self.assertIsNotNone(clipboard)
@@ -4676,8 +4678,8 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             reference_mapping_operator='syncs_with', selected_references=['notes.md', 'src.py'])
         self.assertEqual(output.count(' syncs with '), 2)
         self.assertEqual(output.count('Reference only — read-only'), 2)
-        self.assertRegex(output, r'`src\.py` syncs with [^\n]*`notes\.md`')
-        self.assertRegex(output, r'`notes\.md` syncs with [^\n]*`src\.py`')
+        self.assertRegex(output, r'"src\.py" at the root of the project syncs with [^\n]*"notes\.md"')
+        self.assertRegex(output, r'"notes\.md" at the root of the project syncs with [^\n]*"src\.py"')
         self.assertIsNotNone(clipboard)
         self.assertEqual(sum('Select Reference for ' in arg for request in requests
                              for arg in request['arguments']), 2)
@@ -4715,15 +4717,15 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                     selected_targets=['src.py', 'notes.md'], selected_references=references,
                     mapping_method='Automatically match selections')
                 for target, reference, value in expected:
-                    self.assertRegex(output, rf'`{re.escape(target)}` -> [^\n]*`{re.escape(reference)}`')
-                    self.assertIn(f'`{target}` -> {value}', output)
+                    self.assertRegex(output, rf'"{re.escape(target)}" at the root of the project -> [^\n]*"{re.escape(reference)}"')
+                    self.assertIn(f'the file "{target}" at the root of the project -> {value}', output)
                 self.assertIsNotNone(clipboard)
                 confirmation = next(request for request in requests
                                     if 'Prompt action:' in request['arguments'])
                 summary = confirmation['arguments'][confirmation['arguments'].index('-summary') + 1]
                 self.assertIn('Reference mappings:', summary)
                 self.assertIn('User Input mappings:', summary)
-                self.assertIn('`src.py` ->', summary)
+                self.assertIn('the file "src.py" at the root of the project ->', summary)
 
     def test_ordinary_context_and_both_mappings_are_independent_at_runtime(self):
         body = ('Targets: {{TARGET_ITEMS}}\nInputs: {{USER_INPUT}}\n'
@@ -4742,16 +4744,16 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
         self.assertNotIn(' -> ', targets + inputs + references)
         self.assertIn('first', inputs)
         self.assertIn('Reference only', references)
-        self.assertIn('`src.py` -> first', input_pairs)
-        self.assertIn('`src.py` ->', reference_pairs)
+        self.assertIn('the file "src.py" at the root of the project -> first', input_pairs)
+        self.assertIn('the file "src.py" at the root of the project ->', reference_pairs)
 
     def test_automatic_source_input_and_mismatched_counts(self):
         output, _, clipboard, _, _ = self.run_saved_prompt(
             '{{PER_TARGET_INPUT_MAPPING}}', targets=True, per_target=True, input_mode='source',
             selected_targets=['src.py', 'notes.md'], input_choice=['notes.md', 'src.py'],
             mapping_method='Automatically match selections')
-        self.assertIn('`src.py` -> notes.md', output)
-        self.assertIn('`notes.md` -> src.py', output)
+        self.assertIn('the file "src.py" at the root of the project -> the file "notes.md" at the root of the project', output)
+        self.assertIn('the file "notes.md" at the root of the project -> the file "src.py" at the root of the project', output)
         self.assertIsNotNone(clipboard)
         output, _, clipboard, _, _ = self.run_saved_prompt(
             '{{PER_TARGET_INPUT_MAPPING}}', 'one\ntwo\nthree', targets=True, per_target=True,
@@ -4804,8 +4806,8 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                     self.assertIsNone(clipboard)
                 else:
                     self.assertIsNotNone(clipboard)
-                    self.assertIn('`src.py` ->', output)
-                    self.assertIn('`notes.md` ->', output)
+                    self.assertIn('the file "src.py" at the root of the project ->', output)
+                    self.assertIn('the file "notes.md" at the root of the project ->', output)
 
     def test_mapping_dialog_dismissals_cancel(self):
         for response in (-4, -6, -7, 0):
@@ -4822,15 +4824,15 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             mapping_method='Automatically match selections')
         self.assertTrue(any('-mapping-recovery' in req['arguments'] for req in requests))
         self.assertIsNotNone(clipboard)
-        self.assertIn('`src.py` -> notes.md', output)
-        self.assertIn('`notes.md` -> notes.md', output)
+        self.assertIn('the file "src.py" at the root of the project -> the file "notes.md" at the root of the project', output)
+        self.assertIn('the file "notes.md" at the root of the project -> the file "notes.md" at the root of the project', output)
 
     def test_single_target_accepts_multiple_items_for_both_roles(self):
         output, _, clipboard, _, _ = self.run_saved_prompt(
             '{{PER_TARGET_INPUT_MAPPING}}\n{{PER_TARGET_REFERENCE_MAPPING}}', 'one\ntwo', targets=True, references=True,
             per_target=True, reference_per_target=True, selected_targets=['src.py'],
             selected_references=[['notes.md', 'src.py']])
-        self.assertIn('`src.py` -> one, two', output)
+        self.assertIn('the file "src.py" at the root of the project -> one, two', output)
         self.assertEqual(output.count('Reference only — read-only'), 2)
         self.assertIsNotNone(clipboard)
 
@@ -4839,8 +4841,8 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             '{{PER_TARGET_INPUT_MAPPING}}', 'first\nsecond', targets=True, per_target=True,
             input_mode='source_manual', selected_targets=['src.py', 'notes.md'],
             input_choice=['src.py'], mapping_method='Automatically match selections')
-        self.assertIn('`src.py` -> Selected item:\nsrc.py\nManual input:\nfirst', output)
-        self.assertIn('`notes.md` -> Selected item:\nsrc.py\nManual input:\nsecond', output)
+        self.assertIn('the file "src.py" at the root of the project -> Selected item:\nthe file "src.py" at the root of the project\nManual input:\nfirst', output)
+        self.assertIn('the file "notes.md" at the root of the project -> Selected item:\nthe file "src.py" at the root of the project\nManual input:\nsecond', output)
         self.assertIsNotNone(clipboard)
 
     def test_resolved_mapping_preview_preserves_formatted_values(self):
@@ -4863,7 +4865,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
         output, _, _, _, _ = self.run_saved_prompt(
             '{{TASK}} Body', 'Manual details', input_mode='source_manual',
             input_choice='folder', input_placement='top')
-        self.assertIn('Selected item:\nfolder\nManual input:\nManual details', output)
+        self.assertIn('Selected item:\nthe directory "folder" at path "folder"\nManual input:\nManual details', output)
         self.assertLess(output.index('Selected item:'), output.index('Body'))
 
     def test_invalid_user_input_selection_is_rejected(self):
@@ -4936,7 +4938,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                   for item in requests]
         self.assertLess(titles.index('Select target project items:'),
                         titles.index('Describe the task:'))
-        self.assertIn('the directory `bin`', output)
+        self.assertIn('the directory "bin" at path "bin"', output)
         self.assertNotIn('Editable targets', output)
         self.assertIn(output.rstrip('\n'), clipboard)
 
@@ -4965,7 +4967,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             target_placement='top', source_placement='top',
             selected_targets=['bin/'], selected_references=['bin/'])
 
-        self.assertEqual(output.count('the directory `bin`'), 3)
+        self.assertEqual(output.count('the directory "bin" at path "bin"'), 3)
         self.assertEqual(output.count('Reference only — read-only; do not modify'), 1)
         self.assertNotIn('Source:', output)
         self.assertNotIn('Discovered project items', output)

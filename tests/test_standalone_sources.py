@@ -5,12 +5,26 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import project_candidate_scanner
+import prompt_assembly
 import standalone_sources
 
 
 class StandaloneSourcesTests(unittest.TestCase):
+    def test_catalog_and_standalone_share_entity_descriptions(self):
+        records = [self.record('directory', '.'), self.record('directory', 'docs'),
+                   self.record('file', 'root.md'), self.record('file', 'docs/code.txt'),
+                   self.record('heading', 'First')]
+        standalone = standalone_sources.format_sources(self.root, 'tree', records)
+        with mock.patch.dict('os.environ', {'PICKER_PROJECT_ROOT': str(self.root)}):
+            catalog = [prompt_assembly.format_candidate_context([record], 'target')
+                       for record in records]
+            inputs = prompt_assembly.user_input_selection(records)
+        self.assertEqual(standalone.splitlines(), catalog)
+        self.assertEqual(standalone, inputs)
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
