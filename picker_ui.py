@@ -649,6 +649,14 @@ def candidate_hierarchy(request):
         return None
 
 
+def multi_mouse_action(click_count, is_expander, has_children, submit_leaf):
+    if is_expander:
+        return 'expand'
+    if click_count == 2:
+        return 'expand' if has_children else ('submit' if submit_leaf else 'ignore')
+    return 'toggle'
+
+
 def multi_key_action(key, list_focused, done_focused):
     """Return the multi-select action for a key and its current focus target."""
     if list_focused and key in ('Ctrl+Return', 'Ctrl+KP_Enter'):
@@ -1281,6 +1289,9 @@ def run_window(script):
             self.done_button.set_can_focus(True)
             self.done_button.set_can_default(True)
             self.done_button.connect('clicked', lambda *_: self.accept())
+            self.mouse_done_button = Gtk.Button(label='Done')
+            self.mouse_done_button.set_can_focus(False)
+            self.mouse_done_button.connect('clicked', lambda *_: self.accept())
             self.sync_button = Gtk.Button(label='Sync to Repo')
             self.sync_button.connect('clicked', self.sync_to_repo)
             self.sources_button = Gtk.Button(label='Sources')
@@ -1291,6 +1302,7 @@ def run_window(script):
             for button in (self.back_button, self.forward_button,
                            self.sync_button, cancel):
                 buttons.add(button)
+            buttons.add(self.mouse_done_button)
             buttons.add(self.sources_button)
             action_bar.pack_end(buttons, False, False, 0)
             box.pack_start(action_bar, False, False, 0)
@@ -1299,6 +1311,7 @@ def run_window(script):
             self.selection_panel.hide()
             self.quick_bar.hide()
             self.done_button.hide()
+            self.mouse_done_button.hide()
             self.tree_check.hide()
             threading.Thread(target=self.wait_for_context, daemon=True).start()
 
@@ -1863,10 +1876,12 @@ def run_window(script):
             self.update_buttons()
             if self.multi:
                 self.view.grab_focus()
+                self.mouse_done_button.show()
                 self.multi_done_revealed = False
                 self.done_button.hide()
                 self.done_action.hide()
             else:
+                self.mouse_done_button.hide()
                 self.entry.grab_focus()
             return False
 
@@ -2075,6 +2090,7 @@ def run_window(script):
             self.update_selection_summary()
 
         def row_activated(self, _view, path, _column):
+            self.view.set_cursor(path)
             model_iter = self.model.get_iter(path)
             if self.multi and int(self.model[model_iter][1]) >= self.multi_start:
                 self.toggle_current()
@@ -2116,16 +2132,35 @@ def run_window(script):
             if event.button != 1:
                 return False
             hit = self.view.get_path_at_pos(int(event.x), int(event.y))
-            if self.hierarchy and hit and hit[1] == self.expand_column:
+            if self.multi and hit and hit[1] in (self.expand_column, self.prompt_column):
                 index = int(self.model[self.model.get_iter(hit[0])][1])
-                if self.hierarchy.toggle(index):
-                    self.populate(index)
-                return True
-            if self.hierarchy and hit and hit[1] == self.prompt_column:
                 self.view.set_cursor(hit[0])
-                self.toggle_current()
+                if index < self.multi_start:
+                    return False
+                double = event.type == Gdk.EventType._2BUTTON_PRESS
+                has_children = bool(self.hierarchy and index in self.hierarchy.children)
+                is_expander = has_children and hit[1] == self.expand_column
+                if double and not is_expander:
+                    self.toggle_current()
+                action = multi_mouse_action(
+                    2 if double else 1, is_expander, has_children,
+                    '-multi-double-click-submit' in self.request['arguments'])
+                if action == 'expand' and self.hierarchy:
+                    if self.hierarchy.toggle(index):
+                        self.populate(index)
+                elif action == 'toggle':
+                    self.toggle_current()
+                elif action == 'submit':
+                    identity = (self.choice_item_ids[index]
+                                if self.choice_item_ids is not None else index)
+                    if identity not in self.multi_selection.selected:
+                        self.toggle_current()
+                    self.accept()
                 return True
             action = self.prompt_action_at(event.x, event.y)
+            if event.type == Gdk.EventType._2BUTTON_PRESS and action is not None:
+                self.prompt_action_press = None
+                return True
             if action is None:
                 self.prompt_action_press = None
                 return False

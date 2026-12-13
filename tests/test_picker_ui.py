@@ -1,4 +1,5 @@
 import base64
+import ast
 import fcntl
 import importlib.util
 import json
@@ -12,8 +13,9 @@ import subprocess
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 import prompt_assembly
 import prompt_groups
@@ -61,6 +63,57 @@ class MenuCallbackRecoveryTests(unittest.TestCase):
         recover = Mock()
         self.assertEqual(picker.run_menu_callback(lambda: 'selected', recover), 'selected')
         recover.assert_not_called()
+
+
+class MouseHandlerTests(unittest.TestCase):
+    @staticmethod
+    def handler(name):
+        tree = ast.parse(path.read_text())
+        window = next(node for node in ast.walk(tree)
+                      if isinstance(node, ast.ClassDef) and node.name == 'PickerWindow')
+        method = next(node for node in window.body
+                      if isinstance(node, ast.FunctionDef) and node.name == name)
+        module = ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[]))
+        namespace = {}
+        exec(compile(module, str(path), 'exec'), namespace)
+        return namespace[name]
+
+    def test_double_click_activates_clicked_single_choice(self):
+        window = Mock()
+        window.multi = False
+        window.model.get_iter.return_value = 'row'
+        self.handler('row_activated')(window, window.view, 'clicked', None)
+        window.view.set_cursor.assert_called_once_with('clicked')
+        window.accept.assert_called_once_with()
+
+    def test_activated_multi_row_toggles_selection(self):
+        window = Mock()
+        window.multi = True
+        window.multi_start = 0
+        window.model = MagicMock()
+        window.model.get_iter.return_value = 'row'
+        window.model.__getitem__ = Mock(return_value=['item', 1])
+        self.handler('row_activated')(window, window.view, 'clicked', None)
+        window.toggle_current.assert_called_once_with()
+
+    def test_mouse_click_toggles_candidate_row(self):
+        handler = self.handler('prompt_action_button_press')
+        handler.__globals__.update(
+            Gdk=SimpleNamespace(EventType=SimpleNamespace(_2BUTTON_PRESS='double')),
+            multi_mouse_action=picker.multi_mouse_action)
+        window = Mock()
+        window.multi = True
+        window.hierarchy = None
+        window.multi_start = 0
+        window.model = MagicMock()
+        window.model.get_iter.return_value = 'row'
+        window.model.__getitem__.return_value = ['candidate', 0]
+        window.view.get_path_at_pos.return_value = ('path', window.prompt_column, 0, 0)
+        window.request = {'arguments': []}
+        event = SimpleNamespace(button=1, x=20, y=20, type='press')
+        self.assertTrue(handler(window, window.view, event))
+        window.view.set_cursor.assert_called_once_with('path')
+        window.toggle_current.assert_called_once_with()
 
 
 class ToggleWidget:
@@ -4062,6 +4115,14 @@ class PickerHistoryTests(unittest.TestCase):
         selection.toggle(1)
         self.assertEqual(selection.values(), [])
         self.assertTrue(selection.display(1).startswith('□'))
+
+    def test_multi_mouse_actions_distinguish_rows_expanders_and_double_clicks(self):
+        self.assertEqual(picker.multi_mouse_action(1, False, False, False), 'toggle')
+        self.assertEqual(picker.multi_mouse_action(1, True, True, False), 'expand')
+        self.assertEqual(picker.multi_mouse_action(2, True, True, False), 'expand')
+        self.assertEqual(picker.multi_mouse_action(2, False, True, True), 'expand')
+        self.assertEqual(picker.multi_mouse_action(2, False, False, False), 'ignore')
+        self.assertEqual(picker.multi_mouse_action(2, False, False, True), 'submit')
 
     def test_last_selected_row_tracks_selection_order(self):
         selection = picker.MultiSelection(['a', 'b', 'c'])
