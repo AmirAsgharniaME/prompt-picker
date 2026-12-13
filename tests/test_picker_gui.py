@@ -43,7 +43,7 @@ class PickerGuiTests(unittest.TestCase):
         except subprocess.TimeoutExpired:
             self.fail('Sources dispatch did not finish: ' + self.log_path.read_text())
         output = self.clipboard_log.read_text()
-        self.assertIn('the file at path "FILEPATH.md"', output)
+        self.assertIn('the file "FILEPATH.md" at the root of the project', output)
         self.assertNotIn('Alpha Entry', output)
         self.assertIn('shift+Insert', output)
         self.assertNotIn('Prompt action:', self.log_path.read_text())
