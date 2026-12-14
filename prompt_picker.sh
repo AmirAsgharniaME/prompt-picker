@@ -2225,6 +2225,17 @@ show_prompt_submenu() {
             fi
             continue
         fi
+        if [[ "$selected" == $'\034DUPLICATE\034'* ]]; then
+            local duplicate_payload duplicate_kind duplicate_id duplicate_extra
+            duplicate_payload="${selected#$'\034DUPLICATE\034'}"
+            IFS=$'\t' read -r duplicate_kind duplicate_id duplicate_extra <<< "$duplicate_payload"
+            if [[ "$duplicate_kind" != custom || -z "$duplicate_id" || -n "$duplicate_extra" ]]; then
+                report_prompt_error "Invalid prompt duplication request."
+            else
+                run_group_action duplicate "$duplicate_id" || true
+            fi
+            continue
+        fi
         if [[ "$selected" == $'\034GROUP_MOVE\034'* ]]; then
             group_payload="${selected#$'\034GROUP_MOVE\034'}"
             IFS=$'\t' read -r edit_id group_choice <<< "$group_payload"

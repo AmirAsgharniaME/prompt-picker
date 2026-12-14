@@ -86,6 +86,14 @@ class MouseHandlerTests(unittest.TestCase):
         window.view.set_cursor.assert_called_once_with('clicked')
         window.accept.assert_called_once_with()
 
+    def test_duplicate_action_uses_captured_stable_identity(self):
+        window = Mock()
+        identity = ('custom', 'stable-id')
+        window.prompt_edit_records = {identity: {'kind': 'custom', 'id': 'stable-id'}}
+        self.handler('show_prompt_action')(window, 'Duplicate', identity)
+        window.reply_prompt_menu_action.assert_called_once_with(
+            '\x1cDUPLICATE\x1ccustom\tstable-id')
+
     def test_activated_multi_row_toggles_selection(self):
         window = Mock()
         window.multi = True
@@ -1077,7 +1085,7 @@ class PromptAssemblyTests(unittest.TestCase):
             target_references=target, reference_items=reference)
 
         self.assertEqual(result, (
-            'Target: the file "app.py" at path "src/app.py" and the directory "src" at path "src"\n'
+            'Target: the file "app.py" at path "src/app.py" and the folder "src" in the root of the project\n'
             'Reference: (Reference only — read-only; do not modify; use this as the basis '
             'for the requested changes: the file "design.md" at path "docs/design.md".)\n'
             '(Reference only — read-only; do not modify; use this section as the basis for '
@@ -1379,7 +1387,7 @@ class CandidateContextFormattingTests(unittest.TestCase):
         candidates = self.candidates()
         expected = (
             'the file "mesh.cpp" at path "src/mesh.cpp"',
-            'the directory "mesh" at path "src/mesh"',
+            'the folder "mesh" at path "src/mesh"',
             'the file "Theory_Guide.md" at the root of the project',
             'section "Boundary Conditions" in "Theory_Guide.md" at the root of the project',
         )
@@ -1393,7 +1401,7 @@ class CandidateContextFormattingTests(unittest.TestCase):
             '(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
             'the file "mesh.cpp" at path "src/mesh.cpp".)',
             '(Reference only — read-only; do not modify; use this directory only as context: '
-            'the directory "mesh" at path "src/mesh".)',
+            'the folder "mesh" at path "src/mesh" (read-only).)',
             '(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
             'the file "Theory_Guide.md" at the root of the project.)',
             '(Reference only — read-only; do not modify; use this section as the basis for the requested changes: '
@@ -1426,14 +1434,14 @@ class CandidateContextFormattingTests(unittest.TestCase):
         result = prompt_assembly.assemble_prompt(
             body, target_references=target, source_references=reference)
         expected = (
-            'Update the directory "mesh" at path "src/mesh" and section "Boundary Conditions" in '
+            'Update the folder "mesh" at path "src/mesh" and section "Boundary Conditions" in '
             '"Theory_Guide.md" at the root of the project using '
             '(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
             'the file "mesh.cpp" at path "src/mesh.cpp".)\n'
             '(Reference only — read-only; do not modify; use this as the basis for the requested changes: '
             'the file "Theory_Guide.md" at the root of the project).')
         self.assertEqual(result, expected)
-        self.assertTrue(result.startswith('Update the directory'))
+        self.assertTrue(result.startswith('Update the folder'))
         for internal_label in (
                 'Editable targets', 'Source:', 'Discovered project items',
                 'File:', 'Directory:'):
@@ -1447,7 +1455,7 @@ class CandidateContextFormattingTests(unittest.TestCase):
             (section_candidate, file_candidate,
              'section "Boundary Conditions"', 'the file "mesh.cpp" at path "src/mesh.cpp"'),
             (directory_candidate, markdown_candidate,
-             'the directory "mesh" at path "src/mesh"', 'the file "Theory_Guide.md" at the root of the project'),
+             'the folder "mesh" at path "src/mesh"', 'the file "Theory_Guide.md" at the root of the project'),
         )
         for target_candidate, reference_candidate, target_text, reference_text in cases:
             with self.subTest(target=target_text, reference=reference_text):
@@ -1945,6 +1953,84 @@ class PromptDeleteFlowTests(unittest.TestCase):
 
     def builtin_override(self, prompt_id, category, name, body):
         return self.custom_record(prompt_id, category, name, body)
+
+    def test_duplicate_prompt_preserves_fields_order_and_unique_names(self):
+        original = self.custom_record('source', 'Category', 'Prompt', 'Body\nwith tabs\tand text') + '\ttree\tbottom\tmarkdown\t-\t-\traw\tdefault\tdefault\tdefault\tdefault\tsource\ttree\tYes\tmaps_to\tYes\tbased_on\tYes,No,Yes,No,Yes'
+        other = self.custom_record('other', 'Category', 'Other', 'Other body')
+        catalog = prompt_groups.Catalog(original + '\n' + other + '\n')
+        first = catalog.duplicate_prompt('source')
+        second = catalog.duplicate_prompt('source')
+        rows = catalog_prompt_rows(catalog.serialize())
+        self.assertEqual([row[0] for row in rows], ['source', second, first, 'other'])
+        self.assertEqual(len({row[0] for row in rows}), 4)
+        self.assertEqual(base64.b64decode(rows[1][2]).decode(), 'Prompt (Copy 2)')
+        self.assertEqual(base64.b64decode(rows[2][2]).decode(), 'Prompt (Copy)')
+        self.assertEqual(rows[1][3:], original.split('\t')[3:])
+        self.assertEqual(rows[2][3:], original.split('\t')[3:])
+
+    def test_duplicate_retries_colliding_generated_id(self):
+        source = self.custom_record('source', 'Category', 'Prompt', 'Body')
+        catalog = prompt_groups.Catalog(source + '\n')
+        with patch('prompt_groups.uuid.uuid4', side_effect=[
+                SimpleNamespace(hex='source'), SimpleNamespace(hex='fresh')]):
+            self.assertEqual(catalog.duplicate_prompt('source'), 'fresh')
+
+    def test_duplicate_group_member_is_atomic_and_scoped_to_group(self):
+        with tempfile.TemporaryDirectory() as directory:
+            catalog_path = Path(directory) / 'custom-prompts.tsv'
+            group = '\t'.join(('#GROUP', 'group', self.encoded('Category'), self.encoded('Group')))
+            source = self.custom_record('source', 'Category', 'Prompt', 'Body')
+            root_copy = self.custom_record('root', 'Category', 'Prompt (Copy)', 'Root')
+            member = '#MEMBER\tsource\tgroup'
+            catalog_path.write_text('\n'.join((group, source, root_copy, member)) + '\n')
+            new_id = prompt_groups.mutate(catalog_path, lambda catalog: catalog.duplicate_prompt('source'))
+            catalog = prompt_groups.Catalog(catalog_path.read_text())
+            rows = catalog_prompt_rows(catalog.serialize())
+            self.assertEqual([row[0] for row in rows], ['source', new_id, 'root'])
+            self.assertEqual(base64.b64decode(rows[1][2]).decode(), 'Prompt (Copy)')
+            self.assertEqual(catalog.members[new_id], 'group')
+            self.assertEqual(catalog.rows[catalog.rows.index(member) + 1],
+                             '#MEMBER\t' + new_id + '\tgroup')
+
+    def test_duplicate_rejects_missing_or_ambiguous_identity_without_writing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            catalog_path = Path(directory) / 'custom-prompts.tsv'
+            source = self.custom_record('source', 'Category', 'Prompt', 'Body')
+            original = source + '\n' + source + '\n'
+            catalog_path.write_text(original)
+            for identity in ('missing', 'source'):
+                with self.assertRaises(ValueError):
+                    prompt_groups.mutate(catalog_path, lambda catalog: catalog.duplicate_prompt(identity))
+                self.assertEqual(catalog_path.read_text(), original)
+
+    def test_duplicate_action_refreshes_prompt_menu(self):
+        config = self.make_no_list_config()
+        self.addCleanup(config.cleanup)
+        store = Path(config.name) / 'prompt-picker'
+        store.mkdir()
+        catalog_path = store / 'custom-prompts.tsv'
+        catalog_path.write_text(self.custom_record('source', 'Category', 'Prompt', 'Body') + '\n')
+        state = {'opened': False, 'duplicated': False, 'records': None}
+
+        def choose(request_data, _index):
+            title = self.menu_title(request_data)
+            if title == 'Prompts:' and not state['opened']:
+                state['opened'] = True
+                return 'Category'
+            if title == 'Category:':
+                if not state['duplicated']:
+                    state['duplicated'] = True
+                    return '\x1cDUPLICATE\x1ccustom\tsource'
+                args = request_data['arguments']
+                state['records'] = picker.decode_prompt_edit_records(
+                    args[args.index('-prompt-edit-records') + 1])
+            return None
+
+        _, process = self.run_picker(config.name, choose)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual([record['name'] for record in state['records']],
+                         ['Prompt', 'Prompt (Copy)'])
+        self.assertNotEqual(state['records'][0]['id'], state['records'][1]['id'])
 
     def prompt_edit_payload(self, prompt_id, category, name, body,
                             order_mode='Position', order_position=1,
@@ -4817,7 +4903,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
 
     def test_source_modes_use_existing_candidates(self):
         for source, choice, expected in (
-                ('tree', 'folder', 'the directory "folder" at path "folder"'),
+                ('tree', 'folder', 'the folder "folder" in the root of the project'),
                 ('tree', 'src.py', 'the file "src.py" at the root of the project'),
                 ('markdown', 'Details', 'section "Details" in "notes.md" at the root of the project'),
                 ('git_changed', 'src.py', 'the file "src.py" at the root of the project'),
@@ -5116,7 +5202,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
         output, _, _, _, _ = self.run_saved_prompt(
             '{{TASK}} Body', 'Manual details', input_mode='source_manual',
             input_choice='folder', input_placement='top')
-        self.assertIn('Selected item:\nthe directory "folder" at path "folder"\nManual input:\nManual details', output)
+        self.assertIn('Selected item:\nthe folder "folder" in the root of the project\nManual input:\nManual details', output)
         self.assertLess(output.index('Selected item:'), output.index('Body'))
 
     def test_invalid_user_input_selection_is_rejected(self):
@@ -5189,7 +5275,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
                   for item in requests]
         self.assertLess(titles.index('Select target project items:'),
                         titles.index('Describe the task:'))
-        self.assertIn('the directory "bin" at path "bin"', output)
+        self.assertIn('the folder "bin" in the root of the project', output)
         self.assertNotIn('Editable targets', output)
         self.assertIn(output.rstrip('\n'), clipboard)
 
@@ -5218,7 +5304,7 @@ class SavedPromptRuntimeInputTests(unittest.TestCase):
             target_placement='top', source_placement='top',
             selected_targets=['bin/'], selected_references=['bin/'])
 
-        self.assertEqual(output.count('the directory "bin" at path "bin"'), 3)
+        self.assertEqual(output.count('the folder "bin" in the root of the project'), 3)
         self.assertEqual(output.count('Reference only — read-only; do not modify'), 1)
         self.assertNotIn('Source:', output)
         self.assertNotIn('Discovered project items', output)

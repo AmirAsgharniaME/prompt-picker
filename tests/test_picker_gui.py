@@ -222,7 +222,8 @@ class PickerGuiTests(unittest.TestCase):
         time.sleep(.3)
         geometry = self.xdo('getwindowgeometry', '--shell', self.win).stdout
         values = dict(line.split('=', 1) for line in geometry.splitlines() if '=' in line)
-        x_offset = {'Groups': 372, 'Move': 260, 'Add Prompt': 270, 'Edit': 163, 'Delete': 56}[action]
+        x_offset = {'Groups': 372, 'Move': 475, 'Duplicate': 260,
+                    'Add Prompt': 270, 'Edit': 163, 'Delete': 56}[action]
         self.xdo('mousemove', '--window', self.win,
                  str(int(values['WIDTH']) - x_offset), str(row_y))
         self.xdo('click', '1')
@@ -1083,6 +1084,24 @@ class PickerGuiTests(unittest.TestCase):
         self.wait_dialog()
         self.keys('Escape')
         self.assertIn('#GROUP\tempty-id\t', database.read_text())
+
+    def test_duplicate_prompt_action_refreshes_catalog(self):
+        store = self.root / 'config' / 'prompt-picker'
+        database = store / 'custom-prompts.tsv'
+        record = self.custom_prompt_record('duplicate-id', 'Copy Category', 'Original', 'body')
+        database.write_text(record + '\n')
+        self.restart_picker()
+        self.type_text('Copy Category')
+        self.keys('Return')
+        self.wait_menu('MENU 1 Copy Category:', 1)
+        self.click_prompt_action('Duplicate')
+        self.wait_menu('MENU 1 Copy Category:', 2)
+        records = [row.split('\t') for row in database.read_text().splitlines()
+                   if row and not row.startswith('#')]
+        self.assertEqual(len(records), 2)
+        self.assertNotEqual(records[0][0], records[1][0])
+        self.assertEqual(base64.b64decode(records[1][2]).decode(), 'Original (Copy)')
+        self.assertEqual(records[0][3:], records[1][3:])
 
     def test_quick_move_prompt_into_group(self):
         store = self.root / 'config' / 'prompt-picker'

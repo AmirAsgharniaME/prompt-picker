@@ -96,6 +96,8 @@ Use a short imperative commit summary (for example, `Improve clipboard fallback`
 
 ## Unified Prompt Catalog
 
+Prompt rows provide **[Duplicate]**, which atomically copies every catalog field with a fresh stable ID, inserts the copy immediately after its source, and preserves its group membership. Names use `(Copy)`, then `(Copy 2)`, `(Copy 3)`, and so on when names collide within the same category and group.
+
 An optional 34th prompt field contains five comma-separated `Yes`/`No` flags for Target, Reference, User Input, Git Diff, and Git Status. Missing flags default to `No`. Optional components use `{{TARGET_FILES_OPTIONAL}}`, `{{REFERENCE_ITEMS_OPTIONAL}}`, `{{USER_INPUT_OPTIONAL}}`, `{{GIT_DIFF_OPTIONAL}}`, and `{{GIT_STATUS_OPTIONAL}}` as documented in `BODY_PROMPT_RULES.md`; runtime Skip keeps cancellation distinct and removes empty tokens.
 
 `default-prompts.tsv` is the repository prompt seed. On startup, if the user-local `custom-prompts.tsv` does not exist, `prompt_picker.sh` copies the seed there. Once present, the user catalog is the only prompt source: Add, Edit, Delete, and prompt reordering modify it directly. The prompt row order in this TSV is the order within categories. The **Sync to Repo** window action first compares catalog bytes and skips confirmation and writing when they match; otherwise, it confirms and exports a locked snapshot after validating UTF-8 and catalog row widths. The CLI export performs the same validation and overwrite without GTK. Category order and empty categories are stored in `#CATEGORY` TSV records with base64-encoded names and are exported with prompts. Legacy `category-order.tsv` files are migrated under the storage lock and renamed to `category-order.tsv.migrated.bak`.

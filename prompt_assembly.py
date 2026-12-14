@@ -27,8 +27,10 @@ def describe_entity(locator, root, format_value=None):
     if kind == 'directory':
         if path == '.':
             root_path = Path(root).resolve()
-            return 'the project root directory (' + format_value(root_path.name or root_path.anchor) + ')'
-        return 'the directory ' + format_value(relative.name) + ' at path ' + format_value(path)
+            return 'the project root folder (named ' + format_value(root_path.name or root_path.anchor) + ')'
+        location = (' in the root of the project' if relative.parent == PurePosixPath('.')
+                    else ' at path ' + format_value(path))
+        return 'the folder ' + format_value(relative.name) + location
     location = (' at the root of the project' if relative.parent == PurePosixPath('.')
                 else ' at path ' + format_value(path))
     if kind == 'file':
@@ -337,6 +339,8 @@ def format_candidate_context(candidates, role, include_section_guidance=False,
             kind = locator.get('kind')
             if kind == 'directory':
                 usage = 'use this directory only as context'
+                if locator.get('path') != '.':
+                    description += ' (read-only)'
             elif kind == 'heading':
                 usage = 'use this section as the basis for the requested changes'
             else:

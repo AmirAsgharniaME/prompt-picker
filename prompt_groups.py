@@ -110,6 +110,36 @@ class Catalog:
             self.rows.append('\t'.join(('#MEMBER', prompt_id, group_id)))
             self.members[prompt_id] = group_id
 
+    def duplicate_prompt(self, prompt_id):
+        matches = [index for index, row in enumerate(self.rows)
+                   if row.split('\t', 1)[0] == prompt_id and not prompt_id.startswith('#')]
+        if len(matches) != 1:
+            raise ValueError('The prompt is missing or has duplicate saved records')
+        index = matches[0]
+        fields = self.rows[index].split('\t')
+        category, name = _decode(fields[1]), _decode(fields[2])
+        group_id = self.members.get(prompt_id)
+        names = {_decode(parts[2]).casefold()
+                 for parts in (row.split('\t') for row in self.rows)
+                 if len(parts) >= 8 and not parts[0].startswith('#')
+                 and _decode(parts[1]) == category and self.members.get(parts[0]) == group_id}
+        copy_name = name + ' (Copy)'
+        number = 2
+        while copy_name.casefold() in names:
+            copy_name = f'{name} (Copy {number})'
+            number += 1
+        identities = {row.split('\t', 1)[0] for row in self.rows}
+        new_id = uuid.uuid4().hex
+        while new_id in identities:
+            new_id = uuid.uuid4().hex
+        fields[0], fields[2] = new_id, _encode(copy_name)
+        self.rows.insert(index + 1, '\t'.join(fields))
+        if group_id is not None:
+            member_index = self.rows.index('\t'.join(('#MEMBER', prompt_id, group_id)))
+            self.rows.insert(member_index + 1, '\t'.join(('#MEMBER', new_id, group_id)))
+            self.members[new_id] = group_id
+        return new_id
+
     def delete_group(self, group_id):
         if group_id not in self.groups:
             raise ValueError('The group no longer exists')
@@ -174,6 +204,8 @@ if __name__ == '__main__':
                         return catalog.delete_group(group_id)
                 if action == 'move' and len(arguments) == 2:
                     return catalog.move(arguments[0], None if arguments[1] == '-' else arguments[1])
+                if action == 'duplicate' and len(arguments) == 1:
+                    return catalog.duplicate_prompt(arguments[0])
                 raise ValueError('Invalid group operation')
 
             mutate(path, apply)

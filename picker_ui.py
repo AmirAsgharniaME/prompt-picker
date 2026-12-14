@@ -1199,7 +1199,7 @@ def run_window(script):
             # row from an earlier menu.  A large project inventory can then
             # push prompt actions beyond the visible viewport after a root
             # switch, so size the prompt column from the current model.
-            self.model = Gtk.ListStore(str, int, str, str, str, str, str, str, str, str)
+            self.model = Gtk.ListStore(str, int, str, str, str, str, str, str, str, str, str)
             self.base_model = self.model
             self.candidate_store = None
             self.changing_menu = False
@@ -1230,6 +1230,13 @@ def run_window(script):
             self.group_column.set_fixed_width(112)
             self.view.append_column(self.group_column)
             self.view.move_column_after(self.group_column, self.prompt_column)
+            duplicate_renderer = Gtk.CellRendererText()
+            duplicate_renderer.set_property('foreground', '#3465a4')
+            duplicate_renderer.set_padding(5, 2)
+            self.duplicate_column = Gtk.TreeViewColumn('', duplicate_renderer, text=10)
+            self.duplicate_column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+            self.duplicate_column.set_fixed_width(100)
+            self.view.append_column(self.duplicate_column)
             edit_renderer = Gtk.CellRendererText()
             edit_renderer.set_property('foreground', '#3465a4')
             edit_renderer.set_padding(5, 2)
@@ -1833,6 +1840,7 @@ def run_window(script):
                                        self.category_action_records_by_row or show_groups)
             self.add_prompt_column.set_visible(bool(self.category_action_records_by_row) or show_groups)
             self.group_column.set_visible(show_prompt_actions)
+            self.duplicate_column.set_visible(bool(self.prompt_action_rows))
             self.edit_column.set_visible(show_prompt_actions)
             self.delete_column.set_visible(show_prompt_actions)
             self.prompt_action_press = None
@@ -1920,7 +1928,7 @@ def run_window(script):
                        if self.hierarchy else None)
             for heading, index, position in numbered_prompt_rows(rows, self.prompt_edit_records_by_row):
                 if heading is not None:
-                    self.model.append(group_header_row(heading, self.groups[heading][1]) + [''])
+                    self.model.append(group_header_row(heading, self.groups[heading][1]) + ['', ''])
                     continue
                 if visible is not None and index not in visible:
                     continue
@@ -1948,6 +1956,7 @@ def run_window(script):
                     '[Add Prompt]' if category_record else '',
                     '[Groups]' if category_record else ('[Move]' if record else ''),
                     self.hierarchy.indicator(index, text or self.quick_filter != 'All') if self.hierarchy else '',
+                    '[Duplicate]' if index in self.prompt_action_rows else '',
                 ])
                 value = str(index) if self.by_index else item
                 identity = (self.choice_item_ids[index] if self.choice_item_ids is not None
@@ -2111,6 +2120,8 @@ def run_window(script):
                           'Add Prompt' if kind == 'group' else 'Move')
             elif column == self.edit_column:
                 action = 'Edit'
+            elif column == self.duplicate_column:
+                action = 'Duplicate'
             elif column == self.delete_column:
                 action = 'Delete'
             else:
@@ -2232,6 +2243,9 @@ def run_window(script):
                 self.reply_prompt_menu_action('\x1cREFRESH\x1c')
                 return
             record = self.prompt_edit_records.get(identity)
+            if action == 'Duplicate' and record and record.get('kind') == 'custom' and record.get('id'):
+                self.reply_prompt_menu_action('\x1cDUPLICATE\x1c' + record['kind'] + '\t' + record['id'])
+                return
             if action == 'Move' and record:
                 self.move_prompt_dialog(record)
                 return

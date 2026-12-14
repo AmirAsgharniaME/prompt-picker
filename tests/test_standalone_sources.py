@@ -30,6 +30,7 @@ class StandaloneSourcesTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
         (self.root / 'docs').mkdir()
+        (self.root / 'docs' / 'examples').mkdir()
         (self.root / 'docs' / 'guide.md').write_text(
             '# First\nFirst text\n\x60\x60\x60\n# ignored\n\x60\x60\x60\n## Child\nChild text\n# Second\nSecond text\n')
         (self.root / 'docs' / 'code.txt').write_text('raw code\n')
@@ -51,9 +52,11 @@ class StandaloneSourcesTests(unittest.TestCase):
                          'the file "guide.md" at path "docs/guide.md"')
         self.assertNotIn('First text', output)
 
-    def test_directory_returns_only_its_path(self):
-        output = standalone_sources.format_sources(self.root, 'tree', [self.record('directory', 'docs')])
-        self.assertEqual(output, 'the directory "docs" at path "docs"')
+    def test_directory_descriptions_distinguish_root_and_nested_folders(self):
+        output = standalone_sources.format_sources(self.root, 'tree', [
+            self.record('directory', 'docs'), self.record('directory', 'docs/examples')])
+        self.assertEqual(output, 'the folder "docs" in the root of the project\n'
+                         'the folder "examples" at path "docs/examples"')
 
     def test_root_file_and_section(self):
         output = standalone_sources.format_sources(self.root, 'markdown', [
@@ -72,7 +75,7 @@ class StandaloneSourcesTests(unittest.TestCase):
         self.assertIn('🔖 ', self.record('heading', 'First')['item']['display_label'])
         self.assertTrue(self.record('file', 'docs/code.txt')['item']['display_label'].startswith('📄 '))
         self.assertEqual(standalone_sources.format_sources(self.root, 'tree', [root]),
-                         'the project root directory ("' + self.root.name + '")')
+                         'the project root folder (named "' + self.root.name + '")')
 
     def test_directory_trees_include_root_and_separate_blocks(self):
         (self.root / '.gitignore').write_text('ignored/\n')
@@ -130,7 +133,7 @@ run_standalone_sources
             self.record('file', 'docs/code.txt'), self.record('directory', 'docs'),
             self.record('heading', 'First'), self.record('file', 'docs/guide.md')])
         self.assertEqual(output, 'the file "code.txt" at path "docs/code.txt"\n'
-                         'the directory "docs" at path "docs"\n'
+                         'the folder "docs" in the root of the project\n'
                          'section "First" in "guide.md" at path "docs/guide.md"\n'
                          'the file "guide.md" at path "docs/guide.md"')
 
